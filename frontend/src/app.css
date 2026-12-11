@@ -1,0 +1,428 @@
+/* 화면별 스타일. 공통 컴포넌트로 표현할 수 없는 것만 둔다. */
+
+/* 표식: 두 공간을 나란히 붙인 이름표 */
+.wordmark {
+  display: inline-flex;
+  align-self: flex-start;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  color: #1a1d21;
+}
+
+.wordmark__money,
+.wordmark__fit {
+  padding: 9px 10px;
+}
+
+.wordmark__money {
+  background: var(--color-money);
+}
+
+.wordmark__fit {
+  background: var(--color-fit);
+}
+
+.check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 10px 0;
+}
+
+.check input {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--color-accent-ink);
+}
+
+/* 빠른 금액 더하기 */
+.quick {
+  display: flex;
+  gap: 6px;
+  padding-top: var(--space-2);
+}
+
+.quick__btn {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-size: 16px;
+  font-weight: 500;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.quick__btn--clear {
+  flex: none;
+  padding: 0 var(--space-3);
+  border-color: transparent;
+  font-family: var(--font-sans);
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+.quick__btn:disabled {
+  opacity: 0.4;
+}
+
+.chip--link {
+  border-style: dashed;
+  color: var(--color-text-sub);
+  text-decoration: none;
+}
+
+/* 접어 두는 부가 입력 */
+.more {
+  border-top: 1px solid var(--color-border);
+}
+
+.more summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 44px;
+  cursor: pointer;
+  font-size: var(--font-small);
+  font-weight: 500;
+  list-style: none;
+}
+
+.more summary::-webkit-details-marker {
+  display: none;
+}
+
+.more summary::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-right: 2px;
+  border-right: 1.8px solid currentColor;
+  border-bottom: 1.8px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 120ms ease-out;
+}
+
+.more[open] summary::before {
+  transform: rotate(45deg);
+}
+
+.more summary > span:first-child {
+  margin-right: auto;
+}
+
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.search > svg {
+  position: absolute;
+  left: 12px;
+  color: var(--color-text-sub);
+  pointer-events: none;
+}
+
+.search .input {
+  padding-left: 40px;
+  padding-right: 44px;
+}
+
+.search .input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.search .icon-btn {
+  position: absolute;
+  right: 2px;
+}
+
+.swatches {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.swatch {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.swatch::before {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border-radius: 50%;
+  background: var(--dot);
+}
+
+.swatch[aria-checked='true']::after {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  border: 2px solid var(--color-text);
+}
+
+/* ---------------------------------------------------------------------------
+ * 홈: 공간마다 한 장씩. 이름표가 어느 공간인지 말해 준다.
+ * ------------------------------------------------------------------------ */
+.home-figure {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.home-figure__unit {
+  color: var(--color-text-sub);
+  font-size: var(--font-small);
+}
+
+/* ---------------------------------------------------------------------------
+ * 핏: 식사 / 음식 편집 / 카메라 / 세트
+ * ------------------------------------------------------------------------ */
+.meal__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+}
+
+.meal__head .input {
+  width: auto;
+  min-height: 44px;
+}
+
+.meal__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+.macro {
+  display: grid;
+  grid-template-columns: 4.5em 1fr auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 28px;
+  font-size: var(--font-small);
+}
+
+.macro__val {
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 15px;
+  text-align: right;
+}
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding-bottom: var(--space-4);
+}
+
+.editor + .editor {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.computed {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-top: 1px dotted var(--color-control-border);
+  border-bottom: 1px dotted var(--color-control-border);
+  font-size: 12px;
+  color: var(--color-text-sub);
+}
+
+.computed b {
+  display: block;
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 72px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  text-align: left;
+}
+
+.choice strong {
+  display: block;
+}
+
+.camera {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  max-height: 62dvh;
+  margin: 0 auto;
+  width: 100%;
+  border-radius: var(--radius-md);
+  background: #000;
+  overflow: hidden;
+}
+
+.camera video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.camera__msg {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--space-6);
+  color: #fff;
+  text-align: center;
+}
+
+.camera__flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.camera__flash--on {
+  opacity: 0.85;
+}
+
+.camera__shutter {
+  position: absolute;
+  left: 50%;
+  bottom: var(--space-4);
+  width: 68px;
+  height: 68px;
+  padding: 0;
+  transform: translateX(-50%);
+  border: 4px solid #fff;
+  border-radius: 50%;
+  background: transparent;
+}
+
+.camera__shutter::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.preview {
+  width: 100%;
+  max-height: 44dvh;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  background: var(--color-sunken);
+}
+
+.sets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.set {
+  display: grid;
+  grid-template-columns: 2.5em 1fr 1fr 44px;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.set--single {
+  grid-template-columns: 2.5em 1fr 44px;
+}
+
+.set__no {
+  font-family: var(--font-figure);
+  font-weight: 600;
+  color: var(--color-text-sub);
+  text-align: center;
+}
+
+.set-head {
+  font-size: 12px;
+  color: var(--color-text-sub);
+}
+
+.exercise-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.exercise {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  min-height: 56px;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  text-align: left;
+  font-weight: 500;
+}
+
+.exercise small {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-sub);
+}
+
+.legend-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--color-border);
+  font-size: 12px;
+  color: var(--color-text-sub);
+}
+
+.legend-marks span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

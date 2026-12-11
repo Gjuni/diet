@@ -1,0 +1,190 @@
+import { useState } from 'react';
+import { api, errorMessage } from '../../api/client';
+import type { Measure, WorkoutSession } from '../../api/types';
+import { BottomSheet, Button, ConfirmButton, Field, IconButton, IconClose, IconPlus, useToast } from '../../design';
+import { isValidTime } from '../../lib/date';
+import { n0 } from '../../lib/format';
+import { useServerTime } from '../../time/ServerTime';
+import { useFit } from './FitLayout';
+
+interface Draft {
+  weight: string;
+  reps: string;
+  min: string;
+  sec: string;
+}
+
+const blank = (): Draft => ({ weight: '', reps: '', min: '', sec: '' });
+const isBlank = (d: Draft) => !d.weight.trim() && !d.reps.trim() && !d.min.trim() && !d.sec.trim();
+const toNum = (v: string) => Number(v.replace(',', '.'));
+
+function draftsOf(session: WorkoutSession): Draft[] {
+  return session.sets.map((s) => ({
+    weight: s.weight_kg === null ? '' : String(s.weight_kg),
+    reps: s.reps === null ? '' : String(s.reps),
+    min: s.duration_sec === null ? '' : String(Math.floor(s.duration_sec / 60)),
+    sec: s.duration_sec === null || s.duration_sec % 60 === 0 ? '' : String(s.duration_sec % 60),
+  }));
+}
+
+/** 입력한 줄을 서버 형식으로. 빈 줄은 건너뛰고, 잘못된 줄이 있으면 무엇을 고쳐야 하는지 알려 준다. */
+function toPayload(measure: Measure, drafts: Draft[]): { sets: Array<Record<string, number>>; error: string | null } {
+  const sets: Array<Record<string, number>> = [];
+  for (const [i, d] of drafts.entries()) {
+    if (isBlank(d)) continue;
+    const n = i + 1;
+    if (measure === 'duration') {
+      const total = (toNum(d.min) || 0) * 60 + (toNum(d.sec) || 0);
+      if (!Number.isInteger(total) || total < 1 || total > 86_400) return { sets, error: `${n}세트: 시간은 1초 이상 24시간 이하로 적어 주세요.` };
+      sets.push({ duration_sec: total });
+      continue;
+    }
+    const reps = toNum(d.reps);
+    if (!Number.isInteger(reps) || reps < 1 || reps > 1000) return { sets, error: `${n}세트: 횟수는 1~1000 사이 정수로 적어 주세요.` };
+    if (measure === 'reps') {
+      sets.push({ reps });
+      continue;
+    }
+    const weight = toNum(d.weight);
+    if (!(weight > 0 && weight <= 1000)) return { sets, error: `${n}세트: 무게는 0보다 크고 1000kg 이하로 적어 주세요.` };
+    sets.push({ weight_kg: weight, reps });
+  }
+  if (sets.length === 0) return { sets, error: '세트를 1개 이상 적어 주세요.' };
+  return { sets, error: null };
+}
+
+/** 운동 세션 입력 시트 (추가 / 수정). 수정은 세트 전체를 새로 보낸다. */
+export function SessionSheet({
+  exercise,
+  date,
+  session,
+  onClose,
+}: {
+  exercise: { id: number; name: string; measure: Measure };
+  date: string;
+  session: WorkoutSession | null;
+  onClose: () => void;
+}) {
+  const { today, nowKst } = useServerTime();
+  const { changed } = useFit();
+  const toast = useToast();
+  const measure = exercise.measure;
+  const [drafts, setDrafts] = useState<Draft[]>(() => (session ? draftsOf(session) : [blank()]));
+  const [time, setTime] = useState(session?.time_kst ?? (date === today ? nowKst().time : '12:00'));
+  const [memo, setMemo] = useState(session?.memo ?? '');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const update = (i: number, patch: Partial<Draft>) => setDrafts((prev) => prev.map((d, j) => (j === i ? { ...d, ...patch } : d)));
+  // 새 세트는 바로 앞 세트의 값을 이어받는다 (같은 무게로 여러 세트를 하는 경우가 많다)
+  const addSet = () => setDrafts((prev) => (prev.length >= 50 ? prev : [...prev, { ...(prev[prev.length - 1] ?? blank()) }]));
+  const removeSet = (i: number) => setDrafts((prev) => (prev.length === 1 ? [blank()] : prev.filter((_, j) => j !== i)));
+
+  const preview = toPayload(measure, drafts);
+  const volume = preview.sets.reduce((a, s) => a + (s.weight_kg ?? 0) * (s.reps ?? 0), 0);
+
+  const save = async () => {
+    setError(null);
+    const { sets, error: bad } = toPayload(measure, drafts);
+    if (bad) return setError(bad);
+    if (!isValidTime(time)) return setError('시각을 다시 입력해 주세요.');
+    setBusy(true);
+    try {
+      const memoValue = memo.trim() || null;
+      if (session) await api(`/workouts/sessions/${session.id}`, { method: 'PATCH', body: { time, memo: memoValue, sets } });
+      else await api('/workouts/sessions', { method: 'POST', body: { exercise_id: exercise.id, date, time, memo: memoValue, sets } });
+      changed();
+      toast('운동을 저장했어요');
+      onClose();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <BottomSheet
+      title={exercise.name}
+      onClose={onClose}
+      footer={
+        <Button variant="primary" block disabled={busy} onClick={save}>
+          {busy ? '저장하는 중' : '저장'}
+        </Button>
+      }
+    >
+      <div className="sets">
+        <div className={`set set-head${measure === 'reps' ? ' set--single' : ''}`} aria-hidden="true">
+          <span />
+          {measure === 'weight_reps' && <span>무게 (kg)</span>}
+          {measure !== 'duration' && <span>횟수</span>}
+          {measure === 'duration' && (
+            <>
+              <span>분</span>
+              <span>초</span>
+            </>
+          )}
+          <span />
+        </div>
+        {drafts.map((d, i) => (
+          <div key={i} className={`set${measure === 'reps' ? ' set--single' : ''}`}>
+            <span className="set__no">{i + 1}</span>
+            {measure === 'weight_reps' && (
+              <input className="input" inputMode="decimal" aria-label={`${i + 1}세트 무게 kg`} value={d.weight} onChange={(e) => update(i, { weight: e.target.value })} />
+            )}
+            {measure !== 'duration' && (
+              <input className="input" inputMode="numeric" aria-label={`${i + 1}세트 횟수`} value={d.reps} onChange={(e) => update(i, { reps: e.target.value })} />
+            )}
+            {measure === 'duration' && (
+              <>
+                <input className="input" inputMode="numeric" aria-label={`${i + 1}세트 분`} value={d.min} onChange={(e) => update(i, { min: e.target.value })} />
+                <input className="input" inputMode="numeric" aria-label={`${i + 1}세트 초`} value={d.sec} onChange={(e) => update(i, { sec: e.target.value })} />
+              </>
+            )}
+            <IconButton label={`${i + 1}세트 빼기`} onClick={() => removeSet(i)}>
+              <IconClose size={20} />
+            </IconButton>
+          </div>
+        ))}
+      </div>
+      <div className="split">
+        <Button size="sm" onClick={addSet} disabled={drafts.length >= 50}>
+          <IconPlus size={18} /> 세트 추가
+        </Button>
+        <p className="small sub num" aria-live="polite">
+          {preview.sets.length}세트{measure === 'weight_reps' ? `, 볼륨 ${n0(volume)}kg` : ''}
+        </p>
+      </div>
+      <div className="grid-2">
+        <Field label="시각">
+          <input className="input" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+        </Field>
+        <Field label="메모 (선택)">
+          <input className="input" maxLength={200} value={memo} onChange={(e) => setMemo(e.target.value)} enterKeyHint="done" />
+        </Field>
+      </div>
+      {error && (
+        <p className="notice notice--error" role="alert">
+          {error}
+        </p>
+      )}
+      {session && (
+        <ConfirmButton
+          confirmLabel="한 번 더 누르면 삭제해요"
+          onConfirm={async () => {
+            try {
+              await api(`/workouts/sessions/${session.id}`, { method: 'DELETE' });
+              changed();
+              toast('운동 기록을 삭제했어요');
+              onClose();
+            } catch (e) {
+              setError(errorMessage(e));
+            }
+          }}
+        >
+          이 운동 기록 삭제
+        </ConfirmButton>
+      )}
+    </BottomSheet>
+  );
+}

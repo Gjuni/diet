@@ -73,7 +73,7 @@ export function refreshSession(): Promise<SessionResponse | null> {
     const run = (): Promise<SessionResponse | null> => doRefresh();
     const locked: Promise<SessionResponse | null> =
       typeof navigator !== 'undefined' && 'locks' in navigator
-        ? (navigator.locks.request('diet-refresh', run) as unknown as Promise<SessionResponse | null>)
+        ? (navigator.locks.request('jjanfit-refresh', run) as unknown as Promise<SessionResponse | null>)
         : run();
     refreshing = locked.finally(() => {
       refreshing = null;

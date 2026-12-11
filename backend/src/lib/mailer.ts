@@ -52,7 +52,7 @@ export async function sendMail(msg: MailMessage): Promise<void> {
 export async function sendTempPasswordMail(to: string, nickname: string, tempPassword: string, ttlMinutes: number) {
   await sendMail({
     to,
-    subject: '[다이어트 기록] 임시 비밀번호 안내',
+    subject: '[짠핏] 임시 비밀번호 안내',
     text: [
       `${nickname}님, 안녕하세요.`,
       '',
@@ -72,14 +72,14 @@ export async function sendTempPasswordMail(to: string, nickname: string, tempPas
 export async function sendPasswordChangedMail(to: string, nickname: string) {
   await sendMail({
     to,
-    subject: '[다이어트 기록] 비밀번호가 변경되었습니다',
+    subject: '[짠핏] 비밀번호가 변경되었습니다',
     text: [
       `${nickname}님, 안녕하세요.`,
       '',
       '계정의 비밀번호가 변경되었습니다. 보안을 위해 모든 기기에서 로그아웃되었습니다.',
       '',
       '본인이 변경하지 않았다면 즉시 비밀번호 재설정을 진행해 주세요.',
-      `${config.appBaseUrl}/forgot`,
+      `${config.appBaseUrl}/password/forgot`,
     ].join('\n'),
   });
 }

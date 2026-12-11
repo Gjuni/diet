@@ -1,6 +1,14 @@
 import { z } from 'zod';
 import { badRequest, futureDateForbidden } from './errors.js';
-import { clock, isFutureDate, isValidDateString } from './time.js';
+import {
+  clock,
+  isFutureDate,
+  isStatRange,
+  isValidDateString,
+  isValidMonthString,
+  isValidTimeString,
+  type StatRange,
+} from './time.js';
 
 /** zod 스키마로 검증하고 실패하면 400 (첫 번째 오류 메시지를 사용자에게 보여준다) */
 export function parse<S extends z.ZodType>(schema: S, data: unknown): z.infer<S> {
@@ -61,4 +69,38 @@ export function parseDateParam(value: unknown, opts: { forbidFuture: boolean }):
 /** 모든 쓰기 API 공통: local_date 가 오늘(KST) 이하인지 확인 */
 export function assertNotFuture(localDate: string): void {
   if (isFutureDate(localDate, clock.now())) throw futureDateForbidden();
+}
+
+// -----------------------------------------------------------------------------
+// 통합(짠핏)으로 추가한 테이블은 PK 가 bigserial 이다 → 양의 정수 ID
+// -----------------------------------------------------------------------------
+const ID_RE = /^[1-9]\d{0,14}$/;
+
+export function parseIdParam(value: unknown): number {
+  if (typeof value !== 'string' || !ID_RE.test(value)) throw badRequest('잘못된 ID 입니다.');
+  return Number(value);
+}
+
+export const numericId = z
+  .number({ message: '잘못된 ID 입니다.' })
+  .int({ message: '잘못된 ID 입니다.' })
+  .positive({ message: '잘못된 ID 입니다.' })
+  .max(999_999_999_999_999, { message: '잘못된 ID 입니다.' });
+
+export const timeString = z
+  .string({ message: '시각을 입력해 주세요.' })
+  .refine((s) => isValidTimeString(s), { message: '시각 형식이 올바르지 않습니다 (HH:mm).' });
+
+/** ?month=YYYY-MM (없으면 fallback) */
+export function parseMonthQuery(value: unknown, fallback: string): string {
+  if (value === undefined) return fallback;
+  if (!isValidMonthString(value)) throw badRequest('month 형식이 올바르지 않습니다 (YYYY-MM).');
+  return value;
+}
+
+/** ?range=1w|1m|3m|1y (없으면 1m) */
+export function parseRangeQuery(value: unknown): StatRange {
+  if (value === undefined) return '1m';
+  if (!isStatRange(value)) throw badRequest('range 는 1w, 1m, 3m, 1y 중 하나입니다.');
+  return value;
 }

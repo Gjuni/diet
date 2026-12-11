@@ -1,142 +1,166 @@
-# 식단 기록 — 이미지 기반 다이어트 기록 웹앱
+# 짠핏 (JJanFit)
 
-음식 사진을 찍으면 AI(Gemini)가 음식명·카테고리·추정 중량·탄단지를 분석해 기록합니다.
-메인은 달력이고, 하루 단위로 식단·운동 여부·체중을 기록하며, 통계와 **AI 주간 목표 칼로리 조정**을 제공합니다.
-모바일 우선 반응형 PWA 입니다.
+가계부와 운동·식단 기록을 한 앱에서 쓰는 모바일 우선 PWA. 로그인 한 번으로 두 공간을 오간다.
+
+- **짠** — 가계부. 수입·지출 기록, 달력, 내역 검색, 기간별 통계
+- **핏** — 운동·식단. 사진 한 장으로 식단 기록(Gemini), 운동 세트 기록, 체중, AI 주간 목표 칼로리 조정
+
+이미지 기반 다이어트 기록 앱(diet)의 백엔드를 그대로 기반으로 삼고, 가계부·운동 모듈을 더했다.
+프론트엔드는 새 디자인으로 다시 만들었다.
 
 ```
-diet/
-├─ backend/                 Node.js + TypeScript + Express + PostgreSQL
-│  ├─ db/schema.sql         DB 스키마 (그대로 실행, 여러 번 실행해도 안전)
-│  ├─ prompts/              시스템 프롬프트
-│  │  ├─ food_analysis.md       이미지 분석
-│  │  └─ weekly_adjustment.md   주간 칼로리 조정
+├─ backend/                 Node.js 22 + TypeScript + Express + PostgreSQL
+│  ├─ db/
+│  │  ├─ schema.sql         public 스키마: 계정·식단·체중·운동 (DDL 만, 여러 번 실행해도 안전)
+│  │  └─ money.sql          money 스키마: 가계부
+│  ├─ prompts/              시스템 프롬프트 (사진 분석, 주간 칼로리 조정)
 │  ├─ src/
 │  │  ├─ routes/            REST API (/api/...)
-│  │  ├─ services/          인증·분석 작업·Gemini 키 풀·주간 조정·안전장치
-│  │  ├─ lib/               KST 시간·영양 계산·비밀번호·JWT
+│  │  ├─ services/          인증·분석 작업·Gemini 키 풀·주간 조정·가계부·운동·가져오기
+│  │  ├─ lib/               KST 시간·영양 계산·비밀번호·JWT·검증
 │  │  ├─ jobs/scheduler.ts  내장 배치 (월 00:05 KST)
 │  │  └─ scripts/           db:init, job:weekly
-│  ├─ test/                 단위 테스트 (vitest)
-│  └─ .env.example
-└─ frontend/                React + Vite + TypeScript (PWA)
-   ├─ public/               manifest, service worker, 아이콘
-   └─ src/
-      ├─ pages/             달력·일별·통계·프로필·인증
-      ├─ components/        무음 카메라·식사 추가 흐름·차트 등
-      ├─ api/ auth/ time/   API 클라이언트·인증·서버 시각
-      └─ lib/
+│  └─ test/                 vitest (단위 + 실제 SQL 을 돌리는 API 테스트)
+├─ frontend/                React + Vite + TypeScript (PWA)
+│  ├─ public/               manifest, service worker, 아이콘
+│  └─ src/
+│     ├─ design/            토큰(CSS 변수)과 공통 컴포넌트
+│     ├─ api/ auth/ time/   API 클라이언트·인증·서버 시각 보정
+│     ├─ home/              통합 요약
+│     ├─ spaces/money/      짠: 달력·내역·통계·카테고리
+│     ├─ spaces/fit/        핏: 달력·일별·식단 촬영·운동·통계
+│     └─ settings/          프로필·공간 켜기/끄기·테마·데이터 가져오기
+├─ deploy/                  Nginx, systemd, PostgreSQL 설정, 복제·백업 스크립트, 검증 도구
+└─ docs/
+   ├─ DEPLOY.md             배포·복제·백업·복구 절차와 검증 기록
+   ├─ DECISIONS.md          설계 결정 (명세와 다르게 한 것 포함)
+   └─ OPEN_QUESTIONS.md     미결 사항과 알려진 한계
 ```
 
 ---
 
-## 1. 실행 방법
+## 1. 로컬에서 실행
 
-### 준비물
-- Node.js **22 이상** (개발/검증: 24.15)
-- PostgreSQL **15 이상**
+준비물은 Node.js **22 이상** 하나다. PostgreSQL 은 없어도 된다.
 
-### 1) DB 만들기
-```bash
-createdb diet                         # 또는 CREATE DATABASE diet;
-psql "postgres://USER:PASS@localhost:5432/diet" -v ON_ERROR_STOP=1 -f backend/db/schema.sql
-# psql 이 없으면: cd backend && npm run db:init   (DATABASE_URL 사용)
-```
-
-### 2) 백엔드
+### 백엔드
 ```bash
 cd backend
-cp .env.example .env        # DATABASE_URL, JWT_SECRET, GEMINI_API_KEYS, SMTP 를 채운다
+cp .env.example .env
 npm install
 npm run dev                 # http://localhost:4000
 ```
-- 로컬 http 로 개발할 때는 `.env` 에 `COOKIE_SECURE=false`
-- Gemini 키 없이 화면 흐름만 보려면 `AI_MOCK=true` (production 에서는 무시됨)
-- 메일 서버 없이 개발하려면 `MAIL_TRANSPORT=console` (임시 비밀번호가 서버 콘솔에 출력됨, 개발용)
+`.env` 에서 고칠 것
+| 항목 | 로컬 개발 값 |
+|---|---|
+| `DATABASE_URL` | `pglite://.pglite` — PostgreSQL 설치 없이 실행(개발 전용). 서버가 뜰 때 스키마와 기본 카테고리를 적용한다. PostgreSQL 을 쓰려면 주소를 넣고 `npm run db:init` |
+| `COOKIE_SECURE` | `false` (http 로 개발할 때) |
+| `AI_MOCK` | `true` — Gemini 키 없이 사진 분석 흐름을 고정 응답으로 본다 (운영에서는 무시됨) |
+| `MAIL_TRANSPORT` | `console` — 임시 비밀번호가 서버 콘솔에 찍힌다 |
+| `JWT_SECRET` | 32자 이상 아무 값 |
 
-### 3) 프론트엔드
+### 프론트엔드
 ```bash
 cd frontend
 npm install
 npm run dev                 # http://localhost:5173  (/api 는 4000 으로 프록시)
 ```
-> 앱 내 무음 카메라(getUserMedia)는 **HTTPS 또는 localhost** 에서만 동작합니다. 휴대폰으로 테스트할 때는 HTTPS 로 배포하거나 HTTPS 터널을 사용하세요.
+> 앱 내 무음 카메라(getUserMedia)는 **HTTPS 또는 localhost** 에서만 동작한다. 휴대폰으로 볼 때는 HTTPS 로 배포하거나 HTTPS 터널을 쓴다.
 
-### 4) 운영 빌드 / 배포
+### 운영 빌드
 ```bash
 cd backend && npm run build && NODE_ENV=production npm start
-cd frontend && npm run build        # dist/ 를 정적 호스팅
+cd frontend && npm run build        # dist/ 를 Nginx 가 서빙
 ```
-Refresh Token 쿠키가 `SameSite=Strict` 이므로 **프론트와 API 를 같은 출처**로 두는 구성을 권장합니다 (리버스 프록시).
-
-```nginx
-server {
-  listen 443 ssl http2;
-  server_name diet.example.com;
-  root /srv/diet/frontend/dist;
-  client_max_body_size 11m;                 # 업로드 10MB
-  location /api/ {
-    proxy_pass http://127.0.0.1:4000;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_read_timeout 40s;                 # 분석 long-poll(최대 25초)
-  }
-  location / { try_files $uri /index.html; }
-}
-```
-이때 백엔드 `.env`: `NODE_ENV=production`, `COOKIE_SECURE=true`, `TRUST_PROXY=1`.
+Refresh Token 쿠키가 `SameSite=Strict` 라서 **프론트와 API 를 같은 출처**에 둔다(`deploy/nginx/jjanfit.conf`).
 
 ---
 
-## 2. 배치(주간 칼로리 조정) 설정
+## 2. 테스트
 
-매주 **월요일 00:05 KST** 에 지난 4주 데이터를 보고 이번 주 목표를 정합니다.
+```bash
+cd backend && npm test      # 173개
+cd frontend && npm test     # 22개
+cd frontend && npm run check:contrast   # 디자인 토큰의 색 대비 (WCAG)
+```
+백엔드의 DB 테스트는 프로세스 안에서 도는 PostgreSQL(PGlite)로 실제 SQL 을 실행한다. 외부 서버가 필요 없다.
+운영과 같은 PostgreSQL 16 에서 같은 테스트를 돌리려면:
+```bash
+TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5432/postgres npm test
+```
 
-### 방법 A — 내장 스케줄러 (기본)
-`ENABLE_SCHEDULER=true` 이면 서버 프로세스가 직접 실행합니다.
-| 시각 (KST) | 내용 |
+주요 테스트
+- **스키마**: 빈 DB 와 기존 diet DB 양쪽에서 init, 여러 번 실행, 모든 테이블에 PK, KST 날짜 CHECK(23:59:59 / 00:00), 복합 FK 로 소유권·종류 보장
+- **가계부**: 소유권(남의 데이터는 404), 미래 날짜 403, 카테고리 종류 불일치, 금액은 정수만, 합계·전월 대비·통계가 정수로 정확히 계산되는지
+- **운동**: 세션이 생기면 운동 여부 자동 체크(지워도 꺼지지 않음), 측정 방식별 세트 검증, 주간 조정 입력에 운동 요약 반영
+- **가져오기**: `jjanfit.v2` 샘플 변환, 같은 payload 재전송 시 중복 없음, 기록을 더한 payload 는 새 것만, 2MB 제한
+- **기존 diet 테스트**: KST 날짜 경계, g 변경 재계산(DB GENERATED 컬럼과 같은 반올림), 토큰 rotation / 재사용 탐지, 칼로리 조정 안전장치,
+  키 풀(분산·RPM/TPM·429·대기열), 스트리밍 failover, 임시 이미지 암호화/파기, 비밀번호/JWT
+
+배포 스크립트(복제·마이그레이션·백업·복구)는 `deploy/verify/run.sh` 로 PostgreSQL 16 컨테이너에서 따로 검증한다(Docker 필요, `docs/DEPLOY.md` 13장).
+
+---
+
+## 3. API 요약 (`/api`)
+
+오류 응답 형식: `{ "error": { "code": "...", "message": "사용자에게 보여줄 문장" } }`.
+날짜는 `YYYY-MM-DD`(KST), 월은 `YYYY-MM`. `/time` 과 로그인·가입을 뺀 모든 엔드포인트는 인증이 필요하고, 미래 날짜 쓰기는 403 이다.
+
+| 영역 | 엔드포인트 |
 |---|---|
-| 월 00:05 | 본 실행 |
-| 월 01:05 ~ 22:05 매시 | 키 소진/혼잡으로 **미뤄진 사용자만** 재시도 (무료 쿼터는 태평양시 자정 = 한국 16~17시에 리셋) |
-| 월 23:05 | 마지막 실행 — 그래도 실패하면 조정 0 으로 기록 |
-| 매일 04:00 | 만료 토큰·오래된 분석 기록 정리 |
+| time | `GET /time` |
+| auth | `POST /auth/signup` `/login` `/refresh` `/logout` `/logout-all` `/password/forgot` `/password/change` |
+| me | `GET /me`, `PUT /me/profile`, `PUT /me/macro-ratio`, `PUT /me/settings`(`{ money_enabled }`), `DELETE /me`(탈퇴) |
+| calendar | `GET /calendar?month=YYYY-MM` |
+| days | `GET /days/:date`, `PUT /days/:date/exercise`, `PUT /days/:date/weight` |
+| meals | `POST /meals/analyze`(작업 접수) · `GET /meals/analyze/:jobId?wait=초`(long-poll) · `DELETE /meals/analyze/:jobId`(취소) · `POST /meals` · `PATCH /meals/:id` · `DELETE /meals/:id` · `POST /meals/:id/items` |
+| meal-items | `PATCH /meal-items/:id`(g 수정 시 재계산), `DELETE /meal-items/:id` |
+| stats | `GET /stats/weight?range=1w\|1m\|3m\|all`, `GET /stats/weekly-calories`, `GET /stats/macro-ratio?range=week\|1m\|3m` |
+| adjustments | `GET /adjustments`, `POST /adjustments/:id/reject` |
+| **workouts** | `GET /workouts/categories`(카테고리·종목 트리) · `POST/PATCH/DELETE /workouts/categories[/:id]` · `POST/PATCH/DELETE /workouts/exercises[/:id]` · `GET /workouts/days/:date` · `POST /workouts/sessions`(`{ exercise_id, date, time?, sets[] }`) · `PATCH/DELETE /workouts/sessions/:id`(세트 전체 교체) · `GET /workouts/stats?range=1w\|1m\|3m\|1y` |
+| **money** | `GET /money/categories` · `POST/PATCH/DELETE /money/categories[/:id]`(삭제는 soft) · `GET /money/records?month=YYYY-MM&q=검색어` · `POST /money/records`(`{ kind, category_id, amount, memo?, occurred_at }`) · `PATCH/DELETE /money/records/:id` · `GET /money/calendar?month=YYYY-MM` · `GET /money/stats?range=1w\|1m\|3m\|1y` |
+| **home** | `GET /home/today` — 오늘 지출, 섭취 kcal/목표, 운동 여부, 최근 체중 |
+| **import** | `POST /import/jjanfit` — 이전 짠핏의 `jjanfit.v2` JSON 을 가계부·운동·체중으로 변환 (본문 2MB 까지) |
 
-서버를 여러 대 띄워도 PostgreSQL advisory lock + `UNIQUE(user_id, week_start)` 로 사용자당 한 번만 반영됩니다.
-
-### 방법 B — 외부 cron
-`ENABLE_SCHEDULER=false` 로 끄고 시스템 스케줄러에서 실행합니다.
-```cron
-CRON_TZ=Asia/Seoul
-5 0 * * 1     cd /srv/diet/backend && npm run job:weekly:prod
-5 1-22 * * 1  cd /srv/diet/backend && npm run job:weekly:prod
-5 23 * * 1    cd /srv/diet/backend && npm run job:weekly:prod -- --final
-```
-Kubernetes 는 `CronJob` 에 `timeZone: Asia/Seoul`, `schedule: "5 0 * * 1"` 로 같은 명령을 실행하면 됩니다.
+굵은 글씨가 통합으로 추가한 것이다. 기존 경로는 바꾸지 않았다(`GET /me` 응답에 `settings` 만 더했다).
 
 ---
 
-## 3. 핵심 설계
+## 4. 핵심 설계
 
 ### 시간 규칙 (KST)
-- DB 의 모든 시각은 `timestamptz`(UTC). "날짜"는 **서버가 Asia/Seoul 기준**으로 판단합니다.
-- `meals.local_date` 는 서버가 계산해 저장하고, DB `CHECK (local_date = (eaten_at AT TIME ZONE 'Asia/Seoul')::date)` 로도 보장합니다.
-- `GET /api/time` 이 오늘 KST 날짜를 제공하고, 프론트는 기기 시계 대신 서버 시각과의 차이를 보정해 씁니다.
-- 모든 쓰기 API 는 본인 데이터 여부와 `local_date ≤ 오늘(KST)` 를 검증합니다 (미래 → 403).
+- DB 의 모든 시각은 `timestamptz`(UTC). "날짜"는 **서버가 Asia/Seoul 기준**으로 판단한다.
+- `meals.local_date`, `workout_sessions.local_date`, `money.records.local_date` 는 서버가 계산해 저장하고,
+  DB `CHECK (local_date = (시각 AT TIME ZONE 'Asia/Seoul')::date)` 로도 보장한다.
+- `GET /api/time` 이 오늘 KST 날짜를 제공하고, 프론트는 기기 시계 대신 서버 시각과의 차이를 보정해 쓴다.
+- 모든 쓰기 API 는 본인 데이터 여부와 `local_date ≤ 오늘(KST)` 를 검증한다 (미래 → 403).
+
+### 가계부
+- 금액은 **원 단위 정수**(`bigint`). 부동소수점을 쓰지 않고, 합계는 SQL 에서 정수로 더한다.
+- 카테고리의 종류(수입/지출)와 기록의 종류가 같아야 한다. 서버가 검증하고, 복합 FK 로 DB 도 보장한다.
+- 카테고리 삭제는 soft delete 다. 지난 기록에는 이름과 색이 그대로 보인다.
+- 이번 달을 볼 때의 "전월 대비"는 전월 같은 일자까지와 비교한다.
+
+### 운동
+- 카테고리 > 종목 > 세션(종목 1회 수행) > 세트. 종목의 측정 방식(무게×횟수 / 횟수 / 시간)이 세트에 적는 값을 정한다.
+- 세션이 하나라도 생기면 그날의 운동 여부(`daily_logs.exercised`)를 자동으로 켠다. 세션을 모두 지워도 자동으로 끄지 않는다.
+- 주간 칼로리 조정의 AI 입력에 주간 운동 요약(세트를 기록한 날 수, 총 세트 수)이 들어간다.
 
 ### 영양 계산
-- DB 에 100g당 매크로와 섭취 g 을 저장하고, 섭취 매크로·kcal 은 **GENERATED 컬럼**으로 자동 계산합니다.
-  `kcal = 탄×4 + 단×4 + 지×9` (소수 첫째 자리). g 을 바꾸면 즉시 재계산됩니다.
-- 앱(서버/프론트) 계산도 0.1 단위 정수 연산으로 DB 반올림과 **완전히 같은 값**을 냅니다 (부동소수점 오차 없음).
-- g 이 없는 항목은 "g 입력 필요" 배지 + 일일 합계에서 제외(제외 개수 표시). `grams_source`(ai/user) 기록.
+- DB 에 100g당 매크로와 섭취 g 을 저장하고, 섭취 매크로·kcal 은 **GENERATED 컬럼**으로 자동 계산한다.
+  `kcal = 탄×4 + 단×4 + 지×9` (소수 첫째 자리). g 을 바꾸면 즉시 재계산된다.
+- 앱(서버/프론트) 계산도 0.1 단위 정수 연산으로 DB 반올림과 **완전히 같은 값**을 낸다.
+- g 이 없는 항목은 "g 입력 필요" 표시 + 일일 합계에서 제외(제외 개수 표시).
 
 ### 인증
-- 비밀번호: 사용자별 16바이트 salt + **PBKDF2-HMAC-SHA256 600,000회**, 알고리즘/반복수/salt/해시 함께 저장, 상수시간 비교, 반복수 상향 시 로그인 때 자동 재해시.
-- Access Token: JWT 15분, payload 는 `userId`, `tokenVersion` 만. 매 요청 tokenVersion 확인(모든 기기 로그아웃·비밀번호 변경 즉시 반영).
+- 비밀번호: 사용자별 16바이트 salt + **PBKDF2-HMAC-SHA256 600,000회**, 상수시간 비교, 반복수 상향 시 로그인 때 자동 재해시.
+- Access Token: JWT 15분, payload 는 `userId`, `tokenVersion` 만. 매 요청 tokenVersion 확인.
 - Refresh Token: 랜덤 불투명 토큰 30일, DB 엔 SHA-256 해시만. httpOnly + Secure + SameSite=Strict 쿠키(`/api/auth` 경로 한정).
   사용할 때마다 rotation, **폐기된 토큰 재사용 시 같은 family 전체 폐기**. 탭 여러 개는 Web Locks 로 refresh 직렬화.
-- 로그인 5회 연속 실패 → 15분 잠금(병렬 요청으로 우회 불가하도록 시도 횟수를 먼저 원자적으로 증가) + IP 레이트 리밋.
+- 로그인 5회 연속 실패 → 15분 잠금 + IP 레이트 리밋.
 - 비밀번호 찾기: 계정 존재 여부와 무관하게 같은 응답, 임시 비밀번호(14자, 30분, 1회용, 이메일당 1시간 3회),
-  기존 비밀번호도 유효, 임시 비밀번호 로그인 시 **비밀번호 변경 전용 제한 토큰**(별도 키로 서명)만 발급.
+  임시 비밀번호 로그인 시 **비밀번호 변경 전용 제한 토큰**만 발급.
+- 회원 탈퇴는 가계부·운동·식단·체중 기록을 모두 삭제하고, `users` 행은 이메일·닉네임·비밀번호를 무작위 값으로 덮어쓴 뒤 `deleted_at` 만 남긴다.
 
 ### 사진 처리 (임시 저장 → 결과만 저장 → 파기)
 ```
@@ -147,90 +171,69 @@ Kubernetes 는 `CronJob` 에 `timeZone: Asia/Seoul`, `schedule: "5 0 * * 1"` 로
    ▼ 끝나면(성공/실패/취소/만료) ① 파일 0 덮어쓰기+삭제, 키 폐기 ② 분석 결과(JSON)만 DB 저장
 [DB] food_analysis_jobs: 결과·상태·이미지 지문(SHA-256)만. CHECK 로 "끝난 작업은 image_purged_at 필수"
 ```
-- 보관 시간(기본 300초)을 넘긴 이미지는 상태와 무관하게 강제 파기, 서버 재시작 시 남은 파일(복호화 불가)도 정리.
+- 보관 시간(기본 300초)을 넘긴 이미지는 강제 파기, 서버 재시작 시 남은 파일도 정리.
 - 같은 사진을 10분 안에 다시 올리면 기존 결과를 재사용(AI 호출 없음).
-- 분석 화면을 닫거나 취소하면 서버 임시 이미지가 즉시 파기됩니다.
-- 이미지는 로그·DB·브라우저 저장소 어디에도 남지 않습니다.
+- 이미지는 로그·DB·브라우저 저장소 어디에도 남지 않는다.
+- 휴대폰 기본 카메라 앱은 셔터음·갤러리 저장을 웹에서 끌 수 없어서, `getUserMedia` 로 카메라 영상의 현재 프레임을 canvas 로 복사한다.
 
-### 앱 내 무음 카메라 / 갤러리 미저장
-- 휴대폰 기본 카메라 앱(`<input capture>`)은 셔터음(국내 기기 강제)·갤러리 저장이 기기 정책에 묶여 웹에서 끌 수 없습니다.
-- 그래서 `getUserMedia` 로 카메라 **영상의 현재 프레임을 canvas 로 복사**합니다 → 셔터음 없음, 파일 저장 없음.
-  촬영 직후 카메라를 끄고, 사진은 메모리 Blob 으로만 존재하다 분석이 끝나면 버려집니다.
-- 카메라 권한 거부/미지원 시에만 앨범 선택 또는 기본 카메라 앱으로 대체합니다(이 경우 기기 설정에 따라 셔터음/저장 가능 — 화면에 안내).
-
-### Gemini 키 풀 (무료 티어 여러 키 최대 활용)
+### Gemini 키 풀
 `GEMINI_API_KEYS=k1,k2,k3`
 
 | 기능 | 내용 |
 |---|---|
 | 부하 분산 | 동시 요청 수 → 분당 토큰(TPM) 사용률 → 분당 요청(RPM) 사용률 → 일일 사용률 → 평균 지연 → round-robin 순으로 키 선택 |
-| TPM 예산 | 요청마다 입력 토큰을 추정해 **예약**하고 응답의 실제 `promptTokenCount` 로 정산 (요청 종류별 추정 오차도 학습). 이미지 요청이 몰려도 TPM 초과 전에 다른 키로 분산 |
-| 한도 학습 | 한도를 모르면(0) 429 응답으로 RPM/TPM 한도를 학습해 이후 선제적으로 피함 (15분 후 재학습) |
+| TPM 예산 | 요청마다 입력 토큰을 추정해 **예약**하고 응답의 실제 `promptTokenCount` 로 정산 |
+| 한도 학습 | 한도를 모르면(0) 429 응답으로 RPM/TPM 한도를 학습해 이후 선제적으로 피함 |
 | 429 구분 | `PerDay` → 다음 쿼터 리셋(태평양시 자정)까지 제외 / 토큰·분당 → `retryDelay` 만큼 쿨다운 |
-| failover | 429·5xx·잘못된 키·네트워크 끊김 → **즉시 다른 키로** 재요청 (같은 키는 가능한 한 피함) |
-| 끊김 방지 | `streamGenerateContent`(SSE) + `includeThoughts` 로 **추론 중에도 heartbeat** 수신 → 15초 무응답(정체)·`finishReason` 없는 종료·깨진 JSON 감지 시 다른 키로 처음부터 재요청 (Gemini 는 이어받기 미지원) |
-| 잘림 대응 | `MAX_TOKENS` 면 다음 시도는 thinking LOW + 출력 한도 2배 |
-| hedging | 사용자 요청이 8초 안에 첫 데이터가 없으면 다른 키로 병렬 요청, 먼저 끝난 응답 채택 후 나머지 취소 (일일 예산이 충분할 때만, 배치는 안 함) |
-| 대기열 | 키가 모두 바쁘면 공정한 대기열(사용자 요청 우선)에서 대기, 대기열이 가득 차면 즉시 "잠시 후" 응답 |
-| 회로 차단 | 같은 키 연속 3회 장애 → 60초 제외 |
-| 배치 예약분 | 주간 배치는 일일 한도의 20% 를 사용자 사진 분석용으로 남김 |
-| 영속화 | 키별(SHA-256 지문) 일일 사용량·소진 여부를 `gemini_key_usage` 에 저장 → 재시작해도 유지. 키 원문은 로그/DB 에 남지 않음 |
+| failover | 429·5xx·잘못된 키·네트워크 끊김 → **즉시 다른 키로** 재요청 |
+| 끊김 방지 | 스트리밍으로 받아 15초 무응답·`finishReason` 없는 종료·깨진 JSON 을 감지하면 다른 키로 처음부터 재요청 |
+| hedging | 사용자 요청이 8초 안에 첫 데이터가 없으면 다른 키로 병렬 요청 (일일 예산이 충분할 때만) |
+| 대기열 | 키가 모두 바쁘면 공정한 대기열(사용자 요청 우선)에서 대기 |
+| 영속화 | 키별(SHA-256 지문) 일일 사용량을 `gemini_key_usage` 에 저장. 키 원문은 로그/DB 에 남지 않음 |
 
-**권장 설정**: AI Studio 의 Rate limits 화면에서 사용하는 모델의 RPM/TPM/RPD 를 확인해
-`GEMINI_RPM_PER_KEY`, `GEMINI_TPM_PER_KEY`, `GEMINI_RPD_PER_KEY` 에 넣으면 429 없이 미리 분산합니다.
-요청 1건은 대략 시스템 프롬프트 ~2천 토큰 + 이미지 1,120 토큰(기본 해상도)입니다. TPM 이 병목이면
-`GEMINI_MEDIA_RESOLUTION=MEDIA_RESOLUTION_MEDIUM` 으로 이미지 토큰을 절반(560)으로 줄일 수 있습니다(모델이 거부하면 자동 해제).
+키 풀의 동시성·대기열과 분석 작업의 이미지 암호화 키는 **프로세스 메모리**에 있다. 그래서 백엔드는 단일 프로세스로만 실행한다.
 
 > **주의**
-> - 무료 티어 한도는 **API 키가 아니라 Google Cloud 프로젝트 단위**입니다. 같은 프로젝트의 키를 여러 개 넣으면 한도는 늘지 않고 failover 용도로만 쓰입니다.
-> - 여러 프로젝트/계정으로 무료 한도를 넘겨 쓰는 것은 Google API 약관의 사용량 제한 우회 금지 조항에 걸릴 수 있으니 약관을 확인하세요. 안정적으로 운영하려면 결제 연결(유료 티어) 키를 풀에 함께 넣는 것을 권장합니다.
-> - 무료 티어로 보낸 이미지·프롬프트는 Google 의 제품 개선에 쓰일 수 있습니다. 실제 사용자 사진을 다루는 서비스라면 유료 티어를 쓰세요.
-> - 기본 모델은 최신 Stable Flash 인 `gemini-3.8-flash` 입니다 (명세의 `gemini-3.5-flash` 는 deprecated 되어 교체). thinking level 은 low / medium / high 만 지원하며(minimal 미지원) 기본 설정은 medium 입니다. 다른 모델은 `GEMINI_MODEL` 로 바꿀 수 있습니다.
-> - 새 모델이 추론 요약 옵션(`includeThoughts`)을 거부해 400 오류가 나면 `GEMINI_STREAM_THOUGHTS=false` 로 끄세요 (정체 감지는 첫 응답 대기 시간을 25초로 늘려 계속 동작합니다).
+> - 무료 티어 한도는 **API 키가 아니라 Google Cloud 프로젝트 단위**다. 같은 프로젝트의 키를 여러 개 넣어도 한도는 늘지 않는다.
+> - 여러 프로젝트/계정으로 무료 한도를 넘겨 쓰는 것은 Google API 약관의 사용량 제한 우회 금지 조항에 걸릴 수 있다.
+> - **무료 티어로 보낸 이미지·프롬프트는 Google 의 제품 개선에 쓰일 수 있다. 실제 사용자 사진을 다루는 서비스라면 유료 티어 키 사용을 검토한다.**
+> - 기본 모델은 `gemini-3.8-flash` 다. 다른 모델은 `GEMINI_MODEL` 로 바꾼다.
 
 ### 주간 칼로리 조정 안전장치 (AI 결과보다 우선)
+매주 월요일 00:05 KST 에 지난 4주 데이터를 보고 이번 주 목표를 정한다(`ENABLE_SCHEDULER=true` 면 서버가 직접 실행).
 1. 1회 조정 폭 ±250kcal 로 자름
 2. 최소 목표: 여성 1,200 / 남성 1,500kcal 이상, 그리고 BMR 이상 (최소값이 폭 제한보다 우선)
-3. 지난주 기록 누락 3일 이상 → ±100kcal 이내로 더 보수적으로 (프롬프트 규칙을 서버에서도 강제)
+3. 지난주 기록 누락 3일 이상 → ±100kcal 이내
 4. AI 실패 → 조정 0, 사유 기록 / 탄단지 비율이 유효하지 않으면 기존 비율 유지
-5. 사용자는 이번 주 조정을 거부(이전 값 복원)할 수 있음
+5. 사용자는 이번 주 조정을 되돌릴 수 있음
 
 ---
 
-## 4. 테스트
-```bash
-cd backend && npm test     # 단위 테스트
-cd frontend && npm test
-```
-주요 테스트
-- **KST 날짜 경계**: 23:59:59 / 00:00, 연말·윤년, 주(월~일) 경계, `/api/time`, 미래 날짜 403
-- **g 변경 재계산**: DB GENERATED 컬럼과 같은 반올림, g 미입력 항목 합계 제외
-- **토큰 rotation / 재사용 탐지**: family 폐기, 다른 기기 영향 없음, 만료/위조 토큰
-- **칼로리 조정 안전장치**: ±250, 성별·BMR 최소값, 기록 누락, AI 실패
-- 키 풀(분산·RPM/TPM·429 종류·학습·대기열·영속화), 스트리밍 failover(정체·끊김·잘림·hedging), 임시 이미지 암호화/파기, 비밀번호/JWT
+## 5. 디자인
+
+- 토큰은 `frontend/src/design/tokens.css`. 현재 공간에 따라 `--color-accent` 가 짠(초록)·핏(주황)으로 바뀌어, 같은 컴포넌트가 공간 색을 따른다.
+- 숫자(금액, kcal)는 좁은 폭의 숫자 글꼴 + `tabular-nums`. 금액 표기는 이전 짠핏의 `fmtKRW` 규칙을 따른다.
+- 수입·지출은 색만으로 구분하지 않는다: `+` / `−` 부호를 함께 쓴다.
+- 터치 영역은 44px 이상이고, 360·390·430px 폭의 모든 화면에서 가로 넘침이 없다(브라우저 자동화로 화면마다 측정해 확인했다).
+- 차트는 SVG 로 직접 그렸고, 차트마다 "표로 보기"가 있다.
+- 밝게 / 어둡게 / 기기 설정 따르기. 선택은 기기에만 저장한다.
 
 ---
 
-## 5. API 요약 (`/api`)
-| 영역 | 엔드포인트 |
-|---|---|
-| time | `GET /time` |
-| auth | `POST /auth/signup` `/login` `/refresh` `/logout` `/logout-all` `/password/forgot` `/password/change` |
-| me | `GET /me`, `PUT /me/profile`, `PUT /me/macro-ratio`, `DELETE /me`(탈퇴) |
-| calendar | `GET /calendar?month=YYYY-MM` |
-| days | `GET /days/:date`, `PUT /days/:date/exercise`, `PUT /days/:date/weight` |
-| meals | `POST /meals/analyze`(작업 접수) · `GET /meals/analyze/:jobId?wait=초`(long-poll) · `DELETE /meals/analyze/:jobId`(취소) · `POST /meals` · `PATCH /meals/:id` · `DELETE /meals/:id` · `POST /meals/:id/items` |
-| meal-items | `PATCH /meal-items/:id`(g 수정 시 재계산), `DELETE /meal-items/:id` |
-| stats | `GET /stats/weight?range=1w|1m|3m|all`, `GET /stats/weekly-calories`, `GET /stats/macro-ratio?range=week|1m|3m` |
-| adjustments | `GET /adjustments`, `POST /adjustments/:id/reject` |
+## 6. 운영
 
-오류 응답 형식: `{ "error": { "code": "...", "message": "사용자에게 보여줄 문장" } }`
+배포·복제·백업·복구의 전체 절차는 **[docs/DEPLOY.md](docs/DEPLOY.md)** 에 있다. 요약:
 
----
+- Oracle Cloud Always Free 의 서버 두 대. **A1**: Nginx + 백엔드(단일 프로세스) + PostgreSQL 16 원본. **Micro**: 실시간 논리 복제본 + 일일 백업 + Uptime Kuma.
+- PostgreSQL 5432 는 공인 인터넷에 열지 않는다(Micro 의 사설 IP 만 허용).
+- 스키마 변경은 `deploy/replica/migrate.sh` 로만 한다. 논리 복제는 DDL 을 전달하지 않는다.
+- 백업은 매일 04:00 KST, 로컬과 Object Storage 에 각각 **최신 2개**.
 
-## 6. 명세 대비 참고 사항
-- **이미지 처리**: 원 명세는 "메모리에서만 처리"였으나 요청에 따라 "분석 동안만 서버 임시 저장(암호화) → 결과만 저장 → 즉시 파기"로 바꿨습니다. DB·로그에는 여전히 이미지가 남지 않습니다.
-- **리사이즈**: 긴 변 1280px → **1024px**(JPEG 0.8)로 낮춰 업로드 크기와 지연을 줄였습니다 (`frontend/src/lib/constants.ts`).
-- **분석 API**: 동기 응답 대신 작업(job) + long-poll 방식입니다. Gemini 호출 1건의 제한 시간은 30초, 대기열 대기는 이미지 보관 시간(기본 5분) 안에서 이뤄집니다.
-- 증량 목표의 초기 칼로리는 TDEE + 300kcal 로 정했습니다 (명세에 없던 부분).
-- 회원 탈퇴는 모든 기록을 삭제하고, `users` 행은 이메일·닉네임·비밀번호를 무작위 값으로 덮어쓴 뒤 `deleted_at` 만 남깁니다(같은 이메일로 재가입 가능).
+> **보관은 최신 2개다. 3일 이상 지나서 발견한 데이터 손상은 복구할 수 없다.**
+> 복제본은 백업을 대신하지 않는다(원본에서 지운 것은 복제본에서도 바로 지워진다). 보관 개수는 `KEEP` 으로 조정한다.
+
+- Always Free 인스턴스는 사용률이 오래 낮으면 회수될 수 있다. 복제본과 원격 백업이 그 대비다.
+- Load Balancer, 다중 백엔드 인스턴스, cluster 모드는 쓰지 않는다. 확장이 필요해질 때의 순서는 `docs/OPEN_QUESTIONS.md` 에 있다.
+
+실제 서버 배포(HTTPS, 휴대폰 PWA 설치·카메라, 재부팅 후 자동 시작)와 Uptime Kuma 알림은 아직 서버에서 확인하지 않았다.
+로컬에서 확인한 범위는 `docs/DEPLOY.md` 13장에 적혀 있다.

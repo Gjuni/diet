@@ -1,9 +1,19 @@
 import { createApp } from './app.js';
 import { config } from './config.js';
-import { pool } from './db.js';
+import { pool, usesPglite, withTransaction } from './db.js';
 import { startScheduler } from './jobs/scheduler.js';
+import { applyDdl } from './lib/schema.js';
 import { getAnalysisJobs } from './services/analysisJobs.js';
+import { backfillDefaults } from './services/defaults.js';
 import { getKeyPool } from './services/gemini.js';
+
+if (usesPglite) {
+  // 로컬 개발용 내장 DB(pglite://): 다른 프로세스가 같은 디렉터리를 동시에 열 수 없으므로
+  // `npm run db:init` 을 따로 돌리는 대신 서버가 뜰 때 스키마와 시드를 적용한다 (여러 번 실행해도 안전).
+  await applyDdl(pool);
+  await withTransaction((db) => backfillDefaults(db));
+  console.warn('[server] DATABASE_URL=pglite:// — 로컬 개발용 내장 DB 를 사용합니다 (운영에서는 PostgreSQL 16).');
+}
 
 const app = createApp();
 const keyPool = getKeyPool();

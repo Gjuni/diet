@@ -137,3 +137,34 @@ export function ageOn(birthDate: string, onDate: string): number {
   if (m < bm || (m === bm && d < bd)) age -= 1;
   return age;
 }
+
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+export function isValidTimeString(s: unknown): s is string {
+  return typeof s === 'string' && TIME_RE.test(s);
+}
+
+/** KST 날짜 + 'HH:mm' → UTC 순간 */
+export function kstDateTime(date: string, hhmm: string): Date {
+  return new Date(`${date}T${hhmm}:00+09:00`);
+}
+
+/** 'YYYY-MM' 에 n 개월을 더한다 */
+export function addMonths(month: string, n: number): string {
+  const [y, m] = month.split('-').map(Number) as [number, number];
+  const idx = y * 12 + (m - 1) + n;
+  return `${pad(Math.floor(idx / 12), 4)}-${pad((idx % 12) + 1)}`;
+}
+
+/** 통계 기간: 오늘을 포함해 뒤로 N 일 */
+export const STAT_RANGES = { '1w': 7, '1m': 30, '3m': 90, '1y': 365 } as const;
+export type StatRange = keyof typeof STAT_RANGES;
+
+export function isStatRange(v: unknown): v is StatRange {
+  return typeof v === 'string' && Object.hasOwn(STAT_RANGES, v);
+}
+
+export function statRangeWindow(range: StatRange, today: string): { from: string; to: string; days: number } {
+  const days = STAT_RANGES[range];
+  return { from: addDays(today, -(days - 1)), to: today, days };
+}

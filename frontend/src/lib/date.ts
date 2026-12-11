@@ -69,3 +69,22 @@ export function isValidDate(s: string | undefined): s is string {
   const t = Date.parse(`${s}T00:00:00Z`);
   return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === s;
 }
+
+/** 2026-11-16 → '11/16' (차트 가로축용) */
+export function formatDateShort(date: string): string {
+  return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`;
+}
+
+/** 2026-11-16 → '11월 16일 월요일' */
+export function formatDateLong(date: string): string {
+  const [, m, d] = date.split('-').map(Number);
+  return `${m}월 ${d}일 ${weekdayLabel(date)}요일`;
+}
+
+export function isValidMonth(s: string | null | undefined): s is string {
+  return !!s && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
+}
+
+export function isValidTime(s: string): boolean {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+}

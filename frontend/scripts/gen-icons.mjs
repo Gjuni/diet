@@ -1,23 +1,28 @@
 // PWA 아이콘 PNG 생성 (외부 라이브러리 없이 zlib 으로 PNG 인코딩)
 //   node scripts/gen-icons.mjs
+// 그림은 public/icons/icon.svg 와 같다: 왼쪽 초록(짠) 위의 동전, 오른쪽 주황(핏) 위의 비스듬한 아령.
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 
 const OUT = path.resolve(import.meta.dirname, '../public/icons');
-const BLUE = [45, 85, 212];
-const WHITE = [255, 255, 255];
-const RING = [219, 228, 255];
-const GREEN = [31, 157, 85];
+const MONEY = [31, 160, 107];
+const FIT = [240, 122, 43];
+const INK = [26, 29, 33];
+
+const clamp = (v) => Math.max(0, Math.min(1, v));
+/** 둥근 사각형까지의 부호 있는 거리 (안쪽이 음수) */
+function sdRoundRect(x, y, cx, cy, hw, hh, r) {
+  const dx = Math.abs(x - cx) - (hw - r);
+  const dy = Math.abs(y - cy) - (hh - r);
+  return Math.hypot(Math.max(dx, 0), Math.max(dy, 0)) + Math.min(Math.max(dx, dy), 0) - r;
+}
 
 function render(size, { maskable = false } = {}) {
   const px = Buffer.alloc(size * size * 4);
   const s = size / 512;
-  const k = maskable ? 0.8 : 1; // maskable: 안전 영역(80%) 안에 그림
-  const cx = 256 * s;
-  const cy = 256 * s;
-  const tr = (x, y) => [(x - cx) / k + cx, (y - cy) / k + cy];
-  const clamp = (v) => Math.max(0, Math.min(1, v));
+  const k = maskable ? 0.72 : 1; // maskable: 안전 영역 안에 그림
+  const tr = (v) => (v - 256) * k + 256;
 
   const blend = (i, c, a) => {
     for (let j = 0; j < 3; j++) px[i + j] = Math.round(px[i + j] * (1 - a) + c[j] * a);
@@ -27,30 +32,30 @@ function render(size, { maskable = false } = {}) {
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const i = (y * size + x) * 4;
-      const X = x + 0.5;
-      const Y = y + 0.5;
-      // 배경: 둥근 사각형 (maskable 은 꽉 채움)
-      if (maskable) blend(i, BLUE, 1);
-      else {
-        const r = 112 * s;
-        const dx = Math.max(Math.abs(X - cx) - (256 * s - r), 0);
-        const dy = Math.max(Math.abs(Y - cy) - (256 * s - r), 0);
-        blend(i, BLUE, clamp(r - Math.hypot(dx, dy) + 0.5));
-      }
-      const [u, v] = tr(X, Y);
-      // 접시
-      const d = Math.hypot(u - 256 * s, v - 272 * s);
-      blend(i, WHITE, clamp(150 * s - d + 0.5));
-      // 안쪽 테두리
-      blend(i, RING, clamp(8 * s - Math.abs(d - 104 * s) + 0.5));
-      // 잎 (회전 타원)
-      const lx = u - 256 * s;
-      const ly = v - 206 * s;
-      const e = (lx / (34 * s)) ** 2 + (ly / (58 * s)) ** 2;
-      blend(i, GREEN, clamp((1 - e) * 20 * s));
-      // 숟가락 자리 (가로선)
-      const lineD = Math.max(Math.abs(u - 256 * s) - 66 * s, 0);
-      blend(i, BLUE, clamp(11 * s - Math.hypot(lineD, v - 330 * s) + 0.5));
+      // 512 좌표계로
+      const X = (x + 0.5) / s;
+      const Y = (y + 0.5) / s;
+      const bg = X < 256 ? MONEY : FIT;
+      const edge = 1 / s; // 1px 폭의 가장자리 다듬기
+      if (maskable) blend(i, bg, 1);
+      else blend(i, bg, clamp(-sdRoundRect(X, Y, 256, 256, 256, 256, 112) / edge + 0.5));
+
+      // 동전: 반지름 60, 선 굵기 28
+      const ring = Math.abs(Math.hypot(X - tr(134), Y - tr(256)) - 60 * k) - 14 * k;
+      blend(i, INK, clamp(-ring / edge + 0.5));
+      // 아령: 중심(378,256)에서 -45도 기울임 → 점을 +45도 돌려 아령 기준 좌표로 본다
+      const dx = (X - tr(378)) / k;
+      const dy = (Y - tr(256)) / k;
+      const u = (dx - dy) * Math.SQRT1_2;
+      const v = (dx + dy) * Math.SQRT1_2;
+      const dumbbell = Math.min(
+        sdRoundRect(u, v, 0, 0, 48, 13, 0), // 손잡이
+        sdRoundRect(u, v, -58, 0, 14, 56, 8), // 안쪽 원판
+        sdRoundRect(u, v, 58, 0, 14, 56, 8),
+        sdRoundRect(u, v, -81, 0, 11, 34, 6), // 바깥 원판
+        sdRoundRect(u, v, 81, 0, 11, 34, 6),
+      );
+      blend(i, INK, clamp((-dumbbell * k) / edge + 0.5));
     }
   }
   return px;

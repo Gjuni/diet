@@ -73,7 +73,7 @@ export const config = {
   isTest: nodeEnv === 'test',
   port: int('PORT', 4000),
 
-  databaseUrl: str('DATABASE_URL', 'postgres://diet:diet@localhost:5432/diet'),
+  databaseUrl: str('DATABASE_URL', 'postgres://jjanfit_app:jjanfit@127.0.0.1:5432/jjanfit'),
   pgPoolMax: int('PG_POOL_MAX', 10),
 
   jwtSecret: jwtSecret(),
@@ -161,7 +161,7 @@ export const config = {
     secure: bool('SMTP_SECURE', false),
     user: str('SMTP_USER'),
     pass: str('SMTP_PASS'),
-    from: str('MAIL_FROM', '다이어트 기록 <no-reply@example.com>'),
+    from: str('MAIL_FROM', '짠핏 <no-reply@example.com>'),
   },
   appBaseUrl: str('APP_BASE_URL', 'http://localhost:5173'),
 

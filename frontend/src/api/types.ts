@@ -56,8 +56,14 @@ export interface Metrics {
   min_target_kcal: number;
 }
 
+export interface Settings {
+  /** 가계부(짠) 공간 사용 여부 */
+  money_enabled: boolean;
+}
+
 export interface MeResponse {
   user: User;
+  settings: Settings;
   profile: Profile | null;
   metrics: Metrics | null;
   today: string;
@@ -220,4 +226,172 @@ export interface Adjustment {
   status: 'applied' | 'rejected' | 'failed';
   created_at: string;
   can_reject: boolean;
+}
+
+// -----------------------------------------------------------------------------
+// 가계부 (짠)
+// -----------------------------------------------------------------------------
+export type MoneyKind = 'income' | 'expense';
+
+export interface MoneyCategory {
+  id: number;
+  kind: MoneyKind;
+  name: string;
+  color: string | null;
+  sort_order: number;
+}
+
+export interface MoneyRecord {
+  id: number;
+  kind: MoneyKind;
+  /** 원 단위 정수 */
+  amount: number;
+  memo: string | null;
+  occurred_at: string;
+  time_kst: string;
+  local_date: string;
+  category: { id: number; name: string; color: string | null; deleted: boolean };
+}
+
+export interface MoneyTotals {
+  income: number;
+  expense: number;
+  balance: number;
+}
+
+export interface MoneyRecordsResponse {
+  month: string | null;
+  q: string | null;
+  today: string;
+  records: MoneyRecord[];
+  totals: MoneyTotals;
+  count: number;
+  truncated: boolean;
+}
+
+export interface MoneyCalendarResponse {
+  month: string;
+  today: string;
+  days: Array<{ date: string; income: number; expense: number; count: number }>;
+  totals: MoneyTotals;
+  prev: MoneyTotals & { month: string };
+  /** 이번 달을 볼 때만: 전월 1일 ~ 같은 일자까지의 합계 */
+  prev_same_period: (MoneyTotals & { through: string }) | null;
+}
+
+export type StatRange = '1w' | '1m' | '3m' | '1y';
+
+export interface CategoryShare {
+  category_id: number;
+  name: string;
+  color: string | null;
+  deleted: boolean;
+  amount: number;
+  count: number;
+  share_pct: number;
+}
+
+export interface MoneyStatsResponse {
+  range: StatRange;
+  from: string;
+  to: string;
+  bucket: 'day' | 'week' | 'month';
+  totals: MoneyTotals;
+  record_count: number;
+  series: Array<{ start: string; end: string; income: number; expense: number; balance: number }>;
+  by_category: Record<MoneyKind, CategoryShare[]>;
+}
+
+// -----------------------------------------------------------------------------
+// 운동 (핏)
+// -----------------------------------------------------------------------------
+export type Measure = 'weight_reps' | 'reps' | 'duration';
+
+export interface Exercise {
+  id: number;
+  category_id: number;
+  name: string;
+  measure: Measure;
+}
+
+export interface WorkoutCategory {
+  id: number;
+  name: string;
+  sort_order: number;
+  exercises: Exercise[];
+}
+
+export interface WorkoutSet {
+  set_no: number;
+  weight_kg: number | null;
+  reps: number | null;
+  duration_sec: number | null;
+}
+
+export interface WorkoutSession {
+  id: number;
+  performed_at: string;
+  time_kst: string;
+  local_date: string;
+  memo: string | null;
+  exercise: { id: number; name: string; measure: Measure; deleted: boolean; category_id: number; category_name: string };
+  sets: WorkoutSet[];
+  volume_kg: number;
+}
+
+export interface WorkoutDayResponse {
+  date: string;
+  today: string;
+  sessions: WorkoutSession[];
+  totals: { sessions: number; sets: number; volume_kg: number };
+}
+
+export interface WorkoutStatsResponse {
+  range: StatRange;
+  from: string;
+  to: string;
+  workout_days: number;
+  total_sessions: number;
+  total_sets: number;
+  total_volume_kg: number;
+  days: Array<{ date: string; sessions: number; sets: number; volume_kg: number }>;
+  by_exercise: Array<{
+    exercise_id: number;
+    name: string;
+    measure: Measure;
+    category_name: string;
+    sessions: number;
+    sets: number;
+    volume_kg: number;
+    total_reps: number;
+    total_duration_sec: number;
+    best_weight_kg: number | null;
+  }>;
+}
+
+// -----------------------------------------------------------------------------
+// 홈 / 가져오기
+// -----------------------------------------------------------------------------
+export interface HomeToday {
+  today: string;
+  money_enabled: boolean;
+  money: { today_income: number; today_expense: number; month_income: number; month_expense: number } | null;
+  fit: {
+    kcal: number;
+    target_kcal: number | null;
+    meal_count: number;
+    items_missing_grams: number;
+    exercised: boolean;
+    workout_sessions: number;
+    workout_sets: number;
+    today_weight_kg: number | null;
+    latest_weight_kg: number | null;
+    latest_weight_date: string | null;
+  };
+}
+
+export interface ImportResult {
+  already_imported: boolean;
+  imported: { records: number; sessions: number; weights: number; categories: number; exercises: number };
+  skipped: { future: number; invalid: number; duplicates: number; weights_existing: number };
 }

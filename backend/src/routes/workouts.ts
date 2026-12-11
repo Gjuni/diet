@@ -1,0 +1,210 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { pool, query, withTransaction } from '../db.js';
+import { notFound } from '../lib/errors.js';
+import { clock, kstDateTime, statRangeWindow, toKstDate, toKstTime, todayKst } from '../lib/time.js';
+import {
+  assertNotFuture,
+  dateString,
+  numericId,
+  parse,
+  parseDateParam,
+  parseIdParam,
+  parseRangeQuery,
+  timeString,
+} from '../lib/validate.js';
+import { getAuth, requireAuth } from '../middleware/auth.js';
+import {
+  createCategory,
+  createExercise,
+  createSession,
+  deleteCategory,
+  deleteExercise,
+  findOwnSession,
+  listCategoryTree,
+  loadSessionsForDate,
+  MAX_SETS,
+  updateCategory,
+  updateExercise,
+  updateSession,
+  workoutStats,
+} from '../services/workoutService.js';
+
+export const workoutsRouter = Router();
+workoutsRouter.use(requireAuth);
+
+const categoryName = z
+  .string({ message: '카테고리 이름을 입력해 주세요.' })
+  .trim()
+  .min(1, { message: '카테고리 이름을 입력해 주세요.' })
+  .max(20, { message: '카테고리 이름은 20자 이하여야 합니다.' });
+const exerciseName = z
+  .string({ message: '종목 이름을 입력해 주세요.' })
+  .trim()
+  .min(1, { message: '종목 이름을 입력해 주세요.' })
+  .max(30, { message: '종목 이름은 30자 이하여야 합니다.' });
+const measure = z.enum(['weight_reps', 'reps', 'duration'], { message: '측정 방식을 선택해 주세요.' });
+const sortOrder = z.number().int().min(0).max(10_000);
+const memo = z.string().trim().max(200, { message: '메모는 200자 이하여야 합니다.' }).nullable().optional();
+
+// 값의 범위는 종목의 측정 방식에 따라 서비스(normalizeSets)가 검증한다.
+const setSchema = z.object({
+  weight_kg: z.number({ message: '무게는 숫자여야 합니다.' }).nullable().optional(),
+  reps: z.number({ message: '횟수는 숫자여야 합니다.' }).nullable().optional(),
+  duration_sec: z.number({ message: '시간은 숫자여야 합니다.' }).nullable().optional(),
+});
+const setsSchema = z
+  .array(setSchema, { message: '세트를 1개 이상 입력해 주세요.' })
+  .min(1, { message: '세트를 1개 이상 입력해 주세요.' })
+  .max(MAX_SETS, { message: `세트는 ${MAX_SETS}개까지 입력할 수 있습니다.` });
+
+const createCategorySchema = z.object({ name: categoryName });
+const patchCategorySchema = z
+  .object({ name: categoryName.optional(), sort_order: sortOrder.optional() })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), { message: '변경할 내용이 없습니다.' });
+
+const createExerciseSchema = z.object({ category_id: numericId, name: exerciseName, measure: measure.optional() });
+const patchExerciseSchema = z
+  .object({ name: exerciseName.optional(), category_id: numericId.optional(), measure: measure.optional() })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), { message: '변경할 내용이 없습니다.' });
+
+const createSessionSchema = z.object({
+  exercise_id: numericId,
+  date: dateString,
+  /** KST 'HH:mm'. 없으면 오늘은 현재 시각, 지난 날짜는 12:00 */
+  time: timeString.optional(),
+  memo,
+  sets: setsSchema,
+});
+const patchSessionSchema = z
+  .object({ date: dateString.optional(), time: timeString.optional(), memo, sets: setsSchema.optional() })
+  .refine((v) => Object.values(v).some((x) => x !== undefined), { message: '변경할 내용이 없습니다.' });
+
+// -----------------------------------------------------------------------------
+// 카테고리 / 종목
+// -----------------------------------------------------------------------------
+
+/** GET /api/workouts/categories — 카테고리와 종목 트리 */
+workoutsRouter.get('/categories', async (req, res) => {
+  const { userId } = getAuth(req);
+  res.json({ categories: await listCategoryTree(pool, userId) });
+});
+
+workoutsRouter.post('/categories', async (req, res) => {
+  const { userId } = getAuth(req);
+  const body = parse(createCategorySchema, req.body);
+  const category = await withTransaction((db) => createCategory(db, userId, body.name));
+  res.status(201).json({ category });
+});
+
+workoutsRouter.patch('/categories/:id', async (req, res) => {
+  const { userId } = getAuth(req);
+  const id = parseIdParam(req.params.id);
+  const body = parse(patchCategorySchema, req.body);
+  const category = await withTransaction((db) => updateCategory(db, userId, id, body));
+  res.json({ category });
+});
+
+workoutsRouter.delete('/categories/:id', async (req, res) => {
+  const { userId } = getAuth(req);
+  const id = parseIdParam(req.params.id);
+  await withTransaction((db) => deleteCategory(db, userId, id, clock.now()));
+  res.json({ deleted: true });
+});
+
+workoutsRouter.post('/exercises', async (req, res) => {
+  const { userId } = getAuth(req);
+  const body = parse(createExerciseSchema, req.body);
+  const exercise = await withTransaction((db) =>
+    createExercise(db, userId, { categoryId: body.category_id, name: body.name, measure: body.measure ?? 'weight_reps' }),
+  );
+  res.status(201).json({ exercise });
+});
+
+workoutsRouter.patch('/exercises/:id', async (req, res) => {
+  const { userId } = getAuth(req);
+  const id = parseIdParam(req.params.id);
+  const body = parse(patchExerciseSchema, req.body);
+  const exercise = await withTransaction((db) => updateExercise(db, userId, id, body));
+  res.json({ exercise });
+});
+
+workoutsRouter.delete('/exercises/:id', async (req, res) => {
+  const { userId } = getAuth(req);
+  const id = parseIdParam(req.params.id);
+  await deleteExercise(pool, userId, id, clock.now());
+  res.json({ deleted: true });
+});
+
+// -----------------------------------------------------------------------------
+// 날짜별 세션
+// -----------------------------------------------------------------------------
+
+/** GET /api/workouts/days/:date — 해당 날짜 세션과 세트. 미래 날짜는 403 */
+workoutsRouter.get('/days/:date', async (req, res) => {
+  const { userId } = getAuth(req);
+  const date = parseDateParam(req.params.date, { forbidFuture: true });
+  res.json({ date, today: todayKst(clock.now()), ...(await loadSessionsForDate(pool, userId, date)) });
+});
+
+/** POST /api/workouts/sessions — 세션과 세트 생성. 그날의 운동 여부를 자동으로 켠다. */
+workoutsRouter.post('/sessions', async (req, res) => {
+  const { userId } = getAuth(req);
+  const body = parse(createSessionSchema, req.body);
+  assertNotFuture(body.date);
+  const now = clock.now();
+  const time = body.time ?? (body.date === todayKst(now) ? toKstTime(now).slice(0, 5) : '12:00');
+  const session = await withTransaction((db) =>
+    createSession(db, userId, {
+      exerciseId: body.exercise_id,
+      performedAt: kstDateTime(body.date, time),
+      localDate: body.date,
+      memo: body.memo || null,
+      sets: body.sets,
+    }),
+  );
+  res.status(201).json({ session, day_exercised: true });
+});
+
+/** PATCH /api/workouts/sessions/:id — 날짜·시각·메모 수정, sets 를 보내면 세트 전체 교체 */
+workoutsRouter.patch('/sessions/:id', async (req, res) => {
+  const { userId } = getAuth(req);
+  const id = parseIdParam(req.params.id);
+  const body = parse(patchSessionSchema, req.body);
+  const result = await withTransaction(async (db) => {
+    const current = await findOwnSession(db, userId, id, true);
+    if (!current) throw notFound('운동 기록을 찾을 수 없습니다.');
+    assertNotFuture(current.local_date);
+    const date = body.date ?? current.local_date;
+    assertNotFuture(date);
+    const time = body.time ?? toKstTime(current.performed_at).slice(0, 5);
+    const performedAt = body.date || body.time ? kstDateTime(date, time) : current.performed_at;
+    const session = await updateSession(db, userId, current, {
+      performedAt,
+      localDate: toKstDate(performedAt),
+      memo: body.memo === undefined ? current.memo : body.memo || null,
+      sets: body.sets,
+    });
+    return { session, movedFrom: current.local_date !== session.local_date ? current.local_date : null };
+  });
+  res.json({ session: result.session, moved_from: result.movedFrom });
+});
+
+/** DELETE /api/workouts/sessions/:id — 세션을 지워도 그날의 운동 여부는 자동으로 꺼지지 않는다. */
+workoutsRouter.delete('/sessions/:id', async (req, res) => {
+  const { userId } = getAuth(req);
+  const id = parseIdParam(req.params.id);
+  const current = await findOwnSession(pool, userId, id);
+  if (!current) throw notFound('운동 기록을 찾을 수 없습니다.');
+  assertNotFuture(current.local_date);
+  await query(pool, `DELETE FROM workout_sessions WHERE id = $1 AND user_id = $2`, [id, userId]);
+  res.json({ deleted: true });
+});
+
+/** GET /api/workouts/stats?range=1w|1m|3m|1y — 운동일 수, 총 세트, 종목별 볼륨 */
+workoutsRouter.get('/stats', async (req, res) => {
+  const { userId } = getAuth(req);
+  const range = parseRangeQuery(req.query.range);
+  const { from, to } = statRangeWindow(range, todayKst(clock.now()));
+  res.json(await workoutStats(pool, userId, range, from, to));
+});

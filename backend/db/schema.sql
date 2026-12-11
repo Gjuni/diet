@@ -1,10 +1,12 @@
 -- =============================================================================
--- 이미지 기반 다이어트 기록 웹앱 - PostgreSQL 스키마 (PostgreSQL 15+)
+-- 짠핏 - PostgreSQL 스키마: public (계정 · 식단 · 체중 · 운동)   PostgreSQL 15+ (운영: 16)
 --
---  * 이 파일을 그대로 실행하면 DB 객체가 생성된다.
---  * 여러 번 실행해도 오류가 나지 않는다 (IF NOT EXISTS / CREATE OR REPLACE).
+--  * DDL 만 담는다. 여러 번 실행해도 오류가 나지 않는다 (IF NOT EXISTS / CREATE OR REPLACE).
+--    데이터(INSERT)는 이 파일에 넣지 않는다 → 복제본(subscriber)에도 그대로 적용할 수 있다.
+--  * 가계부는 db/money.sql (money 스키마). db:init 은 schema.sql → money.sql 순서로 실행한다.
 --  * 모든 시각은 timestamptz(UTC 저장), "날짜"는 KST(Asia/Seoul) 기준 date 컬럼.
---  * PK는 UUID(gen_random_uuid(), PostgreSQL 13+ 내장 함수).
+--  * 모든 테이블에 PRIMARY KEY 가 있다 (논리 복제에서 UPDATE/DELETE 를 전달하려면 필요).
+--    기존 테이블의 PK 는 UUID(gen_random_uuid()), 통합으로 추가한 테이블은 bigserial.
 --  * 이미지 데이터는 어떤 테이블에도 저장하지 않는다.
 --    (분석 중에만 서버 임시 디렉터리에 암호화 보관 → 분석 직후 파기, DB 에는 분석 결과만)
 --
@@ -53,6 +55,9 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE OR REPLACE TRIGGER trg_users_updated_at
   BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 사용자 설정: 가계부(짠) 공간 사용 여부. 프로필(user_profiles)은 가입 직후에는 없을 수 있으므로 users 에 둔다.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS money_enabled boolean NOT NULL DEFAULT true;
 
 -- -----------------------------------------------------------------------------
 -- user_profiles: 목표 칼로리 계산용 프로필
@@ -386,6 +391,105 @@ CREATE TABLE IF NOT EXISTS gemini_key_usage (
 
 CREATE OR REPLACE TRIGGER trg_gemini_key_usage_updated_at
   BEFORE UPDATE ON gemini_key_usage FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- =============================================================================
+-- 운동 기록 (짠핏 통합으로 추가)
+--   * 새 테이블의 PK 는 bigserial. 복구 후에는 deploy/replica/fix_sequences.sql 로 시퀀스를 보정한다.
+--   * 하루 단위 "운동 여부"(daily_logs.exercised)와 체중(daily_logs.weight_kg)은 기존 테이블을 그대로 쓴다.
+--   * 소유권: (id, user_id) 복합 FK 로 "남의 카테고리/종목을 참조하는 행"을 DB 가 거부한다.
+-- =============================================================================
+
+-- -----------------------------------------------------------------------------
+-- workout_categories: 운동 카테고리 (가슴 / 등 / 하체 ...). 삭제는 deleted_at (기록 보존)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS workout_categories (
+  id          bigserial   PRIMARY KEY,
+  user_id     uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name        text        NOT NULL,
+  sort_order  integer     NOT NULL DEFAULT 0,
+  deleted_at  timestamptz,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT workout_categories_id_user_key UNIQUE (id, user_id),
+  CONSTRAINT workout_categories_name_len    CHECK (char_length(btrim(name)) BETWEEN 1 AND 20)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS workout_categories_user_name_key
+  ON workout_categories (user_id, name) WHERE deleted_at IS NULL;
+
+-- -----------------------------------------------------------------------------
+-- exercises: 운동 종목. measure 에 따라 세트에 기록하는 값이 달라진다.
+--   weight_reps = 무게 × 횟수 / reps = 횟수만 / duration = 시간(초)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS exercises (
+  id           bigserial   PRIMARY KEY,
+  user_id      uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  category_id  bigint      NOT NULL,
+  name         text        NOT NULL,
+  measure      text        NOT NULL DEFAULT 'weight_reps',
+  deleted_at   timestamptz,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT exercises_id_user_key  UNIQUE (id, user_id),
+  CONSTRAINT exercises_category_fk  FOREIGN KEY (category_id, user_id) REFERENCES workout_categories (id, user_id),
+  CONSTRAINT exercises_name_len     CHECK (char_length(btrim(name)) BETWEEN 1 AND 30),
+  CONSTRAINT exercises_measure      CHECK (measure IN ('weight_reps', 'reps', 'duration'))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS exercises_category_name_key
+  ON exercises (category_id, name) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS exercises_user_idx ON exercises (user_id);
+
+-- -----------------------------------------------------------------------------
+-- workout_sessions: 종목 1개를 한 번 수행한 기록 (그 아래 여러 세트)
+--   local_date 는 meals 와 같은 방식으로 서버가 KST 기준으로 계산하고 CHECK 로 보장한다.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS workout_sessions (
+  id            bigserial   PRIMARY KEY,
+  user_id       uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  exercise_id   bigint      NOT NULL,
+  performed_at  timestamptz NOT NULL,
+  local_date    date        NOT NULL,
+  memo          text,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT workout_sessions_exercise_fk     FOREIGN KEY (exercise_id, user_id) REFERENCES exercises (id, user_id),
+  CONSTRAINT workout_sessions_local_date_kst  CHECK (local_date = (performed_at AT TIME ZONE 'Asia/Seoul')::date),
+  CONSTRAINT workout_sessions_memo_len        CHECK (memo IS NULL OR char_length(memo) <= 200)
+);
+
+CREATE INDEX IF NOT EXISTS workout_sessions_user_local_date_idx ON workout_sessions (user_id, local_date);
+CREATE INDEX IF NOT EXISTS workout_sessions_exercise_idx        ON workout_sessions (exercise_id);
+
+-- -----------------------------------------------------------------------------
+-- workout_sets: 세트. 수정은 "세션의 세트 전체 교체" 방식이라 행 단위 수정 시각은 두지 않는다.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS workout_sets (
+  id            bigserial    PRIMARY KEY,
+  session_id    bigint       NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
+  set_no        integer      NOT NULL,
+  weight_kg     numeric(6,2),
+  reps          integer,
+  duration_sec  integer,
+  CONSTRAINT workout_sets_session_set_key UNIQUE (session_id, set_no),
+  CONSTRAINT workout_sets_set_no     CHECK (set_no BETWEEN 1 AND 50),
+  CONSTRAINT workout_sets_weight     CHECK (weight_kg IS NULL OR (weight_kg > 0 AND weight_kg <= 1000)),
+  CONSTRAINT workout_sets_reps       CHECK (reps IS NULL OR reps BETWEEN 1 AND 1000),
+  CONSTRAINT workout_sets_duration   CHECK (duration_sec IS NULL OR duration_sec BETWEEN 1 AND 86400),
+  CONSTRAINT workout_sets_has_value  CHECK (reps IS NOT NULL OR duration_sec IS NOT NULL)
+);
+
+-- -----------------------------------------------------------------------------
+-- legacy_imports: 이전 짠핏(localStorage jjanfit.v2) 가져오기 이력.
+--   같은 payload(SHA-256)를 다시 보내면 UNIQUE 로 걸러 중복 저장하지 않는다.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS legacy_imports (
+  id            bigserial   PRIMARY KEY,
+  user_id       uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  source        text        NOT NULL,
+  payload_hash  text        NOT NULL,
+  imported_at   timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT legacy_imports_user_source_hash_key UNIQUE (user_id, source, payload_hash),
+  CONSTRAINT legacy_imports_source               CHECK (source IN ('jjanfit.v2')),
+  CONSTRAINT legacy_imports_hash_format          CHECK (payload_hash ~ '^[0-9a-f]{64}$')
+);
 
 -- -----------------------------------------------------------------------------
 -- 집계 뷰

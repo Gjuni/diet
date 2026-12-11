@@ -1,0 +1,128 @@
+{
+  "incomeTypes": [
+    { "id": "it_1", "name": "용돈" },
+    { "id": "it_2", "name": "월급" },
+    { "id": "it_k3x9a2bq", "name": "중고거래" }
+  ],
+  "expenseTypes": [
+    { "id": "et_1", "name": "식비" },
+    { "id": "et_2", "name": "교통비" },
+    { "id": "et_3", "name": "쇼핑" },
+    { "id": "et_4", "name": "카페" },
+    { "id": "et_p0d7m4zz", "name": "병원" }
+  ],
+  "workoutCats": [
+    {
+      "id": "wc_1",
+      "name": "가슴",
+      "color": "#FFB4B4",
+      "exercises": [
+        { "id": "ex_1", "name": "벤치프레스" },
+        { "id": "ex_2", "name": "덤벨 프레스" }
+      ]
+    },
+    {
+      "id": "wc_2",
+      "name": "등",
+      "color": "#A3C9E8",
+      "exercises": [
+        { "id": "ex_3", "name": "데드리프트" },
+        { "id": "ex_4", "name": "턱걸이" }
+      ]
+    },
+    {
+      "id": "wc_3",
+      "name": "하체",
+      "color": "#FFD88B",
+      "exercises": [
+        { "id": "ex_5", "name": "스쿼트" },
+        { "id": "ex_6", "name": "런지" }
+      ]
+    },
+    {
+      "id": "wc_9f2k1m7c",
+      "name": "어깨",
+      "color": "#C7B3E8",
+      "exercises": [{ "id": "ex_q8w2e4r6", "name": "오버헤드 프레스" }]
+    }
+  ],
+  "records": [
+    { "id": "r_a1", "kind": "income", "date": "2026-10-25", "time": "09:00", "typeId": "it_2", "amount": 2800000 },
+    { "id": "r_a2", "kind": "income", "date": "2026-11-03", "time": "18:20", "typeId": "it_k3x9a2bq", "amount": 35000 },
+    { "id": "r_a3", "kind": "expense", "date": "2026-11-03", "time": "12:31", "typeId": "et_1", "amount": 9500 },
+    { "id": "r_a4", "kind": "expense", "date": "2026-11-03", "time": "08:05", "typeId": "et_4", "amount": 4500 },
+    { "id": "r_a5", "kind": "expense", "date": "2026-11-03", "time": "08:05", "typeId": "et_4", "amount": 4500 },
+    { "id": "r_a6", "kind": "expense", "date": "2026-11-12", "time": "19:40", "typeId": "et_p0d7m4zz", "amount": 23800 },
+    { "id": "r_a7", "kind": "expense", "date": "2026-11-20", "time": "08:10", "typeId": "et_2", "amount": 1550 },
+    { "id": "r_a8", "kind": "expense", "date": "2026-11-18", "time": "21:00", "typeId": "et_deleted", "amount": 12000 },
+    { "id": "r_a9", "kind": "expense", "date": "2026-11-25", "time": "10:00", "typeId": "et_1", "amount": 7000 },
+    { "id": "r_b1", "kind": "expense", "date": "2026-11-10", "time": "10:00", "typeId": "et_1", "amount": 0 },
+    { "id": "r_b2", "kind": "expense", "date": "2026-02-30", "time": "10:00", "typeId": "et_1", "amount": 5000 },
+    { "id": "r_b3", "kind": "expense", "date": "2026-11-11", "time": "", "typeId": "et_3", "amount": 59000 },
+    {
+      "id": "r_w1",
+      "kind": "workout",
+      "date": "2026-11-17",
+      "time": "20:10",
+      "categoryId": "wc_3",
+      "exerciseId": "ex_5",
+      "sets": [
+        { "w": 60, "r": 10 },
+        { "w": 70, "r": 8 },
+        { "w": 72.5, "r": 5 }
+      ]
+    },
+    {
+      "id": "r_w2",
+      "kind": "workout",
+      "date": "2026-11-17",
+      "time": "20:40",
+      "categoryId": "wc_9f2k1m7c",
+      "exerciseId": "ex_q8w2e4r6",
+      "sets": [
+        { "w": 30, "r": 12 },
+        { "w": 0, "r": 12 }
+      ]
+    },
+    {
+      "id": "r_w3",
+      "kind": "workout",
+      "date": "2026-11-19",
+      "time": "07:00",
+      "categoryId": "wc_deleted",
+      "exerciseId": "ex_deleted",
+      "sets": [{ "w": 15, "r": 20 }]
+    },
+    {
+      "id": "r_w4",
+      "kind": "workout",
+      "date": "2026-11-14",
+      "time": "07:00",
+      "categoryId": "wc_1",
+      "exerciseId": "ex_1",
+      "sets": [{ "w": 0, "r": 0 }]
+    },
+    {
+      "id": "r_w5",
+      "kind": "workout",
+      "date": "2026-12-01",
+      "time": "07:00",
+      "categoryId": "wc_1",
+      "exerciseId": "ex_1",
+      "sets": [{ "w": 50, "r": 5 }]
+    }
+  ],
+  "weights": {
+    "2026-11-01": 63.4,
+    "2026-11-08": 62.95,
+    "2026-11-15": 62.1,
+    "2026-11-18": 61.9,
+    "2026-11-22": 61.5,
+    "2026-10-20": 5
+  },
+  "settings": {
+    "incomeColor": "#4A7FB8",
+    "expenseColor": "#E14B6A",
+    "theme": "dark"
+  }
+}

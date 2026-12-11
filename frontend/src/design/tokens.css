@@ -1,0 +1,137 @@
+/*
+ * 디자인 토큰
+ *
+ * 1) "명세 토큰"은 통합 명세 5.3 의 값 그대로다. 바꾸지 않는다.
+ * 2) "파생 토큰"은 명세 토큰으로 화면을 만들 때 필요한 나머지다.
+ *    - *-ink: 대표색은 흰 바탕의 작은 글자로 쓰기에 대비가 부족하다(초록 3.3:1, 주황 2.8:1).
+ *             글자에는 같은 색상의 더 진한 단계(4.5:1 이상)를 쓴다.
+ *    - on-accent: 같은 이유로 대표색 면 위의 글자는 흰색이 아니라 잉크색이다.
+ *    대비는 `npm run check:contrast` 가 계산해서 검사한다.
+ * 3) 현재 공간에 따라 --color-accent 가 바뀐다 → 같은 컴포넌트가 공간 색을 따라간다.
+ */
+:root {
+  /* ---- 명세 토큰 ---- */
+  --color-money: #1FA06B;
+  --color-fit: #F07A2B;
+  --color-income: #2E7CF6;
+  --color-expense: #E5484D;
+  --color-bg: #F7F8FA;
+  --color-surface: #FFFFFF;
+  --color-text: #1A1D21;
+  --color-text-sub: #6B7280;
+  --color-border: #E5E7EB;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --font-body: 15px;
+  --font-small: 13px;
+  --font-title: 20px;
+  --font-num: 28px;
+
+  /* ---- 파생 토큰 ---- */
+  --color-money-ink: #0E7A4E;
+  --color-fit-ink: #A8490C;
+  --color-income-ink: #1D5FD1;
+  --color-expense-ink: #C9292F;
+  --color-money-weak: #E2F3EA;
+  --color-fit-weak: #FDEADB;
+  --color-sunken: #EEF0F3;
+  --color-control-border: #858C97;
+  --color-scrim: rgba(26, 29, 33, 0.48);
+  --color-notice-bg: #FFF4D6;
+  --color-notice-ink: #6B4A00;
+  --shadow-raised: 0 8px 28px rgba(26, 29, 33, 0.18);
+
+  /* 달력 칸처럼 자리가 좁은 곳의 숫자 전용 */
+  --font-tiny: 11px;
+
+  --font-sans: 'IBM Plex Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+  /* 금액·kcal 같은 "숫자가 주인공인 자리": 같은 Plex 가족의 좁은 폭. 9자리 금액도 360px 화면에 한 줄로 들어간다. */
+  --font-figure: 'IBM Plex Sans Condensed', 'IBM Plex Sans KR', 'Apple SD Gothic Neo', 'Malgun Gothic', system-ui, sans-serif;
+
+  --header-h: 56px;
+  --tabbar-h: 64px;
+  --content-max: 480px;
+
+  /* 공간 밖(홈·설정·로그인)의 기본 강조색은 잉크색 */
+  --color-accent: var(--color-text);
+  --color-accent-ink: var(--color-text);
+  --color-accent-weak: var(--color-sunken);
+  --color-on-accent: #FFFFFF;
+
+  /* 차트 범주색: 색각 이상에서도 이웃 조각이 구분되는 순서로 검증한 6색 (수입 파랑·지출 빨강과 겹치지 않게 선택) */
+  --chart-1: #F47230;
+  --chart-2: #00B894;
+  --chart-3: #F2A600;
+  --chart-4: #EE7FAC;
+  --chart-5: #008A17;
+  --chart-6: #6A4CE2;
+  --chart-other: #9AA1AC;
+  --chart-grid: #E7E9ED;
+  --chart-axis: #C2C7CF;
+
+  color-scheme: light;
+}
+
+[data-space='money'] {
+  --color-accent: var(--color-money);
+  --color-accent-ink: var(--color-money-ink);
+  --color-accent-weak: var(--color-money-weak);
+  --color-on-accent: #1A1D21;
+}
+
+[data-space='fit'] {
+  --color-accent: var(--color-fit);
+  --color-accent-ink: var(--color-fit-ink);
+  --color-accent-weak: var(--color-fit-weak);
+  --color-on-accent: #1A1D21;
+}
+
+/*
+ * 다크 팔레트. 자동 반전이 아니라 어두운 바탕에서 다시 고른 단계다.
+ * 대표색(면)은 그대로 두고, 글자용 ink 는 밝은 단계로 바꾼다.
+ */
+[data-theme='dark'] {
+  --color-bg: #111315;
+  --color-surface: #1B1E22;
+  --color-text: #F2F4F6;
+  --color-text-sub: #A3ABB7;
+  --color-border: #2C3138;
+
+  --color-money-ink: #4FD19C;
+  --color-fit-ink: #FF9D5C;
+  --color-income-ink: #7FB0FF;
+  --color-expense-ink: #FF8388;
+  --color-money-weak: #15322A;
+  --color-fit-weak: #3B2414;
+  --color-sunken: #24282E;
+  --color-control-border: #7A8390;
+  --color-scrim: rgba(0, 0, 0, 0.6);
+  --color-notice-bg: #3A2F12;
+  --color-notice-ink: #FFD98A;
+  --shadow-raised: 0 8px 28px rgba(0, 0, 0, 0.5);
+
+  --color-on-accent: #111315;
+
+  --chart-1: #E76624;
+  --chart-2: #00A888;
+  --chart-3: #D28E05;
+  --chart-4: #E24D8B;
+  --chart-5: #0AAC23;
+  --chart-6: #9887EF;
+  --chart-other: #7B8490;
+  --chart-grid: #2A2F36;
+  --chart-axis: #474E58;
+
+  color-scheme: dark;
+}
+
+[data-theme='dark'] [data-space='money'],
+[data-theme='dark'] [data-space='fit'] {
+  --color-on-accent: #111315;
+}

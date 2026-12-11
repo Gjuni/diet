@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# 검증용 가짜 OCI CLI: Object Storage 버킷을 디렉터리(/mock-oci/<버킷>)로 흉내 낸다.
+# backup.sh 가 쓰는 세 가지만 지원한다: os object put / list / delete
+set -euo pipefail
+ROOT=/mock-oci
+[ "${1:-}" = os ] && [ "${2:-}" = object ] || { echo "unsupported: $*" >&2; exit 2; }
+cmd="$3"; shift 3
+bucket=""; file=""; name=""; prefix=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -bn|--bucket-name) bucket="$2"; shift 2 ;;
+    --file) file="$2"; shift 2 ;;
+    --name|--object-name) name="$2"; shift 2 ;;
+    --prefix) prefix="$2"; shift 2 ;;
+    --force|--all) shift ;;
+    *) echo "unknown arg $1" >&2; exit 2 ;;
+  esac
+done
+if [ -f "$ROOT/FAIL" ]; then echo "ServiceError: simulated outage" >&2; exit 1; fi
+mkdir -p "$ROOT/$bucket"
+case "$cmd" in
+  put) cp "$file" "$ROOT/$bucket/$name"; echo '{"etag":"mock"}' ;;
+  list) { ls -1 "$ROOT/$bucket" | grep "^$prefix" || true; } | jq -R . | jq -s '{data: map({name: .})}' ;;
+  delete) rm -f "$ROOT/$bucket/$name" ;;
+  *) echo "unsupported command $cmd" >&2; exit 2 ;;
+esac

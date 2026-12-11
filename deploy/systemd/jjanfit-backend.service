@@ -1,0 +1,43 @@
+# =============================================================================
+# 짠핏 백엔드 (A1)   설치: /etc/systemd/system/jjanfit-backend.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now jjanfit-backend
+#
+#  반드시 "단일 프로세스"로 실행한다. 사진 분석 작업의 이미지 암호화 키, Gemini 키 풀의 동시성,
+#  대기열이 이 프로세스의 메모리에 있다. cluster 모드·PM2 다중 인스턴스·여러 서버로 늘리지 않는다.
+# =============================================================================
+[Unit]
+Description=JJanFit backend (single process)
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=jjanfit
+Group=jjanfit
+WorkingDirectory=/srv/jjanfit/backend
+EnvironmentFile=/srv/jjanfit/backend/.env
+# 진입 파일은 backend/package.json 의 start 스크립트와 같다 (node dist/server.js)
+ExecStart=/usr/bin/node dist/server.js
+Restart=always
+RestartSec=5
+
+# 사진 임시 저장소: /run/jjanfit (메모리 디스크, 서비스 사용자만 접근: 700). 서비스가 멈추면 통째로 지워진다.
+RuntimeDirectory=jjanfit
+RuntimeDirectoryMode=0700
+Environment=ANALYSIS_TMP_DIR=/run/jjanfit/analysis
+
+# 권한 줄이기
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+[Install]
+WantedBy=multi-user.target

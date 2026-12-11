@@ -1,85 +1,82 @@
-import { lazy, Suspense, type ReactNode } from 'react';
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { AuthProvider, useAuth } from './auth/AuthContext';
-import { AppLayout } from './components/Layout';
-import {
-  ChangePasswordPage,
-  ForcedPasswordChangePage,
-  ForgotPasswordPage,
-  LoginPage,
-  SignupPage,
-} from './pages/AuthPages';
-import { CalendarPage } from './pages/CalendarPage';
-import { DayPage } from './pages/DayPage';
-import { ProfilePage } from './pages/ProfilePage';
-import { ProfileSetupPage } from './pages/ProfileSetupPage';
+import { AuthProvider } from './auth/AuthContext';
+import { ChangePasswordPage, ForcedPasswordChangePage, ForgotPasswordPage, LoginPage, SignupPage } from './auth/AuthPages';
+import { GuestOnly, RequireApp, RequireAuthNoProfile, RequireMoney } from './auth/guards';
+import { ProfileSetupPage } from './auth/ProfileSetupPage';
+import { Loading, ToastProvider } from './design';
+import { ThemeProvider } from './design/theme';
+import { HomePage } from './home/HomePage';
+import { AppShell, spaceOf } from './layout/AppShell';
+import { SettingsPage } from './settings/SettingsPage';
+import { FitCalendarPage } from './spaces/fit/FitCalendarPage';
+import { FitDayPage } from './spaces/fit/FitDayPage';
+import { FitLayout } from './spaces/fit/FitLayout';
+import { MealNewPage } from './spaces/fit/MealNewPage';
+import { WorkoutPage } from './spaces/fit/WorkoutPage';
+import { MoneyCalendarPage } from './spaces/money/MoneyCalendarPage';
+import { MoneyLayout } from './spaces/money/MoneyLayout';
+import { MoneyRecordsPage } from './spaces/money/MoneyRecordsPage';
+import { MoneySettingsPage } from './spaces/money/MoneySettingsPage';
 import { ServerTimeProvider } from './time/ServerTime';
 
-// 차트 라이브러리는 통계 화면에서만 필요 → 분리 로드
-const StatsPage = lazy(() => import('./pages/StatsPage').then((m) => ({ default: m.StatsPage })));
+// 통계 화면(차트)은 들어갈 때 따로 받는다.
+const MoneyStatsPage = lazy(() => import('./spaces/money/MoneyStatsPage').then((m) => ({ default: m.MoneyStatsPage })));
+const FitStatsPage = lazy(() => import('./spaces/fit/FitStatsPage').then((m) => ({ default: m.FitStatsPage })));
 
-function Splash() {
+/** 현재 공간을 뿌리에 표시한다 → --color-accent 가 공간 색으로 바뀌고, 시트(포털)도 같은 색을 따른다. */
+function AppRoot() {
+  const { pathname } = useLocation();
+  const space = spaceOf(pathname);
   return (
-    <div className="splash" aria-busy="true">
-      <div className="spinner" aria-label="불러오는 중" />
+    <div id="app-root" data-space={space === 'none' ? undefined : space}>
+      <Routes>
+        <Route path="/login" element={<GuestOnly><LoginPage /></GuestOnly>} />
+        <Route path="/signup" element={<GuestOnly><SignupPage /></GuestOnly>} />
+        <Route path="/password/forgot" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />
+        <Route path="/password/reset" element={<ForcedPasswordChangePage />} />
+        <Route path="/setup" element={<RequireAuthNoProfile><ProfileSetupPage /></RequireAuthNoProfile>} />
+
+        <Route element={<RequireApp><AppShell /></RequireApp>}>
+          <Route index element={<HomePage />} />
+          <Route path="settings" element={<SettingsPage />} />
+          <Route path="password/change" element={<ChangePasswordPage />} />
+
+          <Route path="money" element={<RequireMoney><MoneyLayout /></RequireMoney>}>
+            <Route index element={<Navigate to="/money/calendar" replace />} />
+            <Route path="calendar" element={<MoneyCalendarPage />} />
+            <Route path="records" element={<MoneyRecordsPage />} />
+            <Route path="stats" element={<Suspense fallback={<Loading />}><MoneyStatsPage /></Suspense>} />
+            <Route path="settings" element={<MoneySettingsPage />} />
+          </Route>
+
+          <Route path="fit" element={<FitLayout />}>
+            <Route index element={<Navigate to="/fit/calendar" replace />} />
+            <Route path="calendar" element={<FitCalendarPage />} />
+            <Route path="day/:date" element={<FitDayPage />} />
+            <Route path="meal/new" element={<MealNewPage />} />
+            <Route path="workout" element={<WorkoutPage />} />
+            <Route path="stats" element={<Suspense fallback={<Loading />}><FitStatsPage /></Suspense>} />
+          </Route>
+        </Route>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
     </div>
   );
-}
-
-/** 로그인 + 프로필이 있어야 들어갈 수 있는 화면 */
-function RequireApp({ children }: { children: ReactNode }) {
-  const { status, me } = useAuth();
-  const loc = useLocation();
-  if (status === 'loading') return <Splash />;
-  if (status === 'anon') return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
-  if (!me?.profile) return <Navigate to="/setup" replace />;
-  return <>{children}</>;
-}
-
-function RequireAuthNoProfile({ children }: { children: ReactNode }) {
-  const { status, me } = useAuth();
-  if (status === 'loading') return <Splash />;
-  if (status === 'anon') return <Navigate to="/login" replace />;
-  if (me?.profile) return <Navigate to="/" replace />;
-  return <>{children}</>;
-}
-
-function GuestOnly({ children }: { children: ReactNode }) {
-  const { status } = useAuth();
-  if (status === 'loading') return <Splash />;
-  if (status === 'authed') return <Navigate to="/" replace />;
-  return <>{children}</>;
 }
 
 export function App() {
   return (
     <BrowserRouter>
-      <ServerTimeProvider>
-        <AuthProvider>
-          <Routes>
-            <Route path="/login" element={<GuestOnly><LoginPage /></GuestOnly>} />
-            <Route path="/signup" element={<GuestOnly><SignupPage /></GuestOnly>} />
-            <Route path="/forgot" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />
-            <Route path="/reset-password" element={<ForcedPasswordChangePage />} />
-            <Route path="/setup" element={<RequireAuthNoProfile><ProfileSetupPage /></RequireAuthNoProfile>} />
-            <Route element={<RequireApp><AppLayout /></RequireApp>}>
-              <Route index element={<CalendarPage />} />
-              <Route path="day/:date" element={<DayPage />} />
-              <Route
-                path="stats"
-                element={
-                  <Suspense fallback={<div className="empty">불러오는 중…</div>}>
-                    <StatsPage />
-                  </Suspense>
-                }
-              />
-              <Route path="profile" element={<ProfilePage />} />
-              <Route path="profile/password" element={<ChangePasswordPage />} />
-            </Route>
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
-        </AuthProvider>
-      </ServerTimeProvider>
+      <ThemeProvider>
+        <ServerTimeProvider>
+          <AuthProvider>
+            <ToastProvider>
+              <AppRoot />
+            </ToastProvider>
+          </AuthProvider>
+        </ServerTimeProvider>
+      </ThemeProvider>
     </BrowserRouter>
   );
 }

@@ -42,21 +42,26 @@ const profileSchema = z.object({
   recalculate_target: z.boolean().optional(),
 });
 
+const settingsSchema = z.object({ money_enabled: z.boolean({ message: 'money_enabled 는 true/false 여야 합니다.' }) });
+
 const deleteSchema = z.object({ password: z.string({ message: '비밀번호를 입력해 주세요.' }).min(1).max(128) });
 
 export async function buildMe(userId: string) {
   const today = todayKst(clock.now());
-  const user = await queryOne<{ id: string; email: string; nickname: string; created_at: Date }>(
+  const row = await queryOne<{ id: string; email: string; nickname: string; created_at: Date; money_enabled: boolean }>(
     pool,
-    `SELECT id, email, nickname, created_at FROM users WHERE id = $1 AND deleted_at IS NULL`,
+    `SELECT id, email, nickname, created_at, money_enabled FROM users WHERE id = $1 AND deleted_at IS NULL`,
     [userId],
   );
-  if (!user) throw unauthorized();
+  if (!row) throw unauthorized();
+  const { money_enabled, ...user } = row;
+  const settings = { money_enabled };
   const profile = await getProfile(pool, userId);
-  if (!profile) return { user, profile: null, metrics: null, today };
+  if (!profile) return { user, settings, profile: null, metrics: null, today };
   const latest = await getLatestWeight(pool, userId, today);
   return {
     user,
+    settings,
     profile: serializeProfile(profile),
     metrics: computeMetrics(profile, latest, today),
     today,
@@ -79,6 +84,19 @@ meRouter.put('/profile', async (req, res) => {
     upsertProfile(db, userId, body, { recalculateTarget: body.recalculate_target === true, today }),
   );
   res.json(await buildMe(userId));
+});
+
+/** PUT /api/me/settings — 가계부(짠) 공간 사용 여부. 끄더라도 기록은 지워지지 않는다. */
+meRouter.put('/settings', async (req, res) => {
+  const { userId } = getAuth(req);
+  const body = parse(settingsSchema, req.body);
+  const row = await queryOne<{ money_enabled: boolean }>(
+    pool,
+    `UPDATE users SET money_enabled = $2 WHERE id = $1 AND deleted_at IS NULL RETURNING money_enabled`,
+    [userId, body.money_enabled],
+  );
+  if (!row) throw unauthorized();
+  res.json({ settings: { money_enabled: row.money_enabled } });
 });
 
 /** 목표 탄단지 비율만 수정 */

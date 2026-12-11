@@ -13,5 +13,8 @@ export default defineConfig({
   build: {
     target: 'es2022',
     sourcemap: false,
+    // 작은 파일도 data: URI 로 넣지 않고 파일로 내보낸다.
+    // 운영의 CSP(font-src 'self', img-src 'self' blob: data:)에서 글꼴 조각이 막히지 않게 하고, 파일 단위로 캐시되게 한다.
+    assetsInlineLimit: 0,
   },
 });

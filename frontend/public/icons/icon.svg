@@ -1,7 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#2d55d4"/>
-  <circle cx="256" cy="272" r="150" fill="#ffffff"/>
-  <circle cx="256" cy="272" r="104" fill="none" stroke="#dbe4ff" stroke-width="16"/>
-  <path d="M256 150c-30 40-30 80 0 112 30-32 30-72 0-112z" fill="#1f9d55"/>
-  <path d="M190 330h132" stroke="#2d55d4" stroke-width="22" stroke-linecap="round"/>
+  <defs>
+    <clipPath id="r"><rect width="512" height="512" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#r)">
+    <rect width="256" height="512" fill="#1FA06B"/>
+    <rect x="256" width="256" height="512" fill="#F07A2B"/>
+  </g>
+  <!-- 짠: 동전 -->
+  <circle cx="134" cy="256" r="60" fill="none" stroke="#1A1D21" stroke-width="28"/>
+  <!-- 핏: 비스듬히 든 아령 -->
+  <g transform="rotate(-45 378 256)" fill="#1A1D21">
+    <rect x="330" y="243" width="96" height="26"/>
+    <rect x="306" y="200" width="28" height="112" rx="8"/>
+    <rect x="422" y="200" width="28" height="112" rx="8"/>
+    <rect x="286" y="222" width="22" height="68" rx="6"/>
+    <rect x="448" y="222" width="22" height="68" rx="6"/>
+  </g>
 </svg>

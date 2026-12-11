@@ -1,8 +1,8 @@
 {
-  "name": "diet-backend",
+  "name": "jjanfit-backend",
   "version": "1.0.0",
   "private": true,
-  "description": "이미지 기반 다이어트 기록 웹앱 - API 서버",
+  "description": "짠핏 - 가계부(짠) + 운동·식단(핏) 통합 서비스 API 서버",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -16,7 +16,8 @@
     "test:watch": "vitest",
     "db:init": "tsx src/scripts/initDb.ts",
     "job:weekly": "tsx src/scripts/runWeekly.ts",
-    "job:weekly:prod": "node dist/scripts/runWeekly.js"
+    "job:weekly:prod": "node dist/scripts/runWeekly.js",
+    "db:init:prod": "node dist/scripts/initDb.js"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",
@@ -32,6 +33,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.2",
     "@types/cookie-parser": "^1.4.10",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",

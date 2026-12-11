@@ -1,0 +1,1129 @@
+/* 공통 컴포넌트 스타일 (src/design/components/*) */
+
+/* ---------------------------------------------------------------------------
+ * Button / IconButton — 터치 영역은 항상 44px 이상
+ * ------------------------------------------------------------------------ */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 48px;
+  padding: 0 var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-weight: 500;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+
+.btn--primary {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: 700;
+}
+
+.btn--secondary {
+  background: var(--color-surface);
+  border-color: var(--color-control-border);
+  color: var(--color-text);
+}
+
+.btn--ghost {
+  color: var(--color-accent-ink);
+}
+
+.btn--danger {
+  background: var(--color-surface);
+  border-color: var(--color-expense-ink);
+  color: var(--color-expense-ink);
+}
+
+.btn--sm {
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  font-size: var(--font-small);
+}
+
+.btn--block {
+  display: flex;
+  width: 100%;
+}
+
+.btn:disabled,
+.btn[aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .btn--secondary:not(:disabled):hover,
+  .btn--ghost:not(:disabled):hover,
+  .btn--danger:not(:disabled):hover {
+    background: var(--color-sunken);
+  }
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+}
+
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .icon-btn:not(:disabled):hover {
+    background: var(--color-sunken);
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Card — 한 덩어리로 읽어야 하는 것에만 쓴다. 그림자 없음 (떠 있는 것은 시트와 토스트뿐)
+ * ------------------------------------------------------------------------ */
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.card--flush {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 28px;
+}
+
+/* ---------------------------------------------------------------------------
+ * Rows — 기록지 줄. 이름과 값 사이를 점선이 잇는다 (영수증·장부의 이끎줄)
+ * ------------------------------------------------------------------------ */
+.rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: 6px 0;
+}
+
+.row__label {
+  flex: none;
+  max-width: 62%;
+  color: var(--color-text-sub);
+}
+
+.row__leader {
+  flex: 1;
+  min-width: var(--space-4);
+  align-self: flex-end;
+  margin-bottom: 7px;
+  border-bottom: 1px dotted var(--color-control-border);
+  opacity: 0.6;
+}
+
+.row__value {
+  flex: none;
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 17px;
+  text-align: right;
+}
+
+.row__value--text {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: var(--font-body);
+}
+
+/* 목록 줄(내역·세션): 눌러서 고치는 줄. 줄 사이는 가는 선 */
+.list {
+  display: flex;
+  flex-direction: column;
+}
+
+.list > * + * {
+  border-top: 1px solid var(--color-border);
+}
+
+.list-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 56px;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+@media (hover: hover) {
+  button.list-item:hover {
+    background: var(--color-sunken);
+  }
+}
+
+.list-item__main {
+  flex: 1;
+  min-width: 0;
+}
+
+.list-item__title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.list-item__meta {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+.list-item__value {
+  flex: none;
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 17px;
+  text-align: right;
+}
+
+.list-item__unit {
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--color-text-sub);
+}
+
+.dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--dot, var(--chart-other));
+}
+
+.list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space-2);
+  padding: var(--space-3) var(--space-4) var(--space-1);
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+/* 날짜는 줄바꿈하지 않고, 합계가 길면 다음 줄 오른쪽으로 내려간다 */
+.list-head > :first-child {
+  white-space: nowrap;
+}
+
+.list-head > :last-child {
+  margin-left: auto;
+  text-align: right;
+}
+
+/* ---------------------------------------------------------------------------
+ * Tag — 공간 이름표(짠 / 핏), 상태 표시. 색만으로 뜻을 전하지 않고 글자가 있다.
+ * ------------------------------------------------------------------------ */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  border-radius: 6px;
+  background: var(--color-sunken);
+  font-size: var(--font-small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.tag--accent {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: 700;
+}
+
+.tag--weak {
+  background: var(--color-accent-weak);
+  color: var(--color-accent-ink);
+}
+
+.tag--warn {
+  background: var(--color-notice-bg);
+  color: var(--color-notice-ink);
+}
+
+/* ---------------------------------------------------------------------------
+ * Notice — 안내·경고·오류. 무엇이 문제이고 어떻게 하면 되는지를 적는다.
+ * ------------------------------------------------------------------------ */
+.notice {
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-sunken);
+  font-size: var(--font-small);
+}
+
+.notice--warn {
+  background: var(--color-notice-bg);
+  color: var(--color-notice-ink);
+}
+
+.notice--error {
+  background: transparent;
+  border: 1px solid var(--color-expense-ink);
+  color: var(--color-expense-ink);
+}
+
+/* ---------------------------------------------------------------------------
+ * Field — 라벨은 항상 입력 칸 밖에 있다. 입력 글자는 16px (iOS 확대 방지)
+ * ------------------------------------------------------------------------ */
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field__label {
+  font-size: var(--font-small);
+  font-weight: 500;
+  color: var(--color-text-sub);
+}
+
+.input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+select.input {
+  appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%23858C97' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+}
+
+.input[aria-invalid='true'] {
+  border-color: var(--color-expense-ink);
+}
+
+.input:focus-visible {
+  outline-offset: 0;
+}
+
+.input-affix {
+  position: relative;
+}
+
+.input-affix .input {
+  padding-right: 44px;
+}
+
+.input-affix__unit {
+  position: absolute;
+  right: var(--space-3);
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+  pointer-events: none;
+}
+
+.field__hint {
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+.field__error {
+  font-size: var(--font-small);
+  color: var(--color-expense-ink);
+}
+
+/* 스위치: 실제 체크박스(role=switch)를 그대로 쓰고 모양만 입힌다 */
+.switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: 44px;
+}
+
+.switch input {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 48px;
+  height: 28px;
+  margin: 0;
+  border: 1px solid var(--color-control-border);
+  border-radius: 14px;
+  background: var(--color-sunken);
+  cursor: pointer;
+  transition: background-color 140ms ease-out;
+}
+
+.switch input::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--color-control-border);
+  transition: transform 140ms ease-out, background-color 140ms ease-out;
+}
+
+.switch input:checked {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.switch input:checked::after {
+  transform: translateX(20px);
+  background: var(--color-on-accent);
+}
+
+/* ---------------------------------------------------------------------------
+ * SegmentedControl
+ * ------------------------------------------------------------------------ */
+.seg {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--color-sunken);
+}
+
+.seg--block {
+  display: grid;
+}
+
+.seg__opt {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  min-width: 56px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  /* 고르지 않은 쪽도 본문색: 보조 글자색은 들어간 면 위에서 대비(4.2:1)가 모자란다. 고른 쪽은 면과 굵기로 구분한다. */
+  color: var(--color-text);
+  font-weight: 400;
+  white-space: nowrap;
+  position: relative;
+}
+
+/* 보이는 높이는 38px, 누를 수 있는 높이는 44px */
+.seg__opt::after {
+  content: '';
+  position: absolute;
+  inset: -3px 0;
+}
+
+.seg__opt[aria-checked='true'],
+.seg__opt[aria-current='true'] {
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-weight: 700;
+  box-shadow: 0 0 0 1px var(--color-border);
+}
+
+/* 상단 바의 공간 전환: 고른 공간이 그 공간의 대표색으로 채워진다 */
+.seg--space .seg__opt[aria-current='true'] {
+  background: var(--seg-color);
+  color: #1a1d21;
+  box-shadow: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * Chips — 하나만 고르는 칩 묶음
+ * ------------------------------------------------------------------------ */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.chips--scroll {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  margin: 0 calc(var(--space-4) * -1);
+  padding: 4px var(--space-4);
+  scrollbar-width: none;
+}
+
+.chips--scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-control-border);
+  border-radius: 18px;
+  background: var(--color-surface);
+  font-size: var(--font-small);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.chip::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+
+.chip[aria-checked='true'] {
+  border-color: var(--color-text);
+  background: var(--color-text);
+  color: var(--color-bg);
+  font-weight: 700;
+}
+
+/* ---------------------------------------------------------------------------
+ * TabBar — 탭 3개 + 가장 자주 쓰는 입력 버튼(크게, 두 공간에서 같은 자리)
+ * ------------------------------------------------------------------------ */
+.tabbar {
+  position: fixed;
+  left: 50%;
+  bottom: 0;
+  z-index: 30;
+  width: 100%;
+  max-width: var(--content-max);
+  transform: translateX(-50%);
+  padding: 0 max(var(--space-2), env(safe-area-inset-right)) env(safe-area-inset-bottom)
+    max(var(--space-2), env(safe-area-inset-left));
+  background: var(--color-surface);
+  border-top: 1px solid var(--color-border);
+}
+
+.tabbar__list {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: center;
+  height: var(--tabbar-h);
+}
+
+.tabbar__tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 100%;
+  min-width: 44px;
+  color: var(--color-text-sub);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.tabbar__tab[aria-current='page'] {
+  color: var(--color-accent-ink);
+  font-weight: 700;
+}
+
+.tabbar__action {
+  justify-self: center;
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-lg);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  text-decoration: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * BottomSheet
+ * ------------------------------------------------------------------------ */
+.sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: var(--color-scrim);
+  animation: scrim-in 160ms ease-out;
+}
+
+.sheet {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: var(--content-max);
+  max-height: 92dvh;
+  background: var(--color-surface);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  box-shadow: var(--shadow-raised);
+  animation: sheet-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.sheet:focus {
+  outline: none;
+}
+
+.sheet__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2) 0 var(--space-4);
+}
+
+.sheet__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 세로로 쌓인 항목이 눌려 찌그러지지 않게 한다 (넘치면 시트 본문이 스크롤된다) */
+.sheet__body > * {
+  flex-shrink: 0;
+}
+
+.sheet__foot {
+  padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--color-border);
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Toast
+ * ------------------------------------------------------------------------ */
+.toast-region {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + var(--space-3));
+  z-index: 50;
+  width: calc(100% - var(--space-4) * 2);
+  max-width: calc(var(--content-max) - var(--space-4) * 2);
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  pointer-events: none;
+}
+
+.toast {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm);
+  background: var(--color-text);
+  color: var(--color-bg);
+  font-size: var(--font-small);
+  font-weight: 500;
+  box-shadow: var(--shadow-raised);
+  animation: toast-in 160ms ease-out;
+}
+
+@keyframes toast-in {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Calendar — 칸에 무엇을 그릴지는 쓰는 쪽이 정한다
+ * ------------------------------------------------------------------------ */
+.cal {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.cal__dow {
+  padding: var(--space-2) 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--color-text-sub);
+}
+
+.cal__cell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  min-height: 58px;
+  padding: 5px 1px 4px;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+
+.cal__day {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.cal__cell--sun .cal__day {
+  color: var(--color-expense-ink);
+}
+
+.cal__cell--today .cal__day {
+  box-shadow: inset 0 0 0 1.5px var(--color-text);
+  font-weight: 600;
+}
+
+.cal__cell[aria-pressed='true'] .cal__day {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  box-shadow: none;
+  font-weight: 600;
+}
+
+.cal__cell:disabled {
+  cursor: default;
+}
+
+.cal__cell:disabled .cal__day {
+  color: var(--color-text-sub);
+  opacity: 0.45;
+}
+
+.cal__cell:focus-visible {
+  outline-offset: -2px;
+}
+
+.cal__line {
+  max-width: 100%;
+  overflow: hidden;
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-tiny);
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.cal__marks {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 8px;
+}
+
+/* 운동한 날 = 채운 네모, 체중 잰 날 = 빈 동그라미. 모양이 달라 색 없이도 구분된다. */
+.cal__mark-workout {
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--color-accent-ink);
+}
+
+.cal__mark-weight {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-text-sub);
+}
+
+/* ---------------------------------------------------------------------------
+ * Chart
+ * ------------------------------------------------------------------------ */
+.chart {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.chart__plot {
+  position: relative;
+  touch-action: pan-y;
+}
+
+.chart__plot svg {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.chart__plot:focus-visible {
+  outline-offset: 4px;
+  border-radius: 4px;
+}
+
+.chart__tick {
+  font-family: var(--font-figure);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  fill: var(--color-text-sub);
+}
+
+.chart__label {
+  font-family: var(--font-figure);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  fill: var(--color-text);
+}
+
+.chart__tip {
+  position: absolute;
+  top: 0;
+  z-index: 2;
+  min-width: 96px;
+  max-width: 200px;
+  padding: var(--space-2) 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-text);
+  color: var(--color-bg);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.chart__tip dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 0 var(--space-3);
+}
+
+.chart__tip dd {
+  text-align: right;
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+.legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend__key {
+  flex: none;
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--key);
+}
+
+.legend__key--box {
+  height: 10px;
+  width: 10px;
+}
+
+.legend__key--dash {
+  background: repeating-linear-gradient(90deg, var(--key) 0 4px, transparent 4px 7px);
+}
+
+.table-view {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--font-small);
+}
+
+.table-view th,
+.table-view td {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--color-border);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.table-view th:first-child,
+.table-view td:first-child {
+  text-align: left;
+}
+
+.table-view thead th {
+  color: var(--color-text-sub);
+  font-weight: 500;
+}
+
+.table-wrap {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.donut {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.donut svg {
+  flex: none;
+  width: 124px;
+  height: 124px;
+}
+
+.donut__list {
+  flex: 1;
+  min-width: 0;
+}
+
+.donut__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  font-size: var(--font-small);
+}
+
+.donut__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.donut__val {
+  flex: none;
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 15px;
+}
+
+/* 진행 막대 (목표 대비 섭취) */
+.meter {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--color-sunken);
+  overflow: hidden;
+}
+
+.meter__fill {
+  height: 100%;
+  border-radius: 4px;
+  background: var(--color-accent);
+}
+
+.meter--over .meter__fill {
+  background: var(--color-expense);
+}
+
+.meter--thin {
+  height: 6px;
+}
+
+/* ---------------------------------------------------------------------------
+ * EmptyState / Spinner
+ * ------------------------------------------------------------------------ */
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: var(--color-text-sub);
+}
+
+.empty__title {
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+.spinner {
+  width: 24px;
+  height: 24px;
+  border: 2.5px solid var(--color-border);
+  border-top-color: var(--color-accent-ink);
+  border-radius: 50%;
+  animation: spin 700ms linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 96px;
+  color: var(--color-text-sub);
+  font-size: var(--font-small);
+}
+
+/* 다시 불러오는 동안에는 이전 내용을 흐리게 유지한다 (깜빡임·밀림 없음) */
+.is-stale {
+  opacity: 0.55;
+  transition: opacity 120ms ease-out;
+}
+
+/* ---------------------------------------------------------------------------
+ * NumberPad — 금액 입력 (OS 키보드를 띄우지 않는다)
+ * ------------------------------------------------------------------------ */
+.numpad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.numpad__key {
+  display: grid;
+  place-items: center;
+  min-height: 52px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--color-sunken);
+  font-family: var(--font-figure);
+  font-size: 24px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  touch-action: manipulation;
+  user-select: none;
+}
+
+.numpad__key:active {
+  background: var(--color-border);
+}
+
+.amount {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 52px;
+  padding: var(--space-2) 0;
+  border-bottom: 2px solid var(--color-text);
+}
+
+.amount__sign {
+  font-family: var(--font-figure);
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.amount__value {
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-size: 36px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.amount__value--empty {
+  color: var(--color-text-sub);
+  opacity: 0.6;
+}
+
+.amount__unit {
+  font-weight: 500;
+  color: var(--color-text-sub);
+}
+
+/* 키가 작은 화면(예: 360×640): 숫자판까지 한 화면에 들어오도록 조금 줄인다 */
+@media (max-height: 700px) {
+  .sheet__body {
+    gap: var(--space-3);
+  }
+
+  .numpad__key {
+    min-height: 44px;
+    font-size: 22px;
+  }
+
+  .amount {
+    min-height: 44px;
+  }
+
+  .amount__value {
+    font-size: 30px;
+  }
+}

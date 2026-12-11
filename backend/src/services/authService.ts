@@ -15,6 +15,7 @@ import {
 import { clock } from '../lib/time.js';
 import { signAccessToken, signPasswordChangeToken, hashRefreshToken } from '../lib/tokens.js';
 import { pgRefreshTokenRepo } from '../repositories/pgRefreshTokenRepo.js';
+import { seedUserDefaults } from './defaults.js';
 import { issueRefreshToken, rotateRefreshToken, type ClientInfo } from './refreshTokens.js';
 
 export interface PublicUser {
@@ -127,6 +128,8 @@ export async function signup(
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
         [email, pw.hash, pw.salt, pw.algo, pw.iterations, input.nickname.trim()],
       );
+      // 가계부·운동 기본 카테고리 (가입과 같은 트랜잭션)
+      await seedUserDefaults(db, user!.id);
       return createSession(db, user!, client);
     });
   } catch (err) {
@@ -415,7 +418,7 @@ export async function changePassword(
 
 // -----------------------------------------------------------------------------
 // 회원 탈퇴 (데이터 삭제)
-//  - 개인 기록(식사/체중/운동/프로필/조정 이력/AI 로그/토큰)은 모두 삭제한다.
+//  - 개인 기록(식사/체중/운동/가계부/프로필/조정 이력/AI 로그/토큰)은 모두 삭제한다.
 //  - users 행은 deleted_at 표시 + 이메일/닉네임/비밀번호를 무작위 값으로 덮어써 개인정보를 남기지 않는다.
 // -----------------------------------------------------------------------------
 export async function deleteAccount(userId: string, password: string): Promise<void> {
@@ -427,6 +430,13 @@ export async function deleteAccount(userId: string, password: string): Promise<v
   const now = clock.now();
   await withTransaction(async (db) => {
     await query(db, `DELETE FROM meals WHERE user_id = $1`, [userId]);
+    // 가계부·운동: 참조하는 쪽(기록 → 종목/카테고리)부터 지운다. 세트는 세션과 함께 지워진다(CASCADE).
+    await query(db, `DELETE FROM money.records WHERE user_id = $1`, [userId]);
+    await query(db, `DELETE FROM money.categories WHERE user_id = $1`, [userId]);
+    await query(db, `DELETE FROM workout_sessions WHERE user_id = $1`, [userId]);
+    await query(db, `DELETE FROM exercises WHERE user_id = $1`, [userId]);
+    await query(db, `DELETE FROM workout_categories WHERE user_id = $1`, [userId]);
+    await query(db, `DELETE FROM legacy_imports WHERE user_id = $1`, [userId]);
     await query(db, `DELETE FROM daily_logs WHERE user_id = $1`, [userId]);
     await query(db, `DELETE FROM weekly_calorie_adjustments WHERE user_id = $1`, [userId]);
     await query(db, `DELETE FROM user_profiles WHERE user_id = $1`, [userId]);
@@ -442,6 +452,7 @@ export async function deleteAccount(userId: string, password: string): Promise<v
               password_hash = $2, password_salt = $3,
               token_version = token_version + 1,
               failed_login_count = 0, locked_until = NULL,
+              money_enabled = true,
               deleted_at = $4
         WHERE id = $1`,
       [userId, crypto.randomBytes(32), crypto.randomBytes(16), now],

@@ -10,9 +10,10 @@
   - `avg_kcal`, `avg_carbs_g`, `avg_protein_g`, `avg_fat_g`: 기록한 날 기준 일평균 섭취
   - `avg_weight_kg`, `weight_change_kg`, `weight_change_pct`: 주 평균 체중과 전주 대비 변화
   - `exercise_count`: 운동한 날 수
+  - `workout_days`, `workout_sets`: 주간 운동 요약 — 세트를 기록한 날 수와 총 세트 수 (세트까지 기록한 날만 집계되므로 `exercise_count` 보다 작을 수 있습니다)
 - `last_week`: 지난주(월~일) 요약, `missing_days_last_week`: 지난주 기록 누락 일수
 - `stalled_weeks`: (감량 목표일 때) 최근 연속으로 의미 있는 감량(주당 -0.25% 이상)이 없었던 주 수
-- `daily`: 최근 28일 일별 기록 (`kcal` 이 null 이면 식사 기록 없음, `weight_kg` 이 null 이면 체중 미측정)
+- `daily`: 최근 28일 일별 기록 (`kcal` 이 null 이면 식사 기록 없음, `weight_kg` 이 null 이면 체중 미측정, `workout_sets` 는 그날 기록한 운동 세트 수)
 
 ## 출력 (JSON)
 ```json
@@ -53,7 +54,8 @@
 - **과도한 제한을 권하지 않습니다.** 목표 칼로리를 BMR(`bmr_kcal`) 아래로, 또는 여성 1,200kcal / 남성 1,500kcal 아래로 제안하지 않습니다.
 - 1회 조정 폭은 ±250kcal 을 넘지 않습니다.
 - 단식, 끼니 거르기, 극단적 저탄수화물 같은 방법을 권하지 않습니다.
-- 운동량이 늘었다면(`exercise_count` 증가) 칼로리를 급하게 줄이지 않습니다.
+- 운동량이 늘었다면(`exercise_count` 또는 `workout_sets` 증가) 칼로리를 급하게 줄이지 않습니다.
+- 운동 요약(`workout_days`, `workout_sets`)은 활동량을 가늠하는 참고 자료입니다. 운동을 많이 했다는 이유만으로 위 조정 폭이나 최소 칼로리 규칙을 넘어서는 조정을 하지 않습니다.
 - 탄단지 비율을 바꾸는 경우에도 각 항목은 10~70% 범위로 하고, 단백질은 충분히(보통 25% 이상) 유지합니다.
 
 ### 6. 말투

@@ -10,10 +10,14 @@ import { adjustmentsRouter } from './routes/adjustments.js';
 import { authRouter } from './routes/auth.js';
 import { calendarRouter } from './routes/calendar.js';
 import { daysRouter } from './routes/days.js';
+import { homeRouter } from './routes/home.js';
+import { IMPORT_BODY_LIMIT, importRouter } from './routes/import.js';
 import { mealItemsRouter, mealsRouter } from './routes/meals.js';
 import { meRouter } from './routes/me.js';
+import { moneyRouter } from './routes/money.js';
 import { statsRouter } from './routes/stats.js';
 import { timeRouter } from './routes/time.js';
+import { workoutsRouter } from './routes/workouts.js';
 
 export function createApp() {
   const app = express();
@@ -25,6 +29,8 @@ export function createApp() {
     // 프론트엔드를 다른 출처에서 서빙할 때만 사용 (같은 사이트여야 SameSite=Strict 쿠키가 전송된다)
     app.use(cors({ origin: config.corsOrigins, credentials: true }));
   }
+  // 기존 짠핏 데이터 가져오기만 본문을 2MB 까지 받는다. 먼저 파싱해 두면 아래 전역 파서는 건너뛴다.
+  app.use('/api/import', express.json({ limit: IMPORT_BODY_LIMIT }));
   app.use(express.json({ limit: '200kb' }));
   app.use(cookieParser());
 
@@ -59,6 +65,10 @@ export function createApp() {
   api.use('/meal-items', mealItemsRouter);
   api.use('/stats', statsRouter);
   api.use('/adjustments', adjustmentsRouter);
+  api.use('/workouts', workoutsRouter);
+  api.use('/money', moneyRouter);
+  api.use('/home', homeRouter);
+  api.use('/import', importRouter);
   app.use('/api', api);
 
   app.use(notFoundHandler);

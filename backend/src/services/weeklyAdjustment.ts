@@ -8,6 +8,7 @@ import { applyAdjustmentGuards, guardNotesText, type GuardNote } from './adjustm
 import { GeminiError, generateJson, getKeyPool, loadPrompt, type GeminiDeps } from './gemini.js';
 import { ratioOf, type ProfileRow } from './profileService.js';
 import { mean } from './statsCalc.js';
+import { workoutDailySums } from './workoutService.js';
 
 // -----------------------------------------------------------------------------
 // AI 입력 만들기 (최근 4주 = 이번 주 월요일 직전 28일)
@@ -44,6 +45,8 @@ export interface WeeklyInput {
     items_missing_grams: number;
     weight_kg: number | null;
     exercised: boolean;
+    /** 그날 기록한 운동 세트 수 (운동 기록 화면에서 입력한 세션 기준) */
+    workout_sets: number;
   }>;
 }
 
@@ -56,6 +59,9 @@ export interface WeekSummary {
   avg_protein_g: number | null;
   avg_fat_g: number | null;
   exercise_count: number;
+  /** 주간 운동 요약: 세트를 기록한 날 수 / 총 세트 수 */
+  workout_days: number;
+  workout_sets: number;
   weigh_in_days: number;
   avg_weight_kg: number | null;
   weight_change_kg: number | null;
@@ -90,8 +96,10 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
     `SELECT local_date, exercised, weight_kg FROM daily_logs WHERE user_id = $1 AND local_date BETWEEN $2 AND $3`,
     [userId, from, to],
   );
+  const workouts = await workoutDailySums(db, userId, from, to);
   const nByDate = new Map(nutrition.map((n) => [n.local_date, n]));
   const lByDate = new Map(logs.map((l) => [l.local_date, l]));
+  const wByDate = new Map(workouts.map((w) => [w.date, w]));
 
   const daily: WeeklyInput['daily'] = Array.from({ length: 28 }, (_, i) => {
     const date = addDays(from, i);
@@ -107,6 +115,7 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
       items_missing_grams: n?.items_missing_grams ?? 0,
       weight_kg: l?.weight_kg ?? null,
       exercised: l?.exercised ?? false,
+      workout_sets: wByDate.get(date)?.sets ?? 0,
     };
   });
 
@@ -127,6 +136,8 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
       avg_protein_g: r1(mean(logged.map((d) => d.protein_g!))),
       avg_fat_g: r1(mean(logged.map((d) => d.fat_g!))),
       exercise_count: days.filter((d) => d.exercised).length,
+      workout_days: days.filter((d) => d.workout_sets > 0).length,
+      workout_sets: days.reduce((a, d) => a + d.workout_sets, 0),
       weigh_in_days: weights.length,
       avg_weight_kg: r1(avgWeight),
       weight_change_kg: change === null ? null : Math.round(change * 100) / 100,
