@@ -5,11 +5,12 @@ import { useApi } from '../../api/hooks';
 import type { DayResponse, MealItem, WorkoutDayResponse } from '../../api/types';
 import { ButtonLink, Card, EmptyState, ErrorNotice, Field, IconButton, IconChevronLeft, IconChevronRight, Loading } from '../../design';
 import { addDays, formatDateLong, isValidDate } from '../../lib/date';
+import { fmtDuration, n0 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
 import { IntakeCard } from './IntakeCard';
 import { EditItemSheet, MealCard } from './MealCard';
-import { sessionSummary } from './workoutUtil';
+import { sessionLine } from './workoutUtil';
 
 /** 일별 상세: 섭취 요약, 체중, 식사, 운동 세션 */
 export function FitDayPage() {
@@ -100,12 +101,26 @@ export function FitDayPage() {
                 <EmptyState title="기록한 운동이 없어요" />
               ) : (
                 <ul className="list">
+                  {workouts.data.summary && (
+                    <li className="list-item" style={{ cursor: 'default' }}>
+                      <span className="list-item__main">
+                        <span className="list-item__title">운동 정리</span>
+                        <span className="list-item__meta">
+                          {fmtDuration(Math.max(60, Math.round(workouts.data.summary.duration_sec / 60) * 60))} · 총 볼륨 {n0(workouts.data.summary.volume_kg)}kg · 약{' '}
+                          {n0(workouts.data.summary.kcal)}kcal 소모
+                        </span>
+                      </span>
+                    </li>
+                  )}
                   {workouts.data.sessions.map((s) => (
                     <li key={s.id}>
                       <Link to={`/fit/workout?date=${d}`} className="list-item" style={{ color: 'inherit', textDecoration: 'none' }}>
                         <span className="list-item__main">
-                          <span className="list-item__title">{s.exercise.name}</span>
-                          <span className="list-item__meta">{sessionSummary(s)}</span>
+                          <span className="list-item__title">
+                            {s.exercise.name}
+                            <span className="tag exercise-tag">{s.exercise.category_name}</span>
+                          </span>
+                          <span className="list-item__meta">{sessionLine(s)}</span>
                         </span>
                         <span className="small sub num">{s.time_kst}</span>
                       </Link>

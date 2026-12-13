@@ -295,3 +295,24 @@ describe('normalizeSets / sessionVolume (순수 함수)', () => {
     }
   });
 });
+
+describe('종목 목록: 예전에 했던 종목 찾기용 정보', () => {
+  it('종목마다 마지막으로 한 날과 기록 횟수를 준다. 기록이 없으면 null / 0, 남의 기록은 세지 않는다', async () => {
+    const carol = await app.signup('캐럴');
+    const dave = await app.signup('데이브');
+    const c = app.as(carol);
+    const list = async () => (await c.get('/workouts/categories')).body.categories.flatMap((cat: CategoryNode) => cat.exercises) as Array<Exercise & { last_date: string | null; session_count: number }>;
+    const squat = (await list()).find((e) => e.name === '스쿼트')!;
+    expect(squat).toMatchObject({ last_date: null, session_count: 0 });
+
+    const sets = [{ weight_kg: 60, reps: 5 }];
+    await c.post('/workouts/sessions', { exercise_id: squat.id, date: '2026-11-10', sets });
+    await c.post('/workouts/sessions', { exercise_id: squat.id, date: '2026-11-17', sets });
+    const daveSquat = (await app.as(dave).get('/workouts/categories')).body.categories.flatMap((cat: CategoryNode) => cat.exercises).find((e: Exercise) => e.name === '스쿼트');
+    await app.as(dave).post('/workouts/sessions', { exercise_id: daveSquat.id, date: '2026-11-19', sets });
+
+    const after = await list();
+    expect(after.find((e) => e.name === '스쿼트')).toMatchObject({ last_date: '2026-11-17', session_count: 2 });
+    expect(after.find((e) => e.name === '런지')).toMatchObject({ last_date: null, session_count: 0 });
+  });
+});

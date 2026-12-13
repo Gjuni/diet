@@ -198,7 +198,7 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 > - 여러 프로젝트/계정으로 무료 한도를 넘겨 쓰는 것은 Google API 약관의 사용량 제한 우회 금지 조항에 걸릴 수 있다.
 > - **무료 티어로 보낸 이미지·프롬프트는 Google 의 제품 개선에 쓰일 수 있다. 실제 사용자 사진을 다루는 서비스라면 유료 티어 키 사용을 검토한다.**
 > - **코치(목표 칼로리 추천, 끼니 피드백, 주간 조정)는 키를 따로 쓴다**: `GEMINI_COACH_API_KEYS`. 같은 모델을 추론 수준 `high` 로 부른다
->   (`GEMINI_COACH_MODEL`, `GEMINI_COACH_THINKING_LEVEL`). 프롬프트는 `backend/prompts/coach_persona.md` + 일별 파일(`coach_target`, `coach_meal`, `weekly_adjustment`)이다.
+>   (`GEMINI_COACH_MODEL`, `GEMINI_COACH_THINKING_LEVEL`). 프롬프트는 `backend/prompts/coach_persona.md` + 일별 파일(`coach_target`, `coach_meal`, `coach_workout`, `weekly_adjustment`)이다.
 > - 기본 모델은 `gemini-3.5-flash-lite`, 추론 수준은 `low` 다. 다른 모델은 `GEMINI_MODEL` 로 바꾼다.
 >   무료 키로 재 보면(2026-12) flash-lite 는 1.4~3.8초, flash 계열(3.5~3.8)은 21~48초에 503 이 섞여 30초 제한을 넘겼다.
 

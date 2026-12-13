@@ -64,6 +64,8 @@ describe('db:init — 빈 DB', () => {
       'public.workout_categories',
       'public.workout_sessions',
       'public.workout_sets',
+      'public.workout_summaries',
+      'public.workout_timers',
     ]);
   });
 

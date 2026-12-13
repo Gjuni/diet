@@ -79,11 +79,25 @@ export async function listCategoryTree(db: Db, userId: string) {
       WHERE user_id = $1 AND deleted_at IS NULL ORDER BY id`,
     [userId],
   );
+  // 종목마다 마지막으로 한 날과 기록 횟수: 종목을 추가할 때 "예전에 했던 운동"을 먼저 보여 주는 데 쓴다
+  const usage = await query<{ exercise_id: number; last_date: string; sessions: number }>(
+    db,
+    `SELECT exercise_id, max(local_date) AS last_date, count(*)::int AS sessions
+       FROM workout_sessions WHERE user_id = $1 GROUP BY exercise_id`,
+    [userId],
+  );
+  const usageOf = new Map(usage.map((u) => [u.exercise_id, u]));
   return categories.map((c) => ({
     id: c.id,
     name: c.name,
     sort_order: c.sort_order,
-    exercises: exercises.filter((e) => e.category_id === c.id).map(serializeExercise),
+    exercises: exercises
+      .filter((e) => e.category_id === c.id)
+      .map((e) => ({
+        ...serializeExercise(e),
+        last_date: usageOf.get(e.id)?.last_date ?? null,
+        session_count: usageOf.get(e.id)?.sessions ?? 0,
+      })),
   }));
 }
 

@@ -16,7 +16,8 @@ import { buildWeeklyInput } from './weeklyAdjustment.js';
  *  사진 분석과 다른 키 풀(GEMINI_COACH_API_KEYS)·다른 모델 설정(추론 수준 high)으로 도는 "전담 다이어트·운동 코치".
  *   1) 목표 칼로리 추천   — 사용자가 목표를 직접 정할 때 아래에 보여 주는 추천값과 의견 (화면에서 기다린다)
  *   2) 식단 피드백        — 끼니를 저장하면 뒤에서 살펴보고, 다음 끼니에 조절할 점이 있을 때만 한마디 남긴다
- *   3) 주간 조정          — weeklyAdjustment.ts 가 같은 코치 설정으로 호출한다
+ *   3) 운동 정리          — 운동 종료를 누르면 소모 칼로리를 추정하고 한마디로 정리한다 (볼륨·세트는 기록에서 계산)
+ *   4) 주간 조정          — weeklyAdjustment.ts 가 같은 코치 설정으로 호출한다
  *
  *  AI 가 내놓은 숫자는 그대로 믿지 않는다: 추천값은 서버가 안전한 범위로 다시 자르고, 사용자 값의 위험도는
  *  서버 규칙과 AI 판단 중 더 엄격한 쪽을 쓴다. AI 를 못 쓰면 공식으로 계산한 추천을 보여 준다.
@@ -41,7 +42,7 @@ export function __setCoachRuntimeForTests(patch: Partial<CoachRuntime>) {
 const coachPool = () => runtime.deps?.pool ?? getCoachKeyPool();
 const coachUsable = () => runtime.enabled && (config.gemini.mock || coachPool().size > 0);
 
-type CoachKind = 'coach_target' | 'coach_meal';
+type CoachKind = 'coach_target' | 'coach_meal' | 'coach_workout';
 
 async function usedToday(userId: string, kind: CoachKind): Promise<number> {
   const row = await queryOne<{ n: number }>(
@@ -56,7 +57,7 @@ async function usedToday(userId: string, kind: CoachKind): Promise<number> {
 async function askCoach<T>(opts: {
   userId: string;
   kind: CoachKind;
-  task: 'coach_target' | 'coach_meal';
+  task: CoachKind;
   instruction: string;
   payload: unknown;
   responseSchema: Record<string, unknown>;
@@ -624,4 +625,65 @@ let sharedMealCoach: MealCoachService | null = null;
 export function getMealCoach(): MealCoachService {
   sharedMealCoach ??= new MealCoachService();
   return sharedMealCoach;
+}
+
+// =============================================================================
+// 3) 운동 정리 (운동 종료를 눌렀을 때)
+// =============================================================================
+export type WorkoutIntensity = 'light' | 'moderate' | 'vigorous';
+
+export interface WorkoutCoachResult {
+  kcal: number;
+  intensity: WorkoutIntensity;
+  note: string;
+}
+
+const WORKOUT_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    kcal: { type: 'INTEGER', description: '소모 칼로리 추정치' },
+    intensity: { type: 'STRING', enum: ['light', 'moderate', 'vigorous'] },
+    note: { type: 'STRING', description: '사용자에게 보여 줄 한국어 한두 문장, 90자 이내' },
+  },
+  required: ['kcal', 'intensity', 'note'],
+  propertyOrdering: ['kcal', 'intensity', 'note'],
+};
+
+const aiWorkoutSchema = z.object({
+  kcal: z.number().finite(),
+  intensity: z.enum(['light', 'moderate', 'vigorous']),
+  note: z.string().trim().min(1).max(600),
+});
+
+/** AI 가 정한 소모 칼로리를 공식 값의 0.6~1.6배 안으로 자른다 (10kcal 단위) */
+export function clampWorkoutKcal(aiKcal: number, ruleKcal: number): number {
+  const lo = Math.round((ruleKcal * 0.6) / 10) * 10;
+  const hi = Math.round((ruleKcal * 1.6) / 10) * 10;
+  return clamp(round10(aiKcal), lo, hi);
+}
+
+/**
+ * 코치에게 오늘 운동의 소모 칼로리와 한마디를 묻는다. 쓸 수 없으면 null (호출한 쪽이 공식 값을 쓴다).
+ * 총 볼륨과 세트 수는 여기서 정하지 않는다 — 기록에서 계산한 값을 payload 로 넘길 뿐이다.
+ */
+export async function workoutCoach(userId: string, payload: unknown, ruleKcal: number): Promise<WorkoutCoachResult | null> {
+  if (!coachUsable()) return null;
+  if (config.gemini.mock) return { kcal: ruleKcal, intensity: 'moderate', note: '(모의) 오늘 운동을 정리했어요.' };
+  if ((await usedToday(userId, 'coach_workout')) >= config.gemini.coach.workoutSummaryDailyLimit) return null;
+  const ai = await askCoach({
+    userId,
+    kind: 'coach_workout',
+    task: 'coach_workout',
+    instruction: '다음은 사용자가 방금 끝낸 운동입니다. 규칙에 따라 소모 칼로리를 추정하고 정리하세요.',
+    payload,
+    responseSchema: WORKOUT_RESPONSE_SCHEMA,
+    validate: (raw) => {
+      const r = aiWorkoutSchema.safeParse(raw);
+      return r.success ? r.data : null;
+    },
+    priority: 'interactive',
+    deadlineMs: config.gemini.coach.timeoutMs,
+  });
+  if (!ai) return null;
+  return { kcal: clampWorkoutKcal(ai.kcal, ruleKcal), intensity: ai.intensity, note: ai.note.replace(/\s+/g, ' ').trim().slice(0, 200) };
 }

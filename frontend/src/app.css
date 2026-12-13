@@ -504,6 +504,81 @@
   background: var(--color-sunken);
 }
 
+/* 종목 이름 옆의 카테고리 */
+.exercise-tag {
+  margin-left: var(--space-2);
+  min-height: 20px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-text-sub);
+  vertical-align: 1px;
+}
+
+/* 운동 타이머의 경과 시간 */
+.timer__clock {
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+/* 운동 정리: 숫자 네 개 */
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-4);
+}
+
+.summary-grid dt {
+  font-size: 12px;
+  color: var(--color-text-sub);
+}
+
+.summary-grid dd {
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.summary-grid dd small {
+  margin-left: 2px;
+  font-family: var(--font-sans);
+  font-size: var(--font-small);
+  font-weight: 400;
+  color: var(--color-text-sub);
+}
+
+/* 종목 추가 칸: 이름을 치면 바로 아래에 예전에 했던 종목이 뜬다 */
+.picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.picker__panel {
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.picker__head {
+  padding: var(--space-2) var(--space-4) 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-sub);
+}
+
+.picker__empty {
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+.picker__create {
+  gap: var(--space-2);
+  color: var(--color-accent-ink);
+}
+
 .sets {
   display: flex;
   flex-direction: column;

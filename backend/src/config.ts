@@ -165,6 +165,8 @@ export const config = {
       targetAdviceDailyLimit: int('COACH_TARGET_ADVICE_DAILY_LIMIT', 30),
       /** 사용자당 하루 식단 피드백 횟수 */
       mealFeedbackDailyLimit: int('COACH_MEAL_FEEDBACK_DAILY_LIMIT', 40),
+      /** 사용자당 하루 운동 정리 횟수 (넘으면 공식으로 계산한 값만 쓴다) */
+      workoutSummaryDailyLimit: int('COACH_WORKOUT_SUMMARY_DAILY_LIMIT', 10),
     },
   },
   analyzeDailyLimit: int('ANALYZE_DAILY_LIMIT', 50),

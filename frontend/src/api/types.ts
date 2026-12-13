@@ -347,6 +347,10 @@ export interface Exercise {
   category_id: number;
   name: string;
   measure: Measure;
+  /** 마지막으로 이 종목을 한 날 (기록이 없으면 null) — 종목 목록에서만 온다 */
+  last_date?: string | null;
+  /** 이 종목을 기록한 횟수 — 종목 목록에서만 온다 */
+  session_count?: number;
 }
 
 export interface WorkoutCategory {
@@ -374,11 +378,30 @@ export interface WorkoutSession {
   volume_kg: number;
 }
 
+/** 그날의 운동 정리 (운동 종료를 누를 때 만든다) */
+export interface WorkoutSummary {
+  date: string;
+  duration_sec: number;
+  total_sets: number;
+  /** 총 볼륨 = Σ 무게 × 횟수 (기록에서 계산) */
+  volume_kg: number;
+  /** 소모 칼로리 추정치 */
+  kcal: number;
+  intensity: 'light' | 'moderate' | 'vigorous' | null;
+  note: string | null;
+  /** ai = 코치가 추정, rule = 공식으로 계산 */
+  source: 'ai' | 'rule';
+  updated_at: string;
+}
+
 export interface WorkoutDayResponse {
   date: string;
   today: string;
   sessions: WorkoutSession[];
   totals: { sessions: number; sets: number; volume_kg: number };
+  summary: WorkoutSummary | null;
+  /** 진행 중인 운동 (운동 시작을 누른 상태). 없으면 null */
+  active_timer: { started_at: string; local_date: string } | null;
 }
 
 export interface WorkoutStatsResponse {

@@ -1,5 +1,5 @@
-import type { Measure, WorkoutSession, WorkoutSet } from '../../api/types';
-import { fmtDuration, n2 } from '../../lib/format';
+import type { Exercise, Measure, WorkoutCategory, WorkoutSession, WorkoutSet } from '../../api/types';
+import { fmtDuration, n0, n2 } from '../../lib/format';
 
 export const MEASURE_LABEL: Record<Measure, string> = {
   weight_reps: '무게 × 횟수',
@@ -21,4 +21,83 @@ export function sessionSummary(session: WorkoutSession): string {
   const head = setText(session.exercise.measure, first);
   const same = session.sets.every((s) => setText(session.exercise.measure, s) === head);
   return `${session.sets.length}세트, ${head}${same ? '' : ' 외'}`;
+}
+
+/**
+ * 종목 한 줄 요약 (기록에서 바로 계산한다): '3세트 · 볼륨 1,800kg · 60kg × 10회'
+ * 무게를 적지 않는 종목(횟수·시간)은 볼륨이 없으므로 세트와 내용만 적는다.
+ */
+export function sessionLine(session: WorkoutSession): string {
+  const first = session.sets[0];
+  if (!first) return '0세트 · 볼륨 0kg';
+  const head = setText(session.exercise.measure, first);
+  const same = session.sets.every((s) => setText(session.exercise.measure, s) === head);
+  const parts = [`${session.sets.length}세트`];
+  if (session.exercise.measure === 'weight_reps') parts.push(`볼륨 ${n0(session.volume_kg)}kg`);
+  parts.push(`${head}${same ? '' : ' 외'}`);
+  return parts.join(' · ');
+}
+
+// -----------------------------------------------------------------------------
+// 종목 찾기: 이름을 치면 예전에 했던 종목부터 보여 준다
+// -----------------------------------------------------------------------------
+const CHOSEONG = ['ㄱ', 'ㄲ', 'ㄴ', 'ㄷ', 'ㄸ', 'ㄹ', 'ㅁ', 'ㅂ', 'ㅃ', 'ㅅ', 'ㅆ', 'ㅇ', 'ㅈ', 'ㅉ', 'ㅊ', 'ㅋ', 'ㅌ', 'ㅍ', 'ㅎ'];
+
+/** 한글 음절을 초성으로 바꾼다 ('벤치프레스' → 'ㅂㅊㅍㄹㅅ'). 한글이 아닌 글자는 그대로 둔다 */
+export function choseong(text: string): string {
+  return Array.from(text)
+    .map((ch) => {
+      const code = ch.charCodeAt(0) - 0xac00;
+      return code >= 0 && code <= 11171 ? CHOSEONG[Math.floor(code / 588)]! : ch;
+    })
+    .join('');
+}
+
+/** 비교용: 띄어쓰기를 없애고 소문자로 */
+export const normalizeName = (text: string) => text.replace(/\s+/g, '').toLowerCase();
+
+const ONLY_CHOSEONG = /^[ㄱ-ㅎ]+$/;
+
+/**
+ * 이름이 검색어에 맞는지. 띄어쓰기와 대소문자는 무시하고, 초성만 쳐도 찾는다 ('ㅂㅊ' → 벤치프레스).
+ * 0 = 안 맞음, 3 = 이름이 같음, 2 = 검색어로 시작함, 1 = 검색어가 들어 있음
+ */
+export function matchScore(name: string, query: string): 0 | 1 | 2 | 3 {
+  const q = normalizeName(query);
+  if (!q) return 1;
+  const n = normalizeName(name);
+  const target = ONLY_CHOSEONG.test(q) ? choseong(n) : n;
+  if (target === q) return 3;
+  if (target.startsWith(q)) return 2;
+  return target.includes(q) ? 1 : 0;
+}
+
+export interface ExerciseSuggestion {
+  exercise: Exercise;
+  categoryName: string;
+}
+
+/**
+ * 종목 추천 목록.
+ *  - 검색어가 없으면: 예전에 했던 종목을 최근에 한 순서로, 남는 자리는 아직 안 해 본 종목으로 채운다.
+ *  - 검색어가 있으면: 잘 맞는 순서(같음 > 시작 > 포함), 같으면 최근에 한 순서.
+ */
+export function suggestExercises(categories: WorkoutCategory[], query: string, limit = 8): ExerciseSuggestion[] {
+  const all = categories.flatMap((c) => c.exercises.map((exercise) => ({ exercise, categoryName: c.name })));
+  const recency = (a: ExerciseSuggestion, b: ExerciseSuggestion) =>
+    (b.exercise.last_date ?? '').localeCompare(a.exercise.last_date ?? '') || (b.exercise.session_count ?? 0) - (a.exercise.session_count ?? 0);
+  if (!normalizeName(query)) return [...all].sort(recency).slice(0, limit);
+  return all
+    .map((s) => ({ s, score: matchScore(s.exercise.name, query) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || recency(a.s, b.s))
+    .slice(0, limit)
+    .map((x) => x.s);
+}
+
+/** 같은 이름의 종목이 이미 있는지 (띄어쓰기·대소문자 무시) */
+export function findExerciseByName(categories: WorkoutCategory[], name: string): Exercise | null {
+  const n = normalizeName(name);
+  if (!n) return null;
+  return categories.flatMap((c) => c.exercises).find((e) => normalizeName(e.name) === n) ?? null;
 }

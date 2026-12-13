@@ -14,6 +14,8 @@ import {
   timeString,
 } from '../lib/validate.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
+import { coachLimiter } from '../middleware/rateLimits.js';
+import { cancelTimer, getActiveTimer, getSummary, startTimer, stopTimer, summarizeDay } from '../services/workoutSummary.js';
 import {
   createCategory,
   createExercise,
@@ -33,6 +35,8 @@ import {
 
 export const workoutsRouter = Router();
 workoutsRouter.use(requireAuth);
+
+const timerView = (t: { started_at: Date; local_date: string } | null) => (t ? { started_at: t.started_at.toISOString(), local_date: t.local_date } : null);
 
 const categoryName = z
   .string({ message: '카테고리 이름을 입력해 주세요.' })
@@ -141,11 +145,47 @@ workoutsRouter.delete('/exercises/:id', async (req, res) => {
 // 날짜별 세션
 // -----------------------------------------------------------------------------
 
-/** GET /api/workouts/days/:date — 해당 날짜 세션과 세트. 미래 날짜는 403 */
+/**
+ * GET /api/workouts/days/:date — 해당 날짜 세션과 세트, 그날의 운동 정리(있으면), 진행 중인 타이머(있으면).
+ * 미래 날짜는 403
+ */
 workoutsRouter.get('/days/:date', async (req, res) => {
   const { userId } = getAuth(req);
   const date = parseDateParam(req.params.date, { forbidFuture: true });
-  res.json({ date, today: todayKst(clock.now()), ...(await loadSessionsForDate(pool, userId, date)) });
+  const [day, summary, timer] = await Promise.all([loadSessionsForDate(pool, userId, date), getSummary(userId, date), getActiveTimer(userId)]);
+  res.json({ date, today: todayKst(clock.now()), ...day, summary, active_timer: timerView(timer) });
+});
+
+// -----------------------------------------------------------------------------
+// 운동 타이머: 시작 → 종료(그날 운동 정리)
+// -----------------------------------------------------------------------------
+
+/** POST /api/workouts/timer/start — 운동 시작. 이미 운동 중이면 409 */
+workoutsRouter.post('/timer/start', async (req, res) => {
+  const { userId } = getAuth(req);
+  res.status(201).json({ active_timer: timerView(await startTimer(userId)) });
+});
+
+/**
+ * POST /api/workouts/timer/stop — 운동 종료. 시작한 날의 운동을 정리해 돌려준다.
+ *   운동 시간·세트·총 볼륨은 기록에서 계산하고, 소모 칼로리만 코치(AI)가 추정한다 (못 쓰면 공식 값).
+ */
+workoutsRouter.post('/timer/stop', coachLimiter, async (req, res) => {
+  const { userId } = getAuth(req);
+  res.json(await stopTimer(userId));
+});
+
+/** DELETE /api/workouts/timer — 잘못 누른 운동 시작을 취소한다 (정리하지 않는다) */
+workoutsRouter.delete('/timer', async (req, res) => {
+  const { userId } = getAuth(req);
+  res.json({ canceled: await cancelTimer(userId) });
+});
+
+/** POST /api/workouts/days/:date/summary — 기록을 고친 뒤 그날의 운동 정리를 다시 계산한다 */
+workoutsRouter.post('/days/:date/summary', coachLimiter, async (req, res) => {
+  const { userId } = getAuth(req);
+  const date = parseDateParam(req.params.date, { forbidFuture: true });
+  res.json({ date, summary: await summarizeDay(userId, date) });
 });
 
 /** POST /api/workouts/sessions — 세션과 세트 생성. 그날의 운동 여부를 자동으로 켠다. */
