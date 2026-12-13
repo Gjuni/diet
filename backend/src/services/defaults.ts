@@ -4,7 +4,7 @@ import { query, type Db } from '../db.js';
  * 신규 사용자에게 만들어 주는 기본 카테고리·종목.
  *  - 목록은 이전 짠핏(JJan-Fit FrontEnd `src/constants/defaults.js` 의 DEFAULT_STATE)과 같다.
  *  - 가입 트랜잭션 안에서 넣고(signup), 통합 전에 가입한 사용자는 `npm run db:init` 의 시드 단계가 채운다.
- *  - DDL 파일(db/*.sql)에는 넣지 않는다: 복제본에는 DDL 만 적용하고 데이터는 복제로만 받는다.
+ *  - DDL 파일(db/*.sql)에는 넣지 않는다: DDL 파일은 운영 중인 DB 에 여러 번 다시 실행한다.
  */
 
 export type MoneyKind = 'income' | 'expense';

@@ -2,10 +2,10 @@
 -- 짠핏 - PostgreSQL 스키마: public (계정 · 식단 · 체중 · 운동)   PostgreSQL 15+ (운영: 16)
 --
 --  * DDL 만 담는다. 여러 번 실행해도 오류가 나지 않는다 (IF NOT EXISTS / CREATE OR REPLACE).
---    데이터(INSERT)는 이 파일에 넣지 않는다 → 복제본(subscriber)에도 그대로 적용할 수 있다.
+--    데이터(INSERT)는 이 파일에 넣지 않는다 → 운영 중인 DB 에 다시 실행해도 데이터가 바뀌지 않는다.
 --  * 가계부는 db/money.sql (money 스키마). db:init 은 schema.sql → money.sql 순서로 실행한다.
 --  * 모든 시각은 timestamptz(UTC 저장), "날짜"는 KST(Asia/Seoul) 기준 date 컬럼.
---  * 모든 테이블에 PRIMARY KEY 가 있다 (논리 복제에서 UPDATE/DELETE 를 전달하려면 필요).
+--  * 모든 테이블에 PRIMARY KEY 가 있다.
 --    기존 테이블의 PK 는 UUID(gen_random_uuid()), 통합으로 추가한 테이블은 bigserial.
 --  * 이미지 데이터는 어떤 테이블에도 저장하지 않는다.
 --    (분석 중에만 서버 임시 디렉터리에 암호화 보관 → 분석 직후 파기, DB 에는 분석 결과만)
@@ -394,7 +394,7 @@ CREATE OR REPLACE TRIGGER trg_gemini_key_usage_updated_at
 
 -- =============================================================================
 -- 운동 기록 (짠핏 통합으로 추가)
---   * 새 테이블의 PK 는 bigserial. 복구 후에는 deploy/replica/fix_sequences.sql 로 시퀀스를 보정한다.
+--   * 새 테이블의 PK 는 bigserial. 시퀀스 값은 pg_dump 덤프에 들어 있어 복구 뒤에 따로 보정하지 않는다.
 --   * 하루 단위 "운동 여부"(daily_logs.exercised)와 체중(daily_logs.weight_kg)은 기존 테이블을 그대로 쓴다.
 --   * 소유권: (id, user_id) 복합 FK 로 "남의 카테고리/종목을 참조하는 행"을 DB 가 거부한다.
 -- =============================================================================

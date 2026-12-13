@@ -4,3 +4,5 @@
 *.conf text eol=lf
 *.service text eol=lf
 *.env.example text eol=lf
+# 확장자가 없는 검증용 스크립트 (컨테이너 안에서 bash 로 실행된다)
+deploy/verify/mock-gcloud text eol=lf

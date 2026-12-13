@@ -5,7 +5,7 @@ import { query, type Db } from '../db.js';
 
 /**
  * DDL 파일 (실행 순서대로). 여러 번 실행해도 안전하다.
- * 논리 복제본(subscriber)에도 같은 파일을 적용한다 → 여기에는 INSERT 를 넣지 않는다.
+ * 운영 중인 DB 에 스키마 변경을 반영할 때도 같은 파일을 다시 실행한다 → 여기에는 INSERT 를 넣지 않는다.
  */
 export const DDL_FILES = ['schema.sql', 'money.sql'] as const;
 

@@ -1,5 +1,5 @@
 # =============================================================================
-# 짠핏 백엔드 (A1)   설치: /etc/systemd/system/jjanfit-backend.service
+# 짠핏 백엔드 (GCP e2-micro)   설치: /etc/systemd/system/jjanfit-backend.service
 #   sudo systemctl daemon-reload && sudo systemctl enable --now jjanfit-backend
 #
 #  반드시 "단일 프로세스"로 실행한다. 사진 분석 작업의 이미지 암호화 키, Gemini 키 풀의 동시성,

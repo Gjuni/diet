@@ -30,9 +30,9 @@
 │     ├─ spaces/money/      짠: 달력·내역·통계·카테고리
 │     ├─ spaces/fit/        핏: 달력·일별·식단 촬영·운동·통계
 │     └─ settings/          프로필·공간 켜기/끄기·테마·데이터 가져오기
-├─ deploy/                  Nginx, systemd, PostgreSQL 설정, 복제·백업 스크립트, 검증 도구
+├─ deploy/                  Nginx, systemd, PostgreSQL 설정(메모리 1GB 용), 백업 스크립트, 검증 도구
 └─ docs/
-   ├─ DEPLOY.md             배포·복제·백업·복구 절차와 검증 기록
+   ├─ DEPLOY.md             배포·백업·복구 절차, 용량 계산, 검증 기록
    ├─ DECISIONS.md          설계 결정 (명세와 다르게 한 것 포함)
    └─ OPEN_QUESTIONS.md     미결 사항과 알려진 한계
 ```
@@ -97,7 +97,7 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 - **기존 diet 테스트**: KST 날짜 경계, g 변경 재계산(DB GENERATED 컬럼과 같은 반올림), 토큰 rotation / 재사용 탐지, 칼로리 조정 안전장치,
   키 풀(분산·RPM/TPM·429·대기열), 스트리밍 failover, 임시 이미지 암호화/파기, 비밀번호/JWT
 
-배포 스크립트(복제·마이그레이션·백업·복구)는 `deploy/verify/run.sh` 로 PostgreSQL 16 컨테이너에서 따로 검증한다(Docker 필요, `docs/DEPLOY.md` 13장).
+배포 설정과 스크립트(PostgreSQL 설정·스키마 변경·백업·복구)는 `deploy/verify/run.sh` 로 메모리 1GB 의 PostgreSQL 16 컨테이너에서 따로 검증한다(Docker 필요, `docs/DEPLOY.md` 12장).
 
 ---
 
@@ -222,18 +222,19 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 
 ## 6. 운영
 
-배포·복제·백업·복구의 전체 절차는 **[docs/DEPLOY.md](docs/DEPLOY.md)** 에 있다. 요약:
+배포·백업·복구의 전체 절차는 **[docs/DEPLOY.md](docs/DEPLOY.md)** 에 있다. 요약:
 
-- Oracle Cloud Always Free 의 서버 두 대. **A1**: Nginx + 백엔드(단일 프로세스) + PostgreSQL 16 원본. **Micro**: 실시간 논리 복제본 + 일일 백업 + Uptime Kuma.
-- PostgreSQL 5432 는 공인 인터넷에 열지 않는다(Micro 의 사설 IP 만 허용).
-- 스키마 변경은 `deploy/replica/migrate.sh` 로만 한다. 논리 복제는 DDL 을 전달하지 않는다.
-- 백업은 매일 04:00 KST, 로컬과 Object Storage 에 각각 **최신 2개**.
+- Google Cloud 무료 등급의 서버 한 대(**e2-micro**: 메모리 1GB, 표준 영구 디스크 30GB, 아웃바운드 월 1GB)에
+  Nginx + 백엔드(단일 프로세스) + PostgreSQL 16 을 함께 올린다. 관리형 DB(Cloud SQL)는 쓰지 않는다. 대상 규모는 사용자 1~5명.
+- PostgreSQL 은 메모리 1GB 에 맞춘 `deploy/postgres/jjanfit.conf` 로 돌리고, localhost 만 듣는다. 5432 는 밖으로 열지 않는다.
+- 스키마 변경은 DDL 파일을 고친 뒤 `node dist/scripts/initDb.js` 를 다시 실행한다. 서버가 한 대라 맞춰야 할 다른 DB 가 없다.
+- 백업은 매일 04:00 KST, 로컬과 Cloud Storage 버킷에 각각 **최신 7개**.
 
-> **보관은 최신 2개다. 3일 이상 지나서 발견한 데이터 손상은 복구할 수 없다.**
-> 복제본은 백업을 대신하지 않는다(원본에서 지운 것은 복제본에서도 바로 지워진다). 보관 개수는 `KEEP` 으로 조정한다.
+> **로컬 덤프는 DB 와 같은 디스크에 있다. 버킷(원격 사본)을 만들지 않으면 VM 이나 디스크를 잃을 때 백업도 함께 잃는다.**
+> 실시간 복제본은 없다. 사고가 나면 마지막 덤프 이후, 최대 하루치 기록을 잃는다. 보관 개수는 `KEEP` 으로 조정한다.
 
-- Always Free 인스턴스는 사용률이 오래 낮으면 회수될 수 있다. 복제본과 원격 백업이 그 대비다.
+- 1GB 로 제한한 컨테이너에서 전체 구성을 돌려 보면 메모리는 100MB 안팎을 쓰고, 5명 동시 사용에서 오류가 없었다(`docs/DEPLOY.md` 10·12장).
 - Load Balancer, 다중 백엔드 인스턴스, cluster 모드는 쓰지 않는다. 확장이 필요해질 때의 순서는 `docs/OPEN_QUESTIONS.md` 에 있다.
 
-실제 서버 배포(HTTPS, 휴대폰 PWA 설치·카메라, 재부팅 후 자동 시작)와 Uptime Kuma 알림은 아직 서버에서 확인하지 않았다.
-로컬에서 확인한 범위는 `docs/DEPLOY.md` 13장에 적혀 있다.
+실제 서버 배포(과금 0 확인, HTTPS, 휴대폰 PWA 설치·카메라, 재부팅 후 자동 시작)와 Cloud Storage 인증, 모니터 알림은 아직 서버에서 확인하지 않았다.
+로컬에서 확인한 범위는 `docs/DEPLOY.md` 12장에 적혀 있다.

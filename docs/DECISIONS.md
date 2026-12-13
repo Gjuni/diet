@@ -26,8 +26,9 @@ FastAPI + MySQL 8 + SQLAlchemy. 구현된 것은 회원가입·로그인(bcrypt,
 
 Python 런타임은 최종 구성에 없다.
 
-## 3. PK 점검 (논리 복제 요건)
+## 3. PK 점검
 
+모든 테이블에 PK 를 둔다. 처음에는 논리 복제의 요건이었고, 복제를 쓰지 않게 된 뒤에도(11장) 규칙으로 유지한다.
 기존 diet 테이블 12개는 모두 PK 가 있다. 추가한 것은 없다.
 
 `users` `user_profiles`(PK = user_id) `refresh_tokens` `password_resets` `food_analysis_jobs` `meals` `meal_items`
@@ -39,15 +40,15 @@ Python 런타임은 최종 구성에 없다.
 
 | 결정 | 이유 |
 |---|---|
-| 새 테이블의 PK 는 명세대로 `bigserial`, 기존 테이블은 UUID 그대로. `user_id` 는 `users.id` 를 따라 `uuid`. | 명세의 복구 절차(시퀀스 보정)가 bigserial 을 전제로 한다. |
+| 새 테이블의 PK 는 명세대로 `bigserial`, 기존 테이블은 UUID 그대로. `user_id` 는 `users.id` 를 따라 `uuid`. | 명세가 bigserial 로 정했다. 시퀀스 값은 `pg_dump` 덤프에 들어 있어 복구 뒤에 보정하지 않는다(11장). |
 | `money_enabled` 는 `users` 에 둔다. | 프로필(`user_profiles`)은 가입 직후에 없을 수 있다. 설정은 항상 있어야 한다. |
 | 소유권과 종류를 **복합 FK** 로 DB 가 보장한다. `money.records(category_id, user_id, kind) → money.categories(id, user_id, kind)`, `exercises(category_id, user_id) → workout_categories(id, user_id)`, `workout_sessions(exercise_id, user_id) → exercises(id, user_id)`. | 서버 검증이 빠져도 "남의 카테고리를 가리키는 기록"이나 "지출 기록에 수입 카테고리"가 저장되지 않는다. diet 의 "DB 가 마지막 방어선" 방식. |
 | 금액 상한은 1,000억 원(`amount <= 100000000000`). | 합계가 JS 의 안전한 정수 범위(2^53)를 넘지 않게 한다. 합계는 SQL 에서 `bigint` 로 더한다. |
 | 운동 카테고리에는 색 컬럼을 두지 않았다(명세 표와 같음). | 이전 짠핏의 카테고리 색은 가져오지 않는다. 새 디자인은 공간 색 하나를 쓴다. |
 | 운동 카테고리를 지우면 그 아래 종목도 함께 soft delete 한다. | 카테고리 없는 종목이 목록에서 떠돌지 않게. 지난 세션은 남는다. |
 | 기록이 있는 종목은 `measure` 를 바꿀 수 없다(409 `MEASURE_LOCKED`). | 이미 적은 세트의 뜻이 바뀐다. |
-| DDL 은 `db/schema.sql`, `db/money.sql`. 시드는 SQL 파일이 아니라 `src/services/defaults.ts`. | 복제본에는 DDL 파일만 적용한다. 기본 카테고리는 가입 트랜잭션에서 만들고, 통합 전에 가입한 사용자는 `db:init` 의 시드 단계가 채운다. |
-| `npm run db:init` = DDL + 시드. `-- --ddl-only`, `-- --seed-only` 로 나눠 실행할 수 있다. | 복제본·마이그레이션에서 단계를 나눠 쓴다. |
+| DDL 은 `db/schema.sql`, `db/money.sql`. 시드는 SQL 파일이 아니라 `src/services/defaults.ts`. | DDL 파일은 스키마를 바꿀 때마다 운영 DB 에 다시 실행한다. 데이터가 섞여 있으면 안 된다. 기본 카테고리는 가입 트랜잭션에서 만들고, 통합 전에 가입한 사용자는 `db:init` 의 시드 단계가 채운다. |
+| `npm run db:init` = DDL + 시드. `-- --ddl-only`, `-- --seed-only` 로 나눠 실행할 수 있다. | 단계를 나눠 확인할 때 쓴다. |
 | 시드는 "카테고리가 하나도 없는(지운 것 포함) 사용자"에게만 넣는다. | 사용자가 기본 카테고리를 모두 지웠는데 다시 생기는 일이 없게. |
 
 ## 5. API
@@ -98,7 +99,7 @@ Python 런타임은 최종 구성에 없다.
 |---|---|
 | DB 가 필요한 테스트는 **PGlite**(프로세스 안에서 도는 PostgreSQL)로 돌린다. `npm test` 만으로 제약·GENERATED 컬럼·트랜잭션까지 검증된다. | 기존 테스트는 DB 없이 도는 단위 테스트였다. 새 완료 기준(KST CHECK, PK, 소유권, 합계)은 실제 SQL 이 있어야 검증된다. 외부 서버 없이 어디서나 돈다. |
 | `DATABASE_URL=pglite://.pglite` 이면 PostgreSQL 설치 없이 백엔드가 뜬다(개발 전용). 운영(`NODE_ENV=production`)에서는 거부한다. | 이 저장소를 받은 PC 에 PostgreSQL 이 없어도 `npm run dev` 가 된다. PGlite 는 devDependency 라 운영 설치에는 들어가지 않는다. |
-| PGlite 는 PostgreSQL 19 기반이고 운영은 16 이다. SQL 은 13 이상에서 공통인 문법만 쓴다. `TEST_DATABASE_URL` 을 주면 같은 테스트가 실제 PostgreSQL 서버에서 돈다. | 버전 차이를 확인할 수단이 필요하다. 테스트 173개를 PostgreSQL 16.15 에서도 돌려 통과했고, 배포 스크립트(복제·백업·복구)는 Ubuntu 24.04 + PostgreSQL 16 컨테이너로 따로 검증했다(DEPLOY.md 13장). |
+| PGlite 는 PostgreSQL 19 기반이고 운영은 16 이다. SQL 은 13 이상에서 공통인 문법만 쓴다. `TEST_DATABASE_URL` 을 주면 같은 테스트가 실제 PostgreSQL 서버에서 돈다. | 버전 차이를 확인할 수단이 필요하다. 테스트 173개를 PostgreSQL 16.15 에서도 돌려 통과했고, 배포 설정과 스크립트(백업·복구)는 Ubuntu 24.04 + PostgreSQL 16 컨테이너로 따로 검증했다(DEPLOY.md 12장). |
 
 ## 9. 프론트엔드
 
@@ -118,18 +119,38 @@ Python 런타임은 최종 구성에 없다.
 
 ## 10. 배포 스크립트 (명세 초안에서 고친 것)
 
+복제(`setup_publisher.sql`, `check_lag.sh`, `migrate.sh` 등)에 관한 결정은 그 스크립트와 함께 지웠다(11장). Git 이력에 남아 있다.
+
 | 결정 | 이유 |
 |---|---|
-| `setup_publisher.sql`: `ALTER DEFAULT PRIVILEGES` 에 `FOR ROLE jjanfit_app` 을 더했다. | 기본 권한은 "테이블을 만드는 계정"별로 걸린다. 테이블은 앱 계정이 만들므로, 초안대로면 나중에 추가한 테이블을 `replicator` 가 읽지 못해 초기 복사가 실패한다. |
-| `setup_publisher.sql` 은 여러 번 실행할 수 있고, 비밀번호는 `psql -v` 변수로 받는다. | 복구 때 다시 실행한다. 파일에 비밀번호를 적지 않는다. |
-| `check_lag.sh`, `backup.sh` 의 지연 쿼리는 `min(...)` 집계로 바꿨다. | 구독이 없거나 적용 프로세스가 죽어도 항상 한 줄(999999)이 나온다. 적용 프로세스가 여러 개여도 값이 하나다. |
 | `backup.sh`: 파일명에 초까지 넣는다(`jjanfit_YYYYMMDD_HHMMSS.dump`, 명세는 `HHMM`). 정리는 이름순(= 시간순). | 분 단위 이름은 연달아 실행하면 같은 파일을 덮어쓴다. 겹칠 때만 초를 붙이는 방식은 검증 중에 "방금 만든 덤프가 가장 오래된 것으로 정렬되어 지워지는" 문제가 드러나 버렸다. |
 | `backup.sh`: 덤프 뒤에 `chmod 600` 을 직접 한다. | `sudo -u postgres pg_dump` 는 스크립트의 `umask 077` 을 따르지 않아 파일이 664 로 만들어졌다(검증에서 발견). |
-| 복제본을 다시 만들 때 원본이 죽어 있으면 `DROP SUBSCRIPTION` 전에 슬롯 연결을 끊는다(`SET (slot_name = NONE)`). | 구독 삭제는 원본의 슬롯을 지우러 접속하는데, 원본이 없으면 실패한다. 명세의 재구성 절차에 없던 경우다. |
 | 글꼴을 data URI 로 넣지 않도록 `assetsInlineLimit: 0`. | 운영 구성 점검에서 CSP(`font-src 'self'`)가 인라인된 글꼴 조각을 막는 것을 발견했다. |
 | `backup.sh`: 설정은 `/etc/jjanfit/backup.env`, 동시 실행 방지(flock), 빈 덤프 검사를 더했다. | 토큰·주소를 스크립트에 적지 않는다. |
-| `migrate.sh` 는 A1 에서 실행하고 Micro 에는 SSH 로 DDL 을 보낸다. **Micro 의 22번 포트를 A1 사설 IP(/32)에도 열어야 한다.** | Micro 의 PostgreSQL 은 localhost 만 듣는다. 명세의 "Micro 인바운드는 관리자 IP 의 22 만"보다 한 줄 넓어진다(사설망 안, 한 대). OPEN_QUESTIONS 4 참고. |
-| `migrate.sh add` 는 원본에 `node dist/scripts/initDb.js`(앱 계정)로 적용한다. | 새 테이블의 소유자가 앱 계정이 되어야 백엔드가 쓸 수 있다. |
+| 스키마 변경은 `node dist/scripts/initDb.js`(앱 계정)로 적용한다. | 새 테이블의 소유자가 앱 계정이 되어야 백엔드가 쓸 수 있다. |
 | 복구 때 `pg_restore` 는 **앱 계정(`jjanfit_app`)으로** 실행한다. | postgres 로 복원하면 테이블 소유자가 postgres 가 되어 백엔드가 읽지 못한다. |
 | systemd: `RuntimeDirectory=jjanfit`(700) 아래를 사진 임시 저장소로 쓴다. | `/run` 은 메모리 디스크이고 서비스 사용자만 접근한다. 서비스가 멈추면 지워진다. |
 | Nginx: 정적 응답에 CSP 등 보안 헤더, 업로드는 `proxy_request_buffering off`. | 사진을 Nginx 가 디스크 임시 파일로 받지 않게 한다(이미지 미보관 원칙). |
+
+## 11. 배포 대상 변경: Oracle 서버 두 대 → GCP e2-micro 한 대
+
+쓸 수 있는 자원이 Google Cloud 무료 등급뿐이어서 바꿨다: e2-micro 1대(메모리 1GB), 표준 영구 디스크 30GB, 아웃바운드 월 1GB.
+대상 규모는 사용자 1~5명이다. 스키마와 백엔드 코드는 바꾸지 않았다. 바꾼 것은 `deploy/` 와 문서다.
+
+| 결정 | 이유 |
+|---|---|
+| DB 는 Cloud SQL 이 아니라 **VM 에 직접 설치한 PostgreSQL 16**. | Cloud SQL 에는 상시 무료가 없다. Firestore 는 무료지만 NoSQL 이라 CHECK·복합 FK·GENERATED 컬럼에 기댄 스키마를 버려야 한다. |
+| Nginx·백엔드·PostgreSQL 을 한 서버에 둔다. | 무료 VM 이 한 대다. 1GB 로 제한한 컨테이너에서 셋을 합쳐 100MB 안팎이었다(DEPLOY.md 12장). |
+| `deploy/postgres/jjanfit.conf`: `shared_buffers = 128MB`, `max_connections = 20`, `work_mem = 4MB`, 자동 VACUUM 워커 1개, 병렬 쿼리 끔, `max_wal_size = 256MB`. | 이전 값(`shared_buffers = 1GB`)은 12GB 서버용이다. PostgreSQL 몫을 250MB 안에 묶는다. 공유 vCPU 에서는 병렬 쿼리가 이득이 없다. |
+| 운영 `.env` 는 `PG_POOL_MAX=5`. 코드의 기본값(10)은 그대로다. | 접속 하나가 5~10MB 를 쓴다. 주간 조정이 한 번에 쓰는 접속은 최대 3개라 5 로 충분하다. |
+| **논리 복제를 없앴다.** `deploy/replica/`, `replica.conf`, `pg_hba.jjanfit.conf` 삭제. | 복제본을 둘 두 번째 무료 VM 이 없다. 같은 서버 안의 복제본은 디스크·VM 손실을 막지 못한다. |
+| `pg_hba.conf` 를 고치지 않는다. | 복제·백업 계정이 다른 서버에서 들어올 일이 없다. Ubuntu 기본값(127.0.0.1 은 scram, 로컬 소켓은 peer)으로 충분하다. |
+| `migrate.sh` 를 없애고 `initDb.js` 재실행으로 대신한다. | `migrate.sh` 는 원본과 복제본의 스키마를 순서대로 맞추는 도구였다. DB 가 하나면 필요 없다. |
+| `fix_sequences.sql` 을 없앴다. | 논리 복제본에서 뜬 덤프에만 필요했다. 원본에서 뜬 `pg_dump` 에는 시퀀스 값이 들어 있다(복원 뒤 새 id = 최댓값 + 1 을 검증). |
+| 덤프 보관 기본값 `KEEP` 2 → **7**. | 복제본이 없어져 덤프가 유일한 복구 수단이다. 덤프 하나가 수백 KB 라 디스크 부담이 없다. |
+| 원격 사본은 Cloud Storage 버킷, **`BUCKET` 이 비어 있으면 로컬에만** 보관하고 경고를 남긴다. | 확보된 무료 자원 목록에 버킷이 없었다. 버킷 없이도 백업이 돌게 하되, 무엇을 잃을 수 있는지 매번 로그에 남긴다. |
+| 업로드 도구(`gcloud`)가 없거나 업로드가 실패해도 로컬 덤프는 남긴다. 정리(오래된 덤프 삭제)만 건너뛴다. | 원격 설정이 잘못됐다고 로컬 백업까지 멈추면 안 된다. |
+| 모니터 보고는 성공 주소(`BACKUP_PUSH_URL`)와 실패 주소(`BACKUP_FAIL_URL`)를 따로 받아 그대로 호출한다. | 이전 방식(`?status=up\|down` 을 붙임)은 Uptime Kuma 전용이었다. 어느 heartbeat 서비스든 쓸 수 있게 했다. |
+| Uptime Kuma 를 서버에 올리지 않는다. 모니터는 서버 밖에 둔다. | 서버가 죽으면 같은 서버의 모니터도 죽는다. 상주 메모리 150~200MB 도 아깝다. |
+| 가동 시간 점검 간격은 5분. | 점검마다 TLS 연결로 약 5KB 가 나간다. 1분 간격이면 아웃바운드 1GB 의 5분의 1 을 쓴다. |
+| 검증 스크립트(`deploy/verify/run.sh`)는 컨테이너를 메모리 1GB 로 제한한다. | 설정 파일이 실제 사양에서 뜨는지 본다. |

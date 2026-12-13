@@ -1,8 +1,8 @@
 /**
  * DB 초기화 (psql 이 없는 환경용). 여러 번 실행해도 안전하다.
  *   npm run db:init               ① DDL: db/schema.sql → db/money.sql   ② 시드: 기본 카테고리 채우기
- *   npm run db:init -- --ddl-only  DDL 만 (복제본처럼 데이터를 직접 넣으면 안 되는 DB 용)
- *   npm run db:init -- --seed-only 시드만 (deploy/replica/migrate.sh 가 원본에서 실행)
+ *   npm run db:init -- --ddl-only  DDL 만
+ *   npm run db:init -- --seed-only 시드만
  */
 import { pool, withTransaction } from '../db.js';
 import { applyDdl, DDL_FILES } from '../lib/schema.js';

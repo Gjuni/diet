@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# 검증용 가짜 gcloud: Cloud Storage 버킷을 디렉터리(/mock-gcs/<버킷>)로 흉내 낸다.
+# backup.sh 가 쓰는 세 가지만 지원한다: storage cp / ls / rm
+# 출력 형식은 실제 gcloud 와 같게 맞췄다 (ls 는 gs://버킷/이름 을 한 줄씩).
+set -euo pipefail
+ROOT=/mock-gcs
+[ "${1:-}" = storage ] || { echo "unsupported: $*" >&2; exit 2; }
+cmd="${2:-}"; shift 2
+args=()
+for a in "$@"; do
+  case "$a" in
+    --quiet) ;;
+    -*) echo "unknown flag $a" >&2; exit 2 ;;
+    *) args+=("$a") ;;
+  esac
+done
+if [ -f "$ROOT/FAIL" ]; then echo "ERROR: (gcloud.storage.$cmd) simulated outage" >&2; exit 1; fi
+# gs://버킷/이름 → 버킷, 이름
+parse() { local u="${1#gs://}"; bucket="${u%%/*}"; name="${u#*/}"; [ "$name" != "$u" ] || name=""; }
+case "$cmd" in
+  cp)
+    [ "${#args[@]}" -eq 2 ] || { echo "cp: 인자 2개가 필요합니다" >&2; exit 2; }
+    parse "${args[1]}"; mkdir -p "$ROOT/$bucket"
+    cp "${args[0]}" "$ROOT/$bucket/$name"
+    echo "Copying file://${args[0]} to ${args[1]}" >&2 ;;
+  ls)
+    parse "${args[0]}"; mkdir -p "$ROOT/$bucket"
+    for f in "$ROOT/$bucket"/*; do [ -e "$f" ] && echo "gs://$bucket/$(basename "$f")"; done; true ;;
+  rm)
+    parse "${args[0]}"
+    [ -f "$ROOT/$bucket/$name" ] || { echo "ERROR: (gcloud.storage.rm) The following URLs matched no objects or files: ${args[0]}" >&2; exit 1; }
+    rm -f "$ROOT/$bucket/$name"
+    echo "Removing ${args[0]}..." >&2 ;;
+  *) echo "unsupported command $cmd" >&2; exit 2 ;;
+esac
