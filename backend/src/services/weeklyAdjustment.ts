@@ -219,17 +219,11 @@ export const WEEKLY_RESPONSE_SCHEMA = {
   properties: {
     adjustment_kcal: { type: 'INTEGER', description: '이번 주 목표 칼로리 변화량 (음수=감소)' },
     new_target_kcal: { type: 'INTEGER', description: '현재 목표 + 조정량' },
-    macro_ratio: {
-      type: 'OBJECT',
-      properties: { carbs: { type: 'INTEGER' }, protein: { type: 'INTEGER' }, fat: { type: 'INTEGER' } },
-      required: ['carbs', 'protein', 'fat'],
-      propertyOrdering: ['carbs', 'protein', 'fat'],
-    },
     reason: { type: 'STRING', description: '사용자에게 보여줄 2~3문장 한국어 설명' },
     confidence: { type: 'STRING', enum: ['low', 'medium', 'high'] },
   },
-  required: ['adjustment_kcal', 'new_target_kcal', 'macro_ratio', 'reason', 'confidence'],
-  propertyOrdering: ['adjustment_kcal', 'new_target_kcal', 'macro_ratio', 'reason', 'confidence'],
+  required: ['adjustment_kcal', 'new_target_kcal', 'reason', 'confidence'],
+  propertyOrdering: ['adjustment_kcal', 'new_target_kcal', 'reason', 'confidence'],
 } as const;
 
 /** AI 의 설명을 쓸 수 없을 때의 문장: 확정된 숫자만 말한다 */
@@ -243,7 +237,6 @@ export function weeklyRuleReason(prevKcal: number, nextKcal: number): string {
 const aiWeeklySchema = z.object({
   adjustment_kcal: z.number(),
   new_target_kcal: z.number(),
-  macro_ratio: z.object({ carbs: z.number(), protein: z.number(), fat: z.number() }),
   reason: z.string().trim().min(1).max(600),
   confidence: z.enum(['low', 'medium', 'high']),
 });
@@ -366,7 +359,6 @@ ${JSON.stringify(input)}`,
         bmr,
         missingDaysLastWeek: input.missing_days_last_week,
         prevMacroRatio: prevRatio,
-        aiMacroRatio: ai.macro_ratio,
         // 사용자가 정한 주간 감량 폭보다 많이 줄이지 않는다 (입력을 만든 뒤 바꿨을 수 있으니 최신 값으로)
         maxReductionKcal: p.weekly_reduction_kcal,
       });

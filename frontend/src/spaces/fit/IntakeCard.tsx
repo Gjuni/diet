@@ -55,6 +55,11 @@ export function IntakeCard({ totals: t, targets: tg, title = '섭취' }: { total
           );
         })}
       </div>
+      {tg && (
+        <p className="small sub">
+          목표는 하루 {n0(tg.kcal)} kcal 를 탄수화물 {tg.macro_ratio.carbs} : 단백질 {tg.macro_ratio.protein} : 지방 {tg.macro_ratio.fat} 로 나눈 값이에요. 설정에서 바꿀 수 있어요.
+        </p>
+      )}
       {t.items_missing_grams > 0 && <p className="notice notice--warn">먹은 양(g)을 적지 않은 음식 {t.items_missing_grams}개는 합계에서 빠져 있어요.</p>}
     </Card>
   );

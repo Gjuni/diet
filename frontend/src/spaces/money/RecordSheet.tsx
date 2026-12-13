@@ -10,11 +10,12 @@ import { categoryColor, KIND_LABEL, readLastCategory, rememberLastCategory } fro
 import { useMoney } from './MoneyLayout';
 
 const MAX_AMOUNT = 100_000_000_000;
+// 큰 금액부터 (5만 → 1만 → 5천 → 1천)
 const QUICK = [
-  [1_000, '+1천'],
-  [5_000, '+5천'],
-  [10_000, '+1만'],
   [50_000, '+5만'],
+  [10_000, '+1만'],
+  [5_000, '+5천'],
+  [1_000, '+1천'],
 ] as const;
 
 /**

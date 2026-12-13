@@ -186,11 +186,3 @@ export function macroKcalRatio(t: { carbs_g: number; protein_g: number; fat_g: n
   if (total <= 0) return null;
   return { carbs: round1((c / total) * 100), protein: round1((p / total) * 100), fat: round1((f / total) * 100) };
 }
-
-export function isValidMacroRatio(r: unknown, min = 5, max = 80): r is MacroRatio {
-  if (!r || typeof r !== 'object') return false;
-  const { carbs, protein, fat } = r as Record<string, unknown>;
-  const vals = [carbs, protein, fat];
-  if (!vals.every((v) => typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max)) return false;
-  return (carbs as number) + (protein as number) + (fat as number) === 100;
-}

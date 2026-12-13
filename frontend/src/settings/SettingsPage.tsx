@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage, put } from '../api/client';
 import type { MacroRatio, MeResponse, Settings } from '../api/types';
@@ -77,11 +77,10 @@ export function SettingsPage() {
           {p.sex === 'male' ? '남성' : '여성'}, 만 {m.age}세, {n1(p.height_cm)}cm, 활동 수준 {ACTIVITY_LABEL[p.activity_level].split(' (')[0]}, 목표 {GOAL_LABEL[p.goal_type]}
         </p>
         <MacroRatioEditor
-          key={`${p.macro_ratio.carbs}-${p.macro_ratio.protein}-${p.macro_ratio.fat}`}
           ratio={p.macro_ratio}
+          targetKcal={p.target_kcal}
           onSaved={async () => {
             await reloadMe();
-            toast('목표 탄단지 비율을 저장했어요');
           }}
         />
       </Card>
@@ -187,24 +186,72 @@ export function SettingsPage() {
   );
 }
 
-function MacroRatioEditor({ ratio, onSaved }: { ratio: MacroRatio; onSaved: () => Promise<void> }) {
-  const [v, setV] = useState({ carbs: String(ratio.carbs), protein: String(ratio.protein), fat: String(ratio.fat) });
-  const [err, setErr] = useState<string | null>(null);
-  const sum = Number(v.carbs) + Number(v.protein) + Number(v.fat);
-  const dirty = Number(v.carbs) !== ratio.carbs || Number(v.protein) !== ratio.protein || Number(v.fat) !== ratio.fat;
-
-  const save = async () => {
-    setErr(null);
-    const body = { carbs: Number(v.carbs), protein: Number(v.protein), fat: Number(v.fat) };
-    if (Object.values(body).some((x) => !Number.isInteger(x) || x < 5 || x > 80)) return setErr('각 비율은 5~80 사이 정수로 입력해 주세요.');
-    if (sum !== 100) return setErr(`세 비율을 더해 100이 되어야 해요. 지금은 ${Number.isFinite(sum) ? sum : '?'}이에요.`);
-    try {
-      await api('/me/macro-ratio', { method: 'PUT', body });
-      await onSaved();
-    } catch (e) {
-      setErr(errorMessage(e));
-    }
+/** 하루 목표 칼로리와 비율(%)로 하루 목표 g (백엔드 macroTargetGrams 와 같은 계산: 탄·단 1g = 4kcal, 지 1g = 9kcal) */
+function ratioGrams(targetKcal: number, ratio: MacroRatio) {
+  return {
+    carbs: (targetKcal * ratio.carbs) / 100 / 4,
+    protein: (targetKcal * ratio.protein) / 100 / 4,
+    fat: (targetKcal * ratio.fat) / 100 / 9,
   };
+}
+
+/**
+ * 목표 탄단지 비율. 세 값을 더해 100이 되면 바로 저장한다 (저장 버튼 없음).
+ * 이 비율과 하루 목표 칼로리로 식단 화면의 탄수화물·단백질·지방 목표 g 이 정해진다 → 그 g 을 여기서 바로 보여 준다.
+ */
+function MacroRatioEditor({ ratio, targetKcal, onSaved }: { ratio: MacroRatio; targetKcal: number; onSaved: () => Promise<void> }) {
+  const [v, setV] = useState({ carbs: String(ratio.carbs), protein: String(ratio.protein), fat: String(ratio.fat) });
+  const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [err, setErr] = useState<string | null>(null);
+
+  // 다른 곳에서 비율이 바뀌면(주간 조정 되돌리기 등) 입력 칸도 따라간다
+  useEffect(() => {
+    setV({ carbs: String(ratio.carbs), protein: String(ratio.protein), fat: String(ratio.fat) });
+  }, [ratio.carbs, ratio.protein, ratio.fat]);
+
+  const next = { carbs: Number(v.carbs), protein: Number(v.protein), fat: Number(v.fat) };
+  const filled = Object.values(v).every((x) => x.trim() !== '') && Object.values(next).every((x) => Number.isFinite(x));
+  const inRange = filled && Object.values(next).every((x) => Number.isInteger(x) && x >= 5 && x <= 80);
+  const sum = next.carbs + next.protein + next.fat;
+  const valid = inRange && sum === 100;
+  const dirty = next.carbs !== ratio.carbs || next.protein !== ratio.protein || next.fat !== ratio.fat;
+  const grams = filled ? ratioGrams(targetKcal, next) : null;
+
+  // 값이 맞게 채워지면 잠깐 기다렸다가 저장한다 (한 칸을 고치는 동안에는 합계가 100이 아니므로 저장하지 않는다)
+  useEffect(() => {
+    if (!valid || !dirty) return;
+    const body = { carbs: next.carbs, protein: next.protein, fat: next.fat };
+    const t = window.setTimeout(async () => {
+      setErr(null);
+      setState('saving');
+      try {
+        await api('/me/macro-ratio', { method: 'PUT', body });
+        await onSaved();
+        setState('saved');
+      } catch (e) {
+        setErr(errorMessage(e));
+        setState('idle');
+      }
+    }, 600);
+    return () => window.clearTimeout(t);
+    // 저장할 값(세 숫자)이 바뀔 때만 다시 건다
+  }, [valid, dirty, next.carbs, next.protein, next.fat]);
+
+  const status = err
+    ? null
+    : !filled
+      ? '세 칸을 모두 채워 주세요.'
+      : !inRange
+        ? '각 비율은 5~80 사이 정수로 입력해 주세요.'
+        : sum !== 100
+          ? `세 비율을 더해 100이 되면 저장돼요. 지금 합계 ${sum} (${sum < 100 ? `${100 - sum} 모자라요` : `${sum - 100} 넘어요`})`
+          : state === 'saving'
+            ? '저장하는 중'
+            : dirty
+              ? '곧 저장해요'
+              : state === 'saved'
+                ? '저장했어요. 식단 화면의 목표 g 도 이 값으로 바뀌었어요.'
+                : null;
 
   return (
     <div className="stack stack--tight">
@@ -218,19 +265,32 @@ function MacroRatioEditor({ ratio, onSaved }: { ratio: MacroRatio; onSaved: () =
           ] as const
         ).map(([k, name]) => (
           <Field key={k} label={name} unit="%">
-            <input className="input" inputMode="numeric" value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} />
+            <input
+              className="input"
+              inputMode="numeric"
+              value={v[k]}
+              onChange={(e) => {
+                setState('idle');
+                setV({ ...v, [k]: e.target.value.replace(/[^0-9]/g, '').slice(0, 2) });
+              }}
+            />
           </Field>
         ))}
       </div>
+      {grams && (
+        <p className="small" aria-live="polite">
+          하루 {n0(targetKcal)} kcal 기준 목표: 탄수화물 <b>{n0(grams.carbs)}g</b> · 단백질 <b>{n0(grams.protein)}g</b> · 지방 <b>{n0(grams.fat)}g</b>
+        </p>
+      )}
+      {status && (
+        <p className={`small ${valid ? 'sub' : 'expense'}`} role="status">
+          {status}
+        </p>
+      )}
       {err && (
         <p className="field__error" role="alert">
           {err}
         </p>
-      )}
-      {dirty && (
-        <Button size="sm" onClick={save}>
-          비율 저장
-        </Button>
       )}
     </div>
   );

@@ -114,17 +114,10 @@ describe('칼로리 조정 안전장치: 기록 누락 / AI 실패', () => {
   });
 });
 
-describe('탄단지 비율 검증', () => {
-  it('유효하면 반영, 합이 100 이 아니거나 범위를 벗어나면 기존 비율 유지', () => {
-    expect(applyAdjustmentGuards(base({ aiMacroRatio: { carbs: 35, protein: 35, fat: 30 } })).macroRatio).toEqual({
-      carbs: 35,
-      protein: 35,
-      fat: 30,
-    });
-    const bad = applyAdjustmentGuards(base({ aiMacroRatio: { carbs: 80, protein: 10, fat: 10 } }));
-    expect(bad.macroRatio).toEqual(RATIO);
-    expect(bad.notes).toContain('macro_ratio_kept');
-    expect(applyAdjustmentGuards(base({ aiMacroRatio: { carbs: 40, protein: 30, fat: 31 } })).macroRatio).toEqual(RATIO);
+describe('탄단지 비율', () => {
+  it('주간 조정은 칼로리만 바꾼다. 비율은 사용자가 설정에서 정한 값 그대로다', () => {
+    expect(applyAdjustmentGuards(base({ aiAdjustmentKcal: -50, aiNewTargetKcal: 1950 })).macroRatio).toEqual(RATIO);
+    expect(applyAdjustmentGuards(base({ aiAdjustmentKcal: 0, aiNewTargetKcal: 2000 })).macroRatio).toEqual(RATIO);
   });
 });
 

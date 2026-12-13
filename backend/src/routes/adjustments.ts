@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { pool, query, queryOne, withTransaction } from '../db.js';
 import { conflict, notFound } from '../lib/errors.js';
-import { isValidMacroRatio, type MacroRatio } from '../lib/nutrition.js';
+import type { MacroRatio } from '../lib/nutrition.js';
 import { clock, todayKst, weekStartOf } from '../lib/time.js';
 import { parseUuidParam } from '../lib/validate.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
@@ -62,7 +62,7 @@ adjustmentsRouter.get('/', async (req, res) => {
   res.json({ items: rows.map((r) => serialize(r, currentWeek)) });
 });
 
-/** POST /api/adjustments/:id/reject — 조정 거부: 목표 칼로리/비율을 조정 전 값으로 되돌린다 */
+/** POST /api/adjustments/:id/reject — 조정 거부: 목표 칼로리를 조정 전 값으로 되돌린다 (탄단지 비율은 주간 조정이 바꾸지 않으므로 건드리지 않는다) */
 adjustmentsRouter.post('/:id/reject', async (req, res) => {
   const { userId } = getAuth(req);
   const id = parseUuidParam(req.params.id);
@@ -79,17 +79,7 @@ adjustmentsRouter.post('/:id/reject', async (req, res) => {
     if (adj.status !== 'applied') throw conflict('이미 거부되었거나 적용되지 않은 조정입니다.', 'NOT_REJECTABLE');
     if (adj.week_start !== currentWeek) throw conflict('이번 주 조정만 거부할 수 있습니다.', 'NOT_REJECTABLE');
 
-    const ratio = isValidMacroRatio(adj.prev_macro_ratio) ? adj.prev_macro_ratio : null;
-    await query(
-      db,
-      `UPDATE user_profiles
-          SET target_kcal = $2,
-              target_carbs_pct = coalesce($3, target_carbs_pct),
-              target_protein_pct = coalesce($4, target_protein_pct),
-              target_fat_pct = coalesce($5, target_fat_pct)
-        WHERE user_id = $1`,
-      [userId, adj.prev_target_kcal, ratio?.carbs ?? null, ratio?.protein ?? null, ratio?.fat ?? null],
-    );
+    await query(db, `UPDATE user_profiles SET target_kcal = $2 WHERE user_id = $1`, [userId, adj.prev_target_kcal]);
     return queryOne<AdjustmentRow>(
       db,
       `UPDATE weekly_calorie_adjustments SET status = 'rejected', rejected_at = $2 WHERE id = $1 RETURNING ${COLUMNS}`,

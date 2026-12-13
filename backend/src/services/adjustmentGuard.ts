@@ -1,4 +1,4 @@
-import { isValidMacroRatio, minTargetKcal, type MacroRatio, type Sex } from '../lib/nutrition.js';
+import { minTargetKcal, type MacroRatio, type Sex } from '../lib/nutrition.js';
 
 /**
  * 주간 칼로리 조정 서버 안전장치 (AI 결과보다 항상 우선 적용)
@@ -22,8 +22,7 @@ export type GuardNote =
   | 'capped_user_plan'
   | 'clamped_max_step'
   | 'raised_to_minimum'
-  | 'capped_maximum'
-  | 'macro_ratio_kept';
+  | 'capped_maximum';
 
 export interface GuardInput {
   prevTargetKcal: number;
@@ -34,7 +33,6 @@ export interface GuardInput {
   bmr: number;
   missingDaysLastWeek: number;
   prevMacroRatio: MacroRatio;
-  aiMacroRatio?: unknown;
   /** 사용자가 정한 주간 감량 칼로리. 주면 이보다 많이 줄이지 않는다 (0 = 줄이지 않음) */
   maxReductionKcal?: number;
 }
@@ -96,13 +94,8 @@ export function applyAdjustmentGuards(input: GuardInput): GuardResult {
     notes.push('capped_maximum');
   }
 
-  let macroRatio = input.prevMacroRatio;
-  if (input.aiMacroRatio !== undefined) {
-    if (isValidMacroRatio(input.aiMacroRatio, 10, 70)) macroRatio = input.aiMacroRatio;
-    else notes.push('macro_ratio_kept');
-  }
-
-  return { adjustmentKcal: target - prev, newTargetKcal: target, macroRatio, minTargetKcal: floor, notes };
+  // 탄단지 비율은 사용자가 설정에서 정한 값이다 → 주간 조정은 칼로리만 바꾸고 비율은 그대로 둔다
+  return { adjustmentKcal: target - prev, newTargetKcal: target, macroRatio: input.prevMacroRatio, minTargetKcal: floor, notes };
 }
 
 /** 사용자에게 보여줄 안전장치 설명 */
