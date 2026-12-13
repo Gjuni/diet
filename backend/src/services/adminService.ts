@@ -16,8 +16,8 @@ import { keyFingerprint, quotaDayKey } from './geminiKeyPool.js';
  * 관리자 (/admin)
  *  - 관리자 계정은 DB 에 없다. 이메일과 비밀번호 해시를 환경변수(ADMIN_EMAIL, ADMIN_PASSWORD_HASH)로만 둔다.
  *  - 로그인하면 관리자 전용 토큰(1시간)을 준다. 일반 계정의 토큰과 키가 달라 서로 바꿔 쓸 수 없다.
- *  - 볼 수 있는 것: 가입한 계정, 서버 여유 공간·메모리·DB 크기, AI 사용량.
- *  - 할 수 있는 것: 계정 삭제(기록까지 모두), 기록만 지우기.
+ *  - 볼 수 있는 것: 가입한 계정(활성 / 승인 대기), 서버 여유 공간·메모리·DB 크기, AI 사용량.
+ *  - 할 수 있는 것: 가입 승인(활성으로), 계정 삭제(기록까지 모두), 기록만 지우기.
  */
 
 interface AdminAccount {
@@ -87,10 +87,8 @@ export interface AdminUserRow {
   email: string;
   nickname: string;
   created_at: Date;
-  /** active = 활성, pending = 승인 대기 */
+  /** active = 활성, pending = 승인 대기 (관리자가 활성으로 바꿔야 로그인할 수 있다) */
   status: 'active' | 'pending';
-  /** 승인 대기 계정의 추천 코드 (이 코드를 넣어 로그인하면 활성이 된다). 활성 계정은 null */
-  approval_code: string | null;
   locked_until: Date | null;
   has_profile: boolean;
   meals: number;
@@ -107,7 +105,7 @@ export interface AdminUserRow {
 export async function listUsers(): Promise<AdminUserRow[]> {
   return query<AdminUserRow>(
     pool,
-    `SELECT u.id, u.email, u.nickname, u.created_at, u.status, u.approval_code, u.locked_until,
+    `SELECT u.id, u.email, u.nickname, u.created_at, u.status, u.locked_until,
             (p.user_id IS NOT NULL) AS has_profile,
             (SELECT count(*)::int FROM meals m WHERE m.user_id = u.id) AS meals,
             (SELECT count(*)::int FROM workout_sessions w WHERE w.user_id = u.id) AS workout_sessions,
@@ -134,10 +132,10 @@ async function assertUserExists(userId: string): Promise<void> {
   if (!row) throw notFound('계정을 찾을 수 없습니다.');
 }
 
-/** 승인: 추천 코드를 기다리지 않고 관리자가 바로 활성으로 바꾼다 */
+/** 승인: 승인 대기 계정을 활성으로 바꾼다. 그 뒤로 그 사람은 로그인할 수 있다 */
 export async function approveUser(userId: string): Promise<void> {
   await assertUserExists(userId);
-  await query(pool, `UPDATE users SET status = 'active', approval_code = NULL, approved_at = $2 WHERE id = $1 AND status = 'pending'`, [userId, clock.now()]);
+  await query(pool, `UPDATE users SET status = 'active', approved_at = $2 WHERE id = $1 AND status = 'pending'`, [userId, clock.now()]);
   console.info(`[admin] 가입 승인 user=${userId}`);
 }
 

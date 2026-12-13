@@ -9,9 +9,8 @@ interface AuthCtx {
   me: MeResponse | null;
   /** 임시 비밀번호 로그인 후 받은 비밀번호 변경 전용 토큰 (메모리에만 보관) */
   passwordChangeToken: string | null;
-  /** approvalCode: 승인 대기 계정이 관리자에게 받은 추천 코드 (처음 들어올 때 한 번) */
-  login: (email: string, password: string, approvalCode?: string) => Promise<'ok' | 'password_change_required'>;
-  /** approval_required = 가입은 됐지만 관리자의 추천 코드를 넣어야 들어올 수 있다 */
+  login: (email: string, password: string) => Promise<'ok' | 'password_change_required'>;
+  /** approval_required = 가입은 됐지만 관리자가 승인해야 들어올 수 있다 */
   signup: (email: string, password: string, nickname: string) => Promise<'ok' | 'approval_required'>;
   completePasswordChange: (newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -72,12 +71,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       status,
       me,
       passwordChangeToken,
-      async login(email, password, approvalCode) {
-        const r = await api<LoginResponse>('/auth/login', {
-          method: 'POST',
-          body: { email, password, ...(approvalCode ? { approval_code: approvalCode } : {}) },
-          auth: false,
-        });
+      async login(email, password) {
+        const r = await api<LoginResponse>('/auth/login', { method: 'POST', body: { email, password }, auth: false });
         if (r.password_change_required && r.password_change_token) {
           setPasswordChangeToken(r.password_change_token);
           return 'password_change_required';

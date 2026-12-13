@@ -55,8 +55,8 @@ export function LoginPage() {
       const r = await login(email, pw);
       navigate(r === 'password_change_required' ? '/password/reset' : '/', { replace: true });
     } catch (x) {
-      // 승인 대기 계정: 추천 코드를 넣는 화면으로 (비밀번호는 맞았다)
-      if (x instanceof ApiError && x.code === 'APPROVAL_REQUIRED') return navigate('/approval', { state: { email, password: pw } });
+      // 승인 대기 계정: 관리자의 승인을 기다리는 화면으로
+      if (x instanceof ApiError && x.code === 'APPROVAL_REQUIRED') return navigate('/approval', { state: { email } });
       setErr(errorMessage(x));
     } finally {
       setBusy(false);
@@ -109,7 +109,7 @@ export function SignupPage() {
     setBusy(true);
     try {
       const r = await signup(email, pw, nickname.trim());
-      if (r === 'approval_required') return navigate('/approval', { replace: true, state: { email, password: pw, justSignedUp: true } });
+      if (r === 'approval_required') return navigate('/approval', { replace: true, state: { email, justSignedUp: true } });
       navigate('/setup', { replace: true }); // 가입 직후 프로필 입력
     } catch (x) {
       setErr(errorMessage(x));
@@ -146,66 +146,26 @@ export function SignupPage() {
 }
 
 /**
- * 승인 대기: 관리자에게 받은 추천 코드를 넣으면 계정이 활성이 되고 바로 로그인된다.
- * 이메일·비밀번호는 로그인(또는 가입) 화면에서 넘겨받아 메모리에만 둔다 → 이 화면을 새로 고치면 로그인부터 다시 한다.
+ * 승인 대기: 가입은 됐지만 관리자가 활성으로 바꿔야 쓸 수 있다. 사용자가 할 일은 없고, 승인된 뒤 로그인하면 된다.
  */
 export function ApprovalPage() {
-  const { login } = useAuth();
-  const navigate = useNavigate();
-  const state = useLocation().state as { email?: string; password?: string; justSignedUp?: boolean } | null;
-  const [code, setCode] = useState('');
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  if (!state?.email || !state.password) return <Navigate to="/login" replace />;
-  const { email, password } = state;
-
-  const submit = async (e: FormEvent) => {
-    e.preventDefault();
-    setErr(null);
-    if (code.trim().length < 6) return setErr('추천 코드 6자를 입력해 주세요.');
-    setBusy(true);
-    try {
-      await login(email, password, code.trim());
-      navigate('/', { replace: true });
-    } catch (x) {
-      setErr(errorMessage(x));
-    } finally {
-      setBusy(false);
-    }
-  };
-
+  const state = useLocation().state as { email?: string; justSignedUp?: boolean } | null;
   return (
     <AuthShell
-      title="관리자의 승인이 필요해요"
+      title="관리자의 승인을 기다리고 있어요"
       lead={
-        state.justSignedUp
-          ? '가입 신청을 받았어요. 관리자에게 추천 코드를 받아 아래에 입력하면 바로 쓸 수 있어요.'
-          : '아직 승인되지 않은 계정이에요. 관리자에게 받은 추천 코드를 입력해 주세요.'
+        state?.justSignedUp
+          ? '가입 신청을 받았어요. 관리자가 승인하면 바로 로그인해서 쓸 수 있어요.'
+          : '아직 승인되지 않은 계정이에요. 관리자가 승인하면 로그인할 수 있어요.'
       }
     >
-      <form className="stack" onSubmit={submit}>
-        <p className="small sub">{email}</p>
-        <Field label="추천 코드" hint="관리자가 알려 준 6자 (영문 대문자와 숫자)">
-          <input
-            className="input input--code"
-            autoComplete="one-time-code"
-            autoCapitalize="characters"
-            spellCheck={false}
-            maxLength={6}
-            value={code}
-            onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-            required
-          />
-        </Field>
-        <FormError message={err} />
-        <Button type="submit" variant="primary" block disabled={busy}>
-          {busy ? '확인하는 중' : '확인'}
-        </Button>
-        <p className="small sub">코드를 아직 못 받았다면, 나중에 로그인할 때 다시 입력할 수 있어요.</p>
-        <Link className="link small" to="/login">
+      <div className="stack">
+        {state?.email && <p className="small sub">{state.email}</p>}
+        <p className="notice">따로 입력할 것은 없어요. 관리자에게 가입했다고 알려 주세요.</p>
+        <ButtonLink to="/login" variant="primary" block>
           로그인 화면으로
-        </Link>
-      </form>
+        </ButtonLink>
+      </div>
     </AuthShell>
   );
 }

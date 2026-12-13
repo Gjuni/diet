@@ -42,12 +42,7 @@ const signupSchema = z.object({
     .max(30, { message: '닉네임은 30자 이하여야 합니다.' }),
 });
 
-const loginSchema = z.object({
-  email,
-  password,
-  // 승인 대기 계정이 관리자에게 받은 추천 코드 (처음 들어올 때 한 번)
-  approval_code: z.string().trim().max(12).optional(),
-});
+const loginSchema = z.object({ email, password });
 const forgotSchema = z.object({ email });
 const changeSchema = z.object({
   current_password: z.string().max(128).optional(),
@@ -67,7 +62,7 @@ authRouter.post('/signup', signupLimiter, async (req, res) => {
   const body = parse(signupSchema, req.body);
   const result = await signup(body, clientInfo(req));
   if (result.kind === 'approval_required') {
-    // 승인 대기: 로그인 상태를 만들지 않는다. 추천 코드를 넣어 로그인하면 그때 시작된다
+    // 승인 대기: 로그인 상태를 만들지 않는다. 관리자가 활성으로 바꾼 뒤 로그인하면 그때 시작된다
     res.status(201).json({ approval_required: true, user: result.user });
     return;
   }
@@ -77,7 +72,7 @@ authRouter.post('/signup', signupLimiter, async (req, res) => {
 
 authRouter.post('/login', loginLimiter, async (req, res) => {
   const body = parse(loginSchema, req.body);
-  const result = await login({ email: body.email, password: body.password, approvalCode: body.approval_code }, clientInfo(req));
+  const result = await login(body, clientInfo(req));
   if (result.kind === 'password_change_required') {
     // 임시 비밀번호 로그인: 비밀번호 변경 전용 제한 토큰만 발급 (refresh 쿠키 없음)
     res.json({

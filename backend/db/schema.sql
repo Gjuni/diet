@@ -59,15 +59,15 @@ CREATE OR REPLACE TRIGGER trg_users_updated_at
 -- 사용자 설정: 가계부(짠) 공간 사용 여부. 프로필(user_profiles)은 가입 직후에는 없을 수 있으므로 users 에 둔다.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS money_enabled boolean NOT NULL DEFAULT true;
 
--- 가입 승인: 새로 가입한 계정은 pending(승인 대기)으로 시작하고, 관리자에게 받은 추천 코드를 넣어야 active 가 된다.
+-- 가입 승인: 새로 가입한 계정은 pending(승인 대기)으로 시작하고, 관리자가 관리자 화면에서 활성으로 바꿔야 로그인할 수 있다.
 -- (서버 메모리가 작아 쓰는 사람을 관리자가 정한다) 이미 있던 계정은 active 다.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT 'active';
-ALTER TABLE users ADD COLUMN IF NOT EXISTS approval_code text;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS approved_at timestamptz;
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_status;
 ALTER TABLE users ADD CONSTRAINT users_status CHECK (status IN ('active', 'pending'));
+-- 추천 코드를 넣는 방식은 쓰지 않는다 (관리자가 버튼으로 승인한다). 잠깐 있던 칸을 지운다.
 ALTER TABLE users DROP CONSTRAINT IF EXISTS users_approval_code;
-ALTER TABLE users ADD CONSTRAINT users_approval_code CHECK (approval_code IS NULL OR approval_code ~ '^[A-Z2-9]{6}$');
+ALTER TABLE users DROP COLUMN IF EXISTS approval_code;
 
 -- -----------------------------------------------------------------------------
 -- user_profiles: 목표 칼로리 계산용 프로필

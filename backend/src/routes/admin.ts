@@ -51,7 +51,7 @@ adminRouter.get('/users', async (_req, res) => {
   res.json({ users: await listUsers() });
 });
 
-/** POST /api/admin/users/:id/approve — 승인 대기 계정을 바로 활성으로 */
+/** POST /api/admin/users/:id/approve — 승인 대기 계정을 활성으로 (그 뒤로 로그인할 수 있다) */
 adminRouter.post('/users/:id/approve', async (req, res) => {
   await approveUser(parseUuidParam(req.params.id));
   res.json({ approved: true });

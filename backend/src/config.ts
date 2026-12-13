@@ -99,7 +99,7 @@ export const config = {
   jwtSecret: jwtSecret(),
   accessTokenTtlSec: int('ACCESS_TOKEN_TTL_SEC', 15 * 60),
   /**
-   * 가입 승인. true 면 새 계정은 "승인 대기"로 만들어지고, 관리자 화면에 보이는 추천 코드를 넣어야 로그인된다.
+   * 가입 승인. true 면 새 계정은 "승인 대기"로 만들어지고, 관리자가 관리자 화면에서 활성으로 바꿔야 로그인된다.
    * (서버 메모리가 작아 쓰는 사람을 관리자가 정한다)
    */
   signupRequiresApproval: bool('SIGNUP_REQUIRES_APPROVAL', true),

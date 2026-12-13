@@ -34,9 +34,8 @@ interface UserRow extends PublicUser {
   failed_login_count: number;
   locked_until: Date | null;
   deleted_at: Date | null;
-  /** pending = 승인 대기 (추천 코드를 넣기 전) */
+  /** pending = 승인 대기 (관리자가 활성으로 바꾸기 전) */
   status: 'active' | 'pending';
-  approval_code: string | null;
 }
 
 interface ResetRow {
@@ -80,20 +79,7 @@ const storedOf = (u: UserRow): StoredPassword => ({
 const invalidCredentials = () =>
   new HttpError(401, 'INVALID_CREDENTIALS', '이메일 또는 비밀번호가 올바르지 않습니다.');
 
-const approvalRequired = () => new HttpError(403, 'APPROVAL_REQUIRED', '관리자의 승인이 필요해요. 관리자에게 받은 추천 코드를 입력해 주세요.');
-const approvalCodeInvalid = () => new HttpError(403, 'APPROVAL_CODE_INVALID', '추천 코드가 맞지 않아요. 관리자에게 받은 코드를 다시 확인해 주세요.');
-
-/** 추천 코드: 헷갈리는 글자(0·O, 1·I)를 뺀 6자. 관리자 화면에 보이고, 관리자가 가입한 사람에게 따로 알려 준다 */
-const APPROVAL_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-export function generateApprovalCode(): string {
-  return Array.from({ length: 6 }, () => APPROVAL_ALPHABET[crypto.randomInt(APPROVAL_ALPHABET.length)]).join('');
-}
-
-const sameCode = (a: string, b: string) => {
-  const x = crypto.createHash('sha256').update(a).digest();
-  const y = crypto.createHash('sha256').update(b).digest();
-  return crypto.timingSafeEqual(x, y);
-};
+const approvalRequired = () => new HttpError(403, 'APPROVAL_REQUIRED', '관리자의 승인을 기다리고 있어요. 승인되면 로그인할 수 있어요.');
 
 const accountLocked = (until: Date, now: Date) =>
   new HttpError(
@@ -148,15 +134,15 @@ export async function signup(
   const email = normalizeEmail(input.email);
   assertPasswordPolicy(input.password);
   const pw = await hashPassword(input.password, config.passwordIterations);
-  // 승인이 필요하면 "승인 대기"로 만들고 추천 코드를 붙여 둔다 (코드는 관리자 화면에서만 보인다)
+  // 승인이 필요하면 "승인 대기"로 만든다. 관리자가 관리자 화면에서 활성으로 바꾸면 로그인할 수 있다
   const pending = config.signupRequiresApproval;
   try {
     return await withTransaction(async (db): Promise<SignupResult> => {
       const user = await queryOne<UserRow>(
         db,
-        `INSERT INTO users (email, password_hash, password_salt, password_algo, password_iterations, nickname, status, approval_code)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
-        [email, pw.hash, pw.salt, pw.algo, pw.iterations, input.nickname.trim(), pending ? 'pending' : 'active', pending ? generateApprovalCode() : null],
+        `INSERT INTO users (email, password_hash, password_salt, password_algo, password_iterations, nickname, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [email, pw.hash, pw.salt, pw.algo, pw.iterations, input.nickname.trim(), pending ? 'pending' : 'active'],
       );
       // 가계부·운동 기본 카테고리 (가입과 같은 트랜잭션)
       await seedUserDefaults(db, user!.id);
@@ -172,7 +158,7 @@ export async function signup(
 // -----------------------------------------------------------------------------
 // 로그인 (5회 연속 실패 시 15분 잠금)
 // -----------------------------------------------------------------------------
-export async function login(input: { email: string; password: string; approvalCode?: string }, client: ClientInfo): Promise<LoginResult> {
+export async function login(input: { email: string; password: string }, client: ClientInfo): Promise<LoginResult> {
   const email = normalizeEmail(input.email);
   const now = clock.now();
   const user = await queryOne<UserRow>(pool, `SELECT * FROM users WHERE email = $1 AND deleted_at IS NULL`, [email]);
@@ -235,27 +221,14 @@ export async function login(input: { email: string; password: string; approvalCo
 
   // 1) 기존 비밀번호
   if (await verifyPassword(input.password, storedOf(user))) {
-    // 승인 대기 계정: 관리자에게 받은 추천 코드가 맞아야 들어온다
-    let approve = false;
+    // 승인 대기 계정: 관리자가 활성으로 바꾸기 전에는 들어올 수 없다
+    // (비밀번호가 맞았을 때만 알려 준다 → 남의 이메일이 승인 대기인지 알아낼 수 없다)
     if (user.status === 'pending') {
-      const code = input.approvalCode?.trim().toUpperCase() ?? '';
-      if (!code) {
-        await clearFailures(pool); // 비밀번호는 맞았다 → 실패로 세지 않는다
-        throw approvalRequired();
-      }
-      if (!user.approval_code || !sameCode(code, user.approval_code)) {
-        // 틀린 코드는 실패한 로그인으로 센다 (위에서 이미 올렸다) → 여러 번 틀리면 계정이 잠긴다
-        if (attempt.failed_login_count >= config.login.maxFailures) throw await lockAccount();
-        throw approvalCodeInvalid();
-      }
-      approve = true;
+      await clearFailures(pool); // 비밀번호는 맞았다 → 실패로 세지 않는다
+      throw approvalRequired();
     }
     const session = await withTransaction(async (db) => {
       await clearFailures(db);
-      if (approve) {
-        await query(db, `UPDATE users SET status = 'active', approval_code = NULL, approved_at = $2 WHERE id = $1`, [user.id, now]);
-        user.status = 'active';
-      }
       if (needsRehash(storedOf(user), config.passwordIterations)) {
         const pw = await hashPassword(input.password, config.passwordIterations);
         await query(

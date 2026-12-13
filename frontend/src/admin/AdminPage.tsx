@@ -10,8 +10,8 @@ import { adminSession, useAdminToken } from './adminSession';
  *  - 일반 계정과 별개의 로그인이다. 주소도, 부르는 API(/api/admin/login)도 일반 로그인(/login, /api/auth/login)과 다르다.
  *    이메일·비밀번호는 서버의 환경변수에만 있다.
  *  - 관리자 토큰은 메모리에만 둔다 → 새로 고치면 다시 로그인한다. 로그인하지 않고 /admin 에 오면 /adminLogin 으로 보낸다.
- *  - 보는 것: 가입한 계정(상태·추천 코드), 서버 여유 공간·메모리·DB 크기, AI 사용량.
- *  - 하는 것: 가입 승인, 기록만 지우기, 계정 삭제(기록까지 모두).
+ *  - 보는 것: 가입한 계정(활성 / 승인 대기), 서버 여유 공간·메모리·DB 크기, AI 사용량.
+ *  - 하는 것: 가입 승인("활성" 버튼), 기록만 지우기, 계정 삭제(기록까지 모두).
  */
 
 interface Overview {
@@ -50,7 +50,6 @@ interface AdminUser {
   nickname: string;
   created_at: string;
   status: 'active' | 'pending';
-  approval_code: string | null;
   locked_until: string | null;
   has_profile: boolean;
   meals: number;
@@ -169,17 +168,17 @@ function UserCard({ user, busy, onApprove, onReset, onDelete }: { user: AdminUse
         </div>
         <div className="admin-user__status">
           <span className={`tag ${pending ? 'tag--warn' : 'tag--weak'}`}>{pending ? '승인 대기' : '활성'}</span>
-          {pending && user.approval_code && (
-            <span className="admin-code" aria-label={`추천 코드 ${user.approval_code.split('').join(' ')}`}>
-              {user.approval_code}
-            </span>
+          {pending && (
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => void onApprove()}>
+              활성
+            </Button>
           )}
         </div>
       </div>
       <p className="small sub">
         가입 {dateOnly(user.created_at)}
         {pending
-          ? ' · 위의 추천 코드를 알려 주면, 그 사람이 로그인할 때 넣고 들어와요'
+          ? ' · 활성을 누르면 이 사람이 로그인할 수 있어요'
           : ` · 마지막 접속 ${dateTime(user.last_seen_at)} · 마지막 기록 ${user.last_record_date ?? '-'}`}
         {user.locked_until && new Date(user.locked_until) > new Date() ? ' · 로그인 잠김' : ''}
       </p>
@@ -190,11 +189,6 @@ function UserCard({ user, busy, onApprove, onReset, onDelete }: { user: AdminUse
         </p>
       )}
       <div className="admin-user__actions">
-        {pending && (
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => void onApprove()}>
-            바로 승인
-          </Button>
-        )}
         {!pending && (
           <ConfirmButton quiet confirmLabel="한 번 더 누르면 기록을 모두 지워요" disabled={busy} onConfirm={onReset}>
             기록만 지우기
@@ -274,7 +268,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
       <Card title={`계정 ${n0(users.length)}개`} aria-label="계정">
         <p className="small sub">
           {overview.users.signup_requires_approval
-            ? '새로 가입한 사람은 승인 대기로 들어와요. 추천 코드를 알려 주거나 바로 승인해 주세요.'
+            ? '새로 가입한 사람은 승인 대기로 들어와요. 활성을 눌러야 로그인할 수 있어요.'
             : '지금은 가입하면 바로 쓸 수 있어요 (가입 승인이 꺼져 있어요).'}
           {pending.length > 0 ? ` 승인 대기 ${n0(pending.length)}명.` : ''} 최근 7일 가입 {n0(overview.users.new_7d)}명 · 삭제된 계정 {n0(overview.users.closed)}개
         </p>
@@ -287,7 +281,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
                 key={u.id}
                 user={u}
                 busy={busy}
-                onApprove={() => act(`/users/${u.id}/approve`, 'POST', `${u.nickname} 님을 승인했어요.`)}
+                onApprove={() => act(`/users/${u.id}/approve`, 'POST', `${u.nickname} 님을 활성으로 바꿨어요.`)}
                 onReset={() => act(`/users/${u.id}/reset-records`, 'POST', `${u.nickname} 님의 기록을 모두 지웠어요.`)}
                 onDelete={() => act(`/users/${u.id}`, 'DELETE', `${u.nickname} 님의 계정과 기록을 지웠어요.`)}
               />

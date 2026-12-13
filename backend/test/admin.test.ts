@@ -111,7 +111,7 @@ describe('관리자 화면의 자료', () => {
   it('가입한 계정을 본다: 상태, 기록 수', async () => {
     const r = await admin('GET', '/users');
     const list = r.body.users as Array<Record<string, unknown>>;
-    expect(list.find((u) => u.id === alice.id)).toMatchObject({ nickname: '앨리스', status: 'active', approval_code: null, has_profile: true, meals: 1, workout_sessions: 1, money_records: 0 });
+    expect(list.find((u) => u.id === alice.id)).toMatchObject({ nickname: '앨리스', status: 'active', has_profile: true, meals: 1, workout_sessions: 1, money_records: 0 });
     expect(list.find((u) => u.id === bob.id)).toMatchObject({ status: 'active', meals: 0 });
     expect(JSON.stringify(r.body)).not.toContain('password');
   });
@@ -146,67 +146,63 @@ describe('관리자 화면의 자료', () => {
   });
 });
 
-describe('가입 승인 (추천 코드)', () => {
+describe('가입 승인 (관리자가 활성으로 바꾼다)', () => {
   const newcomer = { email: `newcomer${Date.now()}@example.com`, password: 'password1234', nickname: '새사람' };
-  const pendingRow = async () => ((await admin('GET', '/users')).body.users as Array<{ email: string; status: string; approval_code: string | null; id: string }>).find((u) => u.email === newcomer.email)!;
+  const rowOf = async (email: string) => ((await admin('GET', '/users')).body.users as Array<{ email: string; status: string; id: string }>).find((u) => u.email === email)!;
 
-  it('가입하면 승인 대기가 되고 로그인 상태는 만들어지지 않는다. 추천 코드는 관리자 화면에만 보인다', async () => {
+  it('가입하면 승인 대기가 되고 로그인 상태는 만들어지지 않는다', async () => {
     mutable.signupRequiresApproval = true;
     const r = await app.call('POST', '/auth/signup', { body: newcomer });
     expect(r.status).toBe(201);
     expect(r.body).toEqual({ approval_required: true, user: expect.objectContaining({ email: newcomer.email, nickname: '새사람' }) });
-    expect(JSON.stringify(r.body)).not.toMatch(/access_token|approval_code/);
+    expect(JSON.stringify(r.body)).not.toContain('access_token');
     expect(r.cookie).toBeNull();
 
-    const row = await pendingRow();
-    expect(row.status).toBe('pending');
-    expect(row.approval_code).toMatch(/^[A-Z2-9]{6}$/);
+    expect((await rowOf(newcomer.email)).status).toBe('pending');
     expect((await admin('GET', '/overview')).body.users).toMatchObject({ pending: 1, signup_requires_approval: true });
+    // 추천 코드 같은 것은 없다
+    expect(JSON.stringify((await admin('GET', '/users')).body)).not.toContain('approval_code');
   });
 
-  it('코드 없이 로그인하면 승인이 필요하다고 답한다. 비밀번호가 틀리면 그 사실만 알려 준다', async () => {
-    const noCode = await app.call('POST', '/auth/login', { body: { email: newcomer.email, password: newcomer.password } });
-    expect(noCode.status).toBe(403);
-    expect(noCode.body.error.code).toBe('APPROVAL_REQUIRED');
-    expect(noCode.body.access_token).toBeUndefined();
-    // 비밀번호가 틀리면 승인 대기인지 알 수 없다
-    const wrongPw = await app.call('POST', '/auth/login', { body: { email: newcomer.email, password: 'wrong-password1', approval_code: 'AAAAAA' } });
+  it('승인 전에는 비밀번호가 맞아도 로그인되지 않는다. 비밀번호가 틀리면 승인 대기인지 알려 주지 않는다', async () => {
+    const pending = await app.call('POST', '/auth/login', { body: { email: newcomer.email, password: newcomer.password } });
+    expect(pending.status).toBe(403);
+    expect(pending.body.error.code).toBe('APPROVAL_REQUIRED');
+    expect(pending.body.access_token).toBeUndefined();
+    expect(pending.cookie).toBeNull();
+    const wrongPw = await app.call('POST', '/auth/login', { body: { email: newcomer.email, password: 'wrong-password1' } });
     expect(wrongPw.status).toBe(401);
     expect(wrongPw.body.error.code).toBe('INVALID_CREDENTIALS');
+    // 맞는 비밀번호로 여러 번 눌러 봐도 계정이 잠기지 않는다 (승인을 기다리며 다시 눌러 볼 수 있다)
+    for (let i = 0; i < config.login.maxFailures + 2; i++) {
+      expect((await app.call('POST', '/auth/login', { body: { email: newcomer.email, password: newcomer.password } })).status).toBe(403);
+    }
   });
 
-  it('틀린 코드는 받지 않고, 맞는 코드를 넣으면 활성이 되어 그 뒤로는 코드 없이 로그인된다', async () => {
-    const { approval_code: code } = await pendingRow();
-    const wrong = await app.call('POST', '/auth/login', { body: { ...newcomer, approval_code: code === 'AAAAAA' ? 'BBBBBB' : 'AAAAAA' } });
-    expect(wrong.status).toBe(403);
-    expect(wrong.body.error.code).toBe('APPROVAL_CODE_INVALID');
-    expect((await pendingRow()).status).toBe('pending');
-
-    // 소문자로, 앞뒤에 공백을 넣어도 된다
-    const ok = await app.call('POST', '/auth/login', { body: { email: newcomer.email, password: newcomer.password, approval_code: ` ${code!.toLowerCase()} ` } });
+  it('관리자가 활성으로 바꾸면 그 뒤로 로그인된다', async () => {
+    const row = await rowOf(newcomer.email);
+    expect((await admin('POST', `/users/${row.id}/approve`)).body).toEqual({ approved: true });
+    expect((await rowOf(newcomer.email)).status).toBe('active');
+    const ok = await app.call('POST', '/auth/login', { body: { email: newcomer.email, password: newcomer.password } });
     expect(ok.status).toBe(200);
     expect(ok.body.access_token).toEqual(expect.any(String));
-    expect(await pendingRow()).toMatchObject({ status: 'active', approval_code: null });
-    expect((await app.call('POST', '/auth/login', { body: { email: newcomer.email, password: newcomer.password } })).status).toBe(200);
     expect((await app.call('GET', '/me', { token: ok.body.access_token })).status).toBe(200);
+    expect((await admin('GET', '/overview')).body.users.pending).toBe(0);
+    // 이미 활성인 계정을 다시 승인해도 문제없다. 없는 계정은 404
+    expect((await admin('POST', `/users/${row.id}/approve`)).status).toBe(200);
+    expect((await admin('POST', '/users/00000000-0000-4000-8000-000000000000/approve')).status).toBe(404);
   });
 
-  it('코드를 여러 번 틀리면 계정이 잠긴다', async () => {
+  it('승인하지 않을 사람은 지우면 된다. 승인 대기 계정은 일반 계정의 토큰으로 승인할 수 없다', async () => {
     mutable.signupRequiresApproval = true;
-    const guess = { email: `guess${Date.now()}@example.com`, password: 'password1234', nickname: '추측' };
-    await app.call('POST', '/auth/signup', { body: guess });
-    let last = 0;
-    for (let i = 0; i < config.login.maxFailures + 1; i++) last = (await app.call('POST', '/auth/login', { body: { ...guess, approval_code: 'ZZZZZZ' } })).status;
-    expect(last).toBe(423);
-  });
-
-  it('관리자가 바로 승인할 수도 있다', async () => {
-    mutable.signupRequiresApproval = true;
-    const direct = { email: `direct${Date.now()}@example.com`, password: 'password1234', nickname: '바로' };
-    await app.call('POST', '/auth/signup', { body: direct });
-    const row = ((await admin('GET', '/users')).body.users as Array<{ email: string; id: string; status: string }>).find((u) => u.email === direct.email)!;
-    expect(row.status).toBe('pending');
-    expect((await admin('POST', `/users/${row.id}/approve`)).body).toEqual({ approved: true });
-    expect((await app.call('POST', '/auth/login', { body: { email: direct.email, password: direct.password } })).status).toBe(200);
+    const stranger = { email: `stranger${Date.now()}@example.com`, password: 'password1234', nickname: '모르는사람' };
+    await app.call('POST', '/auth/signup', { body: stranger });
+    const row = await rowOf(stranger.email);
+    mutable.signupRequiresApproval = false;
+    const member = await app.signup('회원');
+    expect((await app.as(member).post(`/admin/users/${row.id}/approve`)).status).toBe(401);
+    expect((await rowOf(stranger.email)).status).toBe('pending');
+    expect((await admin('DELETE', `/users/${row.id}`)).body).toEqual({ deleted: true });
+    expect((await app.call('POST', '/auth/login', { body: { email: stranger.email, password: stranger.password } })).status).toBe(401);
   });
 });
