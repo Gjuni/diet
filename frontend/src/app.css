@@ -547,22 +547,57 @@
   color: var(--color-text-sub);
 }
 
-/* 종목 추가 칸: 이름을 치면 바로 아래에 예전에 했던 종목이 뜬다 */
+/*
+ * 종목 추가 칸.
+ *  닫혀 있을 때: 화면 흐름 안의 검색 칸 하나.
+ *  누르면: 화면 전체를 덮는 찾기 화면이 된다. 입력 칸은 맨 위에 고정되고 "찾은 종목" 목록만 스크롤된다.
+ *  바깥 틀(.picker)이 원래 자리를 지키고 있어서, 열고 닫을 때 뒤의 내용이 밀리지 않는다.
+ */
 .picker {
+  min-height: 48px;
+}
+
+.picker__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.picker__box--open {
+  position: fixed;
+  /* 키보드를 뺀, 실제로 보이는 영역에 맞춘다 (top·height 는 visualViewport 값으로 덮어쓴다) */
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100dvh;
+  z-index: 35; /* 하단 탭(30)보다 위, 시트(40)보다 아래 */
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-3) 0;
+  background: var(--color-bg);
 }
 
 .picker__panel {
-  border: 1px solid var(--color-control-border);
-  border-radius: var(--radius-md);
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain; /* 목록 끝에서 뒤의 화면으로 스크롤이 넘어가지 않게 */
+  -webkit-overflow-scrolling: touch;
+  margin: 0 calc(var(--space-3) * -1);
+  padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--color-border);
   background: var(--color-surface);
-  overflow: hidden;
 }
 
 .picker__head {
-  padding: var(--space-2) var(--space-4) 0;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-surface);
   font-size: 12px;
   font-weight: 600;
   color: var(--color-text-sub);

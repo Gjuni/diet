@@ -579,6 +579,16 @@ select.input {
   border-top: 1px solid var(--color-border);
 }
 
+/*
+ * 터치 기기에서 글자를 입력하는 동안에는 하단 탭을 숨긴다.
+ * 탭은 화면 아래에 고정돼 있어서, 키보드가 올라오면 키보드 바로 위로 따라 올라와 입력할 때마다 움직여 보인다.
+ */
+@media (pointer: coarse) {
+  body:has(input:not([type='checkbox']):not([type='radio']):not([type='file']):not([type='range']):focus, textarea:focus) .tabbar {
+    visibility: hidden;
+  }
+}
+
 .tabbar__list {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
