@@ -98,6 +98,22 @@ export const config = {
 
   jwtSecret: jwtSecret(),
   accessTokenTtlSec: int('ACCESS_TOKEN_TTL_SEC', 15 * 60),
+  /**
+   * 가입 승인. true 면 새 계정은 "승인 대기"로 만들어지고, 관리자 화면에 보이는 추천 코드를 넣어야 로그인된다.
+   * (서버 메모리가 작아 쓰는 사람을 관리자가 정한다)
+   */
+  signupRequiresApproval: bool('SIGNUP_REQUIRES_APPROVAL', true),
+  /**
+   * 관리자(/admin). 일반 계정과 별개이고 DB 에 없다 — 이메일과 비밀번호 해시를 환경변수로만 둔다.
+   * 둘 중 하나라도 비어 있으면 관리자 기능은 꺼진다(관리자 API 가 404).
+   * 해시 만들기: `npm run admin:hash`  (비밀번호 자체는 적지 않는다)
+   */
+  admin: {
+    email: str('ADMIN_EMAIL').trim().toLowerCase(),
+    passwordHash: str('ADMIN_PASSWORD_HASH').trim(),
+    /** 관리자 로그인 유지 시간. 화면을 새로 고치면 다시 로그인한다(토큰을 저장하지 않는다) */
+    sessionTtlSec: int('ADMIN_SESSION_TTL_SEC', 60 * 60),
+  },
   refreshTokenTtlDays: int('REFRESH_TOKEN_TTL_DAYS', 30),
   /** 한 번 로그인한 세션(기기)을 갱신으로 이어 갈 수 있는 최대 기간. 지나면 다시 로그인해야 한다 */
   refreshSessionMaxDays: int('REFRESH_SESSION_MAX_DAYS', 90),

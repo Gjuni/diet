@@ -10,6 +10,8 @@ export interface TestUser {
 export interface ApiResponse<T = any> {
   status: number;
   body: T;
+  /** 응답이 심은 쿠키 (없으면 null) */
+  cookie: string | null;
 }
 
 /** 앱을 임시 포트에 띄우고 실제 HTTP 로 호출한다 (미들웨어·검증·오류 응답 형식까지 포함해 검증). */
@@ -29,7 +31,7 @@ export async function startTestApp() {
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     });
     const text = await res.text();
-    return { status: res.status, body: (text ? JSON.parse(text) : null) as T };
+    return { status: res.status, body: (text ? JSON.parse(text) : null) as T, cookie: res.headers.get('set-cookie') };
   }
 
   /** 실제 가입 API 로 사용자를 만든다 (기본 카테고리 시드 포함). */

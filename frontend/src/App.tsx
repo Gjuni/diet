@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider } from './auth/AuthContext';
-import { ChangePasswordPage, ForcedPasswordChangePage, ForgotPasswordPage, LoginPage, SignupPage } from './auth/AuthPages';
+import { ApprovalPage, ChangePasswordPage, ForcedPasswordChangePage, ForgotPasswordPage, LoginPage, SignupPage } from './auth/AuthPages';
 import { GuestOnly, RequireApp, RequireAuthNoProfile, RequireMoney } from './auth/guards';
 import { ProfileSetupPage } from './auth/ProfileSetupPage';
 import { Loading, ToastProvider } from './design';
@@ -23,6 +23,8 @@ import { ServerTimeProvider } from './time/ServerTime';
 // 통계 화면(차트)은 들어갈 때 따로 받는다.
 const MoneyStatsPage = lazy(() => import('./spaces/money/MoneyStatsPage').then((m) => ({ default: m.MoneyStatsPage })));
 const FitStatsPage = lazy(() => import('./spaces/fit/FitStatsPage').then((m) => ({ default: m.FitStatsPage })));
+// 관리자 화면은 관리자만 쓴다 → 따로 받는다.
+const AdminPage = lazy(() => import('./admin/AdminPage').then((m) => ({ default: m.AdminPage })));
 
 /** 현재 공간을 뿌리에 표시한다 → --color-accent 가 공간 색으로 바뀌고, 시트(포털)도 같은 색을 따른다. */
 function AppRoot() {
@@ -33,6 +35,8 @@ function AppRoot() {
       <Routes>
         <Route path="/login" element={<GuestOnly><LoginPage /></GuestOnly>} />
         <Route path="/signup" element={<GuestOnly><SignupPage /></GuestOnly>} />
+        <Route path="/approval" element={<GuestOnly><ApprovalPage /></GuestOnly>} />
+        <Route path="/admin" element={<Suspense fallback={<Loading />}><AdminPage /></Suspense>} />
         <Route path="/password/forgot" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />
         <Route path="/password/reset" element={<ForcedPasswordChangePage />} />
         <Route path="/setup" element={<RequireAuthNoProfile><ProfileSetupPage /></RequireAuthNoProfile>} />

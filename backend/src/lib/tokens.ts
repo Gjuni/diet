@@ -9,6 +9,7 @@ import { config } from '../config.js';
 const deriveKey = (purpose: string) => crypto.createHmac('sha256', config.jwtSecret).update(purpose).digest();
 const ACCESS_KEY = deriveKey('diet/access-token/v1');
 const PASSWORD_CHANGE_KEY = deriveKey('diet/password-change-token/v1');
+const ADMIN_KEY = deriveKey('diet/admin-token/v1');
 
 export interface AccessTokenPayload {
   userId: string;
@@ -86,4 +87,17 @@ export function generateRefreshToken(): string {
 /** DB 에는 원문 대신 SHA-256 hex 만 저장 */
 export function hashRefreshToken(token: string): string {
   return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+}
+
+/**
+ * 관리자 토큰. 일반 Access Token 과 키가 달라 서로 바꿔 쓸 수 없다.
+ * `v` 는 지금 설정된 관리자 계정(이메일 + 비밀번호 해시)의 지문 — 비밀번호를 바꾸면 이전 토큰은 무효가 된다.
+ */
+export function signAdminToken(fingerprint: string): string {
+  return jwt.sign({ scope: 'admin', v: fingerprint }, ADMIN_KEY, { algorithm: 'HS256', expiresIn: config.admin.sessionTtlSec });
+}
+
+export function verifyAdminToken(token: string, fingerprint: string): void {
+  const d = verify(token, ADMIN_KEY);
+  if (d.scope !== 'admin' || d.v !== fingerprint) throw new TokenError('invalid payload');
 }

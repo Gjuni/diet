@@ -7,6 +7,7 @@ import { pool } from './db.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { apiLimiter } from './middleware/rateLimits.js';
 import { adjustmentsRouter } from './routes/adjustments.js';
+import { adminRouter } from './routes/admin.js';
 import { coachRouter } from './routes/coach.js';
 import { authRouter } from './routes/auth.js';
 import { calendarRouter } from './routes/calendar.js';
@@ -75,6 +76,7 @@ export function createApp() {
   api.use('/money', moneyRouter);
   api.use('/home', homeRouter);
   api.use('/import', importRouter);
+  api.use('/admin', adminRouter);
   app.use('/api', api);
 
   app.use(notFoundHandler);

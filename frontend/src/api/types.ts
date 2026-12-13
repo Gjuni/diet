@@ -113,6 +113,11 @@ export interface LoginResponse extends Partial<SessionResponse> {
   password_change_token?: string;
 }
 
+/** 가입 응답: 바로 로그인되거나(access_token), 승인 대기로 만들어진다(approval_required) */
+export interface SignupResponse extends Partial<SessionResponse> {
+  approval_required?: boolean;
+}
+
 export interface ServerTime {
   timezone: string;
   now_utc: string;

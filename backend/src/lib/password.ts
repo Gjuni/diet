@@ -33,6 +33,22 @@ export async function verifyPassword(password: string, stored: StoredPassword): 
   return derived.length === stored.hash.length && crypto.timingSafeEqual(derived, stored.hash);
 }
 
+/**
+ * 해시를 글자 한 줄로 (환경변수에 넣는 용도): `pbkdf2-sha256:<반복 횟수>:<salt>:<hash>` (salt·hash 는 base64url)
+ * 비밀번호 자체는 어디에도 적지 않는다.
+ */
+export function formatStoredPassword(p: StoredPassword): string {
+  return [p.algo, p.iterations, p.salt.toString('base64url'), p.hash.toString('base64url')].join(':');
+}
+
+export function parseStoredPassword(text: string): StoredPassword | null {
+  const [algo, iterations, salt, hash, ...rest] = text.trim().split(':');
+  const n = Number(iterations);
+  if (rest.length > 0 || algo !== PASSWORD_ALGO || !Number.isInteger(n) || n < 100_000 || !salt || !hash) return null;
+  const stored = { algo, iterations: n, salt: Buffer.from(salt, 'base64url'), hash: Buffer.from(hash, 'base64url') };
+  return stored.salt.length >= SALT_BYTES && stored.hash.length === KEY_BYTES ? stored : null;
+}
+
 /** 반복 횟수를 올렸거나 알고리즘이 바뀌었으면 다음 로그인 때 재해시 */
 export function needsRehash(stored: { algo: string; iterations: number }, currentIterations: number): boolean {
   return stored.algo !== PASSWORD_ALGO || stored.iterations < currentIterations;

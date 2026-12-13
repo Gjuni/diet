@@ -13,6 +13,7 @@ const make = (windowMs: number, limit: number, message: string) =>
 
 /** IP별 제한 (메모리 저장소: 단일 인스턴스 기준. 다중 인스턴스면 Redis 저장소로 교체) */
 export const loginLimiter = make(15 * 60_000, 20, '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.');
+export const adminLoginLimiter = make(15 * 60_000, 10, '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.');
 export const signupLimiter = make(60 * 60_000, 10, '가입 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');
 export const forgotLimiter = make(60 * 60_000, 10, '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');
 export const refreshLimiter = make(15 * 60_000, 120, '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');

@@ -10,6 +10,11 @@ export default defineConfig({
       JWT_SECRET: 'test-secret-test-secret-test-secret-0123456789',
       ENABLE_SCHEDULER: 'false',
       FOOD_DB_LOOKUP: 'false',
+      // 가입 승인은 꺼 둔다 (기존 테스트는 가입하면 바로 로그인된다). 승인 흐름은 admin.test.ts 가 켜서 본다
+      SIGNUP_REQUIRES_APPROVAL: 'false',
+      // 테스트용 관리자 계정: admin@example.com / admin-pass-1234
+      ADMIN_EMAIL: 'admin@example.com',
+      ADMIN_PASSWORD_HASH: 'pbkdf2-sha256:600000:0Cb5HyC6f4QgJIbwS8v9jw:g3abC1AprStuHXPZIRfXmdnW_j8l1opmpPwwgepZ8eU',
       GEMINI_API_KEY: 'test-key',
       GEMINI_MODEL: 'gemini-3.8-flash',
       GEMINI_THINKING_LEVEL: 'medium',
