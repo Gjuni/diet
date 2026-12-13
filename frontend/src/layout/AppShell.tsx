@@ -25,6 +25,7 @@ export function AppShell() {
     <div className={`shell${space === 'none' ? '' : ' shell--tabbed'}`}>
       <header className="topbar">
         <Link to="/" className="topbar__home" aria-label="짠핏 홈" aria-current={pathname === '/' ? 'page' : undefined}>
+          <img src="/icons/icon-192.png" width={30} height={30} alt="" />
           짠핏
         </Link>
         <nav className="seg seg--space" aria-label="공간 전환">

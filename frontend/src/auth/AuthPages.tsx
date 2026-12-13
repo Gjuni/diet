@@ -13,11 +13,12 @@ export function passwordPolicyError(pw: string): string | null {
 }
 
 /** 짠핏 표식: 두 공간(짠 = 가계부, 핏 = 운동·식단)을 나란히 붙인 이름표 */
+/** 로그인·가입 화면 맨 위의 표식: 앱 아이콘과 이름 */
 export function Wordmark() {
   return (
-    <span className="wordmark" role="img" aria-label="짠핏">
-      <span className="wordmark__money" aria-hidden="true">짠</span>
-      <span className="wordmark__fit" aria-hidden="true">핏</span>
+    <span className="brand">
+      <img className="brand__icon" src="/icons/icon-192.png" width={72} height={72} alt="" />
+      <span className="brand__name">짠핏</span>
     </span>
   );
 }

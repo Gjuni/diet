@@ -1,28 +1,23 @@
 /* 화면별 스타일. 공통 컴포넌트로 표현할 수 없는 것만 둔다. */
 
-/* 표식: 두 공간을 나란히 붙인 이름표 */
-.wordmark {
+/* 표식: 앱 아이콘과 이름 (로그인·가입 화면) */
+.brand {
   display: inline-flex;
+  align-items: center;
   align-self: flex-start;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  font-size: 22px;
+  gap: var(--space-3);
+}
+
+.brand__icon {
+  width: 72px;
+  height: 72px;
+}
+
+.brand__name {
+  font-size: 26px;
   font-weight: 700;
+  letter-spacing: -0.02em;
   line-height: 1;
-  color: #1a1d21;
-}
-
-.wordmark__money,
-.wordmark__fit {
-  padding: 9px 10px;
-}
-
-.wordmark__money {
-  background: var(--color-money);
-}
-
-.wordmark__fit {
-  background: var(--color-fit);
 }
 
 .check {

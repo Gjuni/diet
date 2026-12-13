@@ -173,6 +173,7 @@ video {
 .topbar__home {
   display: flex;
   align-items: center;
+  gap: var(--space-2);
   min-width: 44px;
   min-height: 44px;
   margin-right: auto;
