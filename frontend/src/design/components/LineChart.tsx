@@ -1,4 +1,4 @@
-import { gutterFor, labelEvery, niceTicks, useIndexSelection, useWidth } from './chartUtils';
+import { gutterFor, labelEvery, niceTicks, useIndexSelection, useWidth, tickWidth } from './chartUtils';
 
 export interface LineSeries {
   name: string;
@@ -106,8 +106,8 @@ export function LineChart({
         )}
         {tickLabels.map((l, i) =>
           i % every === 0 || i === n - 1 ? (
-            // 마지막 라벨이 바로 앞 라벨과 겹치면 앞의 것을 건너뛴다
-            i !== n - 1 && n - 1 - i < every / 2 ? null : (
+            // 마지막 라벨(오른쪽 끝에 맞춘다)과 겹치는 앞 라벨은 건너뛴다
+            i !== n - 1 && xOf(n - 1) - xOf(i) < tickWidth(tickLabels[n - 1]!) + tickWidth(l) / 2 + 8 ? null : (
               <text
                 key={i}
                 className="chart__tick"

@@ -233,7 +233,8 @@ export function MealNewPage() {
 
   return (
     <>
-      <div className="page__head">
+      {/* 사진을 찍거나 먹은 것을 고치는 중에는 옆으로 밀어도 탭이 넘어가지 않는다 (입력하던 것이 사라지지 않게) */}
+      <div className="page__head" data-swipe-lock={stage === 'choose' ? undefined : 'true'}>
         {stage !== 'choose' ? (
           <IconButton label="식단으로 돌아가기" onClick={() => (stage === 'analyzing' ? void cancelAnalysis() : backToChoose())}>
             <IconChevronLeft />

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { gutterFor, labelEvery, niceTicks } from './chartUtils';
 import { foldSegments } from './DonutChart';
 import { appendDigits, dropLastDigit } from './NumberPad';
+import { activeSlot, type TabSlot } from './TabBar';
 
 describe('NumberPad: 금액은 항상 정수', () => {
   it('숫자를 이어 붙이고, 00 키도 한 번에 붙는다', () => {
@@ -67,5 +68,33 @@ describe('도넛 조각 묶기', () => {
     expect(out).toHaveLength(6);
     expect(out.at(-1)).toMatchObject({ name: '기타 3개', value: 60 });
     expect(out.reduce((a, s) => a + s.value, 0)).toBe(360);
+  });
+});
+
+describe('하단 탭바: 지금 있는 칸', () => {
+  const slots: TabSlot[] = [
+    { to: '/fit/calendar', label: '달력', icon: null, match: (p) => p === '/fit/calendar' || p.startsWith('/fit/day/') },
+    { to: '/fit/workout', label: '운동', icon: null },
+    { label: '추가', icon: null, ariaLabel: '추가', onClick: () => {} },
+    { to: '/fit/stats', label: '통계', icon: null },
+  ];
+
+  it('경로가 속한 탭의 칸 번호를 준다', () => {
+    expect(activeSlot(slots, '/fit/workout')).toBe(1);
+    expect(activeSlot(slots, '/fit/stats')).toBe(3);
+  });
+
+  it('탭이 따로 정한 경로(달력 ← 일별 상세)도 그 탭으로 본다', () => {
+    expect(activeSlot(slots, '/fit/day/2026-12-13')).toBe(0);
+  });
+
+  it('하위 경로는 그 탭으로, 이름만 비슷한 경로는 아니다', () => {
+    expect(activeSlot(slots, '/fit/workout/history')).toBe(1);
+    expect(activeSlot(slots, '/fit/workouts')).toBe(-1);
+  });
+
+  it('화면이 아닌 칸(추가)은 고른 칸이 되지 않고, 어느 탭도 아니면 -1', () => {
+    expect(activeSlot(slots, '/fit/exercises')).toBe(-1);
+    expect(activeSlot(slots, '추가')).toBe(-1);
   });
 });

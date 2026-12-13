@@ -20,6 +20,9 @@ export function AppShell() {
   const { me } = useAuth();
   const space = spaceOf(pathname);
   const moneyEnabled = me?.settings.money_enabled ?? true;
+  // 공간 전환의 선택 표시: 칸 수와 고른 칸 번호를 넘기면 바탕이 그 칸으로 미끄러져 간다
+  const spaces: Space[] = moneyEnabled ? ['money', 'fit'] : ['fit'];
+  const spaceIndex = spaces.indexOf(space);
 
   return (
     <div className={`shell${space === 'none' ? '' : ' shell--tabbed'}`}>
@@ -28,7 +31,16 @@ export function AppShell() {
           <img src="/icons/icon-192.png" width={36} height={36} alt="" />
           <span className="topbar__home-label">대시보드</span>
         </Link>
-        <nav className="seg seg--space" aria-label="공간 전환">
+        <nav
+          className="seg seg--space seg--thumb"
+          aria-label="공간 전환"
+          style={{
+            ['--seg-count' as string]: spaces.length,
+            ['--seg-index' as string]: Math.max(0, spaceIndex),
+            ['--seg-thumb' as string]: space === 'money' ? 'var(--color-money)' : 'var(--color-fit)',
+          }}
+          data-none={spaceIndex < 0 ? 'true' : undefined}
+        >
           {moneyEnabled && (
             <NavLink
               to="/money"

@@ -38,8 +38,16 @@ export function SegmentedControl<T extends string>({
   block?: boolean;
 }) {
   const { refs, onKeyDown, tabStop } = useRovingRadio(options, value, onChange);
+  const index = options.findIndex((o) => o.value === value);
   return (
-    <div className={`seg${block ? ' seg--block' : ''}`} role="radiogroup" aria-label={label} onKeyDown={onKeyDown}>
+    <div
+      className={`seg seg--thumb${block ? ' seg--block' : ''}`}
+      role="radiogroup"
+      aria-label={label}
+      onKeyDown={onKeyDown}
+      style={{ ['--seg-count' as string]: options.length, ['--seg-index' as string]: Math.max(0, index) }}
+      data-none={index < 0 ? 'true' : undefined}
+    >
       {options.map((o, i) => (
         <button
           key={o.value}

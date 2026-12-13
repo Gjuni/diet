@@ -36,7 +36,7 @@ export function IntakeCard({ totals: t, targets: tg, title = '섭취' }: { total
           <div className="meter__fill" style={{ width: `${Math.min(100, (t.kcal / tg.kcal) * 100)}%` }} />
         </div>
       )}
-      <div>
+      <div className="macros">
         {MACROS.map(([name, key]) => {
           const target = tg?.[key];
           return (

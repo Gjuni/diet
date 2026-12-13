@@ -71,7 +71,7 @@ export function DonutChart({
           <li key={s.name} className="donut__row">
             <span className="dot" style={{ ['--dot' as string]: s.color }} aria-hidden="true" />
             <span className="donut__name">{s.name}</span>
-            <span className="small sub num">{total > 0 ? `${Math.round((s.value / total) * 1000) / 10}%` : '0%'}</span>
+            <span className="donut__pct">{total > 0 ? `${Math.round((s.value / total) * 1000) / 10}%` : '0%'}</span>
             <span className="donut__val">{format(s.value)}</span>
           </li>
         ))}

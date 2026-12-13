@@ -207,13 +207,18 @@
   color: var(--color-text-sub);
 }
 
-.macro {
+/* 탄·단·지 세 줄이 한 격자를 나눠 쓴다 → 값의 글자 수가 달라도 막대의 양 끝이 맞는다 */
+.macros {
   display: grid;
-  grid-template-columns: 4.5em 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-3);
-  min-height: 28px;
+  gap: 10px var(--space-3);
+  padding: 2px 0;
   font-size: var(--font-small);
+}
+
+.macro {
+  display: contents;
 }
 
 .macro__val {
