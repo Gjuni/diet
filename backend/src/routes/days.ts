@@ -11,7 +11,6 @@ import { getProfile, ratioOf } from '../services/profileService.js';
 export const daysRouter = Router();
 daysRouter.use(requireAuth);
 
-const exerciseSchema = z.object({ exercised: z.boolean({ message: 'exercised 는 true/false 여야 합니다.' }) });
 const weightSchema = z.object({
   // null 이면 그날 체중 기록 삭제
   weight_kg: decimal1(20, 300, '체중').nullable(),
@@ -53,21 +52,6 @@ daysRouter.get('/:date', async (req, res) => {
     totals,
     targets,
   });
-});
-
-/** PUT /api/days/:date/exercise — "오늘 운동했나요?" 토글 */
-daysRouter.put('/:date/exercise', async (req, res) => {
-  const { userId } = getAuth(req);
-  const date = parseDateParam(req.params.date, { forbidFuture: true });
-  const body = parse(exerciseSchema, req.body);
-  const row = await queryOne<{ exercised: boolean; weight_kg: number | null }>(
-    pool,
-    `INSERT INTO daily_logs (user_id, local_date, exercised) VALUES ($1, $2, $3)
-     ON CONFLICT (user_id, local_date) DO UPDATE SET exercised = EXCLUDED.exercised
-     RETURNING exercised, weight_kg`,
-    [userId, date, body.exercised],
-  );
-  res.json({ date, ...row });
 });
 
 /** PUT /api/days/:date/weight — 하루 1개 값, 다시 입력하면 덮어쓴다 (20~300kg, 소수 첫째 자리) */

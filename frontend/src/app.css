@@ -236,6 +236,103 @@
   border-top: 1px solid var(--color-border);
 }
 
+/* 영양성분표에서 읽은 값 + 먹은 양 고르기 */
+.labelpick {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md, 12px);
+  background: var(--color-bg);
+}
+
+.labelpick__title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-text-sub);
+}
+
+.labelpick__facts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 0 var(--space-2);
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-small);
+}
+
+.labelpick__facts li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-3);
+}
+
+.labelpick__facts span {
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-sub);
+}
+
+.labelpick__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.stepper {
+  display: inline-flex;
+  flex: 1 1 180px;
+  min-width: 0;
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-md, 12px);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.stepper button {
+  min-width: 48px;
+  min-height: 48px;
+  border: 0;
+  background: transparent;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.stepper button:disabled {
+  opacity: 0.35;
+}
+
+.stepper .stepper__value {
+  flex: 1;
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border-left: 1px solid var(--color-control-border);
+  border-right: 1px solid var(--color-control-border);
+  font-size: var(--font-body, 16px);
+  font-variant-numeric: tabular-nums;
+}
+
+.stepper--on,
+.labelpick__all[aria-pressed='true'] {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 1px var(--color-accent);
+}
+
+.labelpick__all {
+  flex: 0 1 auto;
+  min-height: 48px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--color-control-border);
+  border-radius: var(--radius-md, 12px);
+  background: var(--color-surface);
+  font-weight: 600;
+  color: var(--color-text);
+}
+
 .per100 {
   display: flex;
   flex-wrap: wrap;
@@ -417,23 +514,6 @@
   background: var(--color-surface);
   font-weight: 500;
   touch-action: manipulation;
-}
-
-.choice {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  width: 100%;
-  min-height: 72px;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--color-control-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  text-align: left;
-}
-
-.choice strong {
-  display: block;
 }
 
 .camera {

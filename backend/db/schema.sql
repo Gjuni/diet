@@ -284,14 +284,17 @@ CREATE TABLE IF NOT EXISTS meal_items (
   carbs_per_100g    numeric(4,1) NOT NULL,
   protein_per_100g  numeric(4,1) NOT NULL,
   fat_per_100g      numeric(4,1) NOT NULL,
+  -- 100g당 열량을 따로 아는 경우(영양성분표의 표기 열량, 술). NULL 이면 탄×4 + 단×4 + 지×9 로 계산한다.
+  kcal_per_100g     numeric(5,1),
   note              text,
   carbs_g           numeric(7,1) GENERATED ALWAYS AS (round(grams * carbs_per_100g / 100, 1)) STORED,
   protein_g         numeric(7,1) GENERATED ALWAYS AS (round(grams * protein_per_100g / 100, 1)) STORED,
   fat_g             numeric(7,1) GENERATED ALWAYS AS (round(grams * fat_per_100g / 100, 1)) STORED,
   kcal              numeric(8,1) GENERATED ALWAYS AS (
-                      round(grams * carbs_per_100g   / 100, 1) * 4
-                    + round(grams * protein_per_100g / 100, 1) * 4
-                    + round(grams * fat_per_100g     / 100, 1) * 9) STORED,
+                      CASE WHEN kcal_per_100g IS NOT NULL THEN round(grams * kcal_per_100g / 100, 1)
+                         ELSE round(grams * carbs_per_100g   / 100, 1) * 4
+                            + round(grams * protein_per_100g / 100, 1) * 4
+                            + round(grams * fat_per_100g     / 100, 1) * 9 END) STORED,
   ai_raw            jsonb,
   created_at        timestamptz  NOT NULL DEFAULT now(),
   updated_at        timestamptz  NOT NULL DEFAULT now(),
@@ -303,10 +306,39 @@ CREATE TABLE IF NOT EXISTS meal_items (
   CONSTRAINT meal_items_grams_pair    CHECK ((grams IS NULL) = (grams_source IS NULL)),
   CONSTRAINT meal_items_confidence    CHECK (grams_confidence IS NULL OR grams_confidence IN ('high', 'medium', 'low')),
   CONSTRAINT meal_items_macro_nonneg  CHECK (carbs_per_100g >= 0 AND protein_per_100g >= 0 AND fat_per_100g >= 0),
-  CONSTRAINT meal_items_macro_sum     CHECK (carbs_per_100g + protein_per_100g + fat_per_100g <= 100),
+  CONSTRAINT meal_items_macro_sum     CHECK (carbs_per_100g + protein_per_100g + fat_per_100g <= 105),
+  CONSTRAINT meal_items_kcal_per_100g CHECK (kcal_per_100g IS NULL OR (kcal_per_100g >= 0 AND kcal_per_100g <= 950)),
   CONSTRAINT meal_items_note_len      CHECK (note IS NULL OR char_length(note) <= 200),
   CONSTRAINT meal_items_ai_raw_object CHECK (ai_raw IS NULL OR jsonb_typeof(ai_raw) = 'object')
 );
+
+-- 합계 상한 100 → 105: 영양성분표는 값을 반올림해 적어서, 표의 숫자를 그대로 옮기면 조금 넘는 일이 있다
+-- (예: 1봉지 18.5g 에 탄 14 + 단 2 + 지 2.6 = 18.6g). 표에 적힌 값을 고치지 않고 담기 위한 여유다.
+ALTER TABLE meal_items DROP CONSTRAINT IF EXISTS meal_items_macro_sum;
+ALTER TABLE meal_items ADD CONSTRAINT meal_items_macro_sum CHECK (carbs_per_100g + protein_per_100g + fat_per_100g <= 105);
+
+-- 100g당 열량을 따로 담는 칸 (이미 운영 중인 DB 용). 값이 있으면 kcal 은 그 값으로, 없으면 지금까지처럼 4·4·9 로 계산한다.
+-- GENERATED 컬럼의 식은 바꿀 수 없어서 kcal 을 지우고 다시 만든다. 값은 저장된 g 과 100g당 값에서 다시 계산되므로 잃는 것이 없다.
+-- (v_daily_nutrition 은 kcal 을 읽으므로 먼저 지운다 — 이 파일 아래에서 다시 만든다)
+ALTER TABLE meal_items ADD COLUMN IF NOT EXISTS kcal_per_100g numeric(5,1);
+ALTER TABLE meal_items DROP CONSTRAINT IF EXISTS meal_items_kcal_per_100g;
+ALTER TABLE meal_items ADD CONSTRAINT meal_items_kcal_per_100g CHECK (kcal_per_100g IS NULL OR (kcal_per_100g >= 0 AND kcal_per_100g <= 950));
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = 'meal_items' AND column_name = 'kcal'
+       AND generation_expression LIKE '%kcal_per_100g%'
+  ) THEN
+    DROP VIEW IF EXISTS v_daily_nutrition;
+    ALTER TABLE meal_items DROP COLUMN IF EXISTS kcal;
+    ALTER TABLE meal_items ADD COLUMN kcal numeric(8,1) GENERATED ALWAYS AS (
+                      CASE WHEN kcal_per_100g IS NOT NULL THEN round(grams * kcal_per_100g / 100, 1)
+                         ELSE round(grams * carbs_per_100g   / 100, 1) * 4
+                            + round(grams * protein_per_100g / 100, 1) * 4
+                            + round(grams * fat_per_100g     / 100, 1) * 9 END) STORED;
+  END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS meal_items_meal_idx ON meal_items (meal_id, position);
 

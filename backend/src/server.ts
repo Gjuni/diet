@@ -23,9 +23,7 @@ await jobs.start();
 
 const onListening = () => {
   console.info(`[server] http://localhost:${config.port} (env=${config.nodeEnv}, model=${config.gemini.model})`);
-  if (config.gemini.mock) {
-    console.warn('[server] AI_MOCK=true: Gemini 대신 고정 응답을 사용합니다 (개발용).');
-  } else if (keyPool.size === 0) {
+  if (keyPool.size === 0) {
     console.warn('[server] GEMINI_API_KEYS 가 없어 사진 분석은 비활성화됩니다 (수동 입력만 가능).');
   } else {
     console.info(`[server] Gemini 키 ${keyPool.size}개: ${keyPool.status().map((s) => s.label).join(', ')}`);

@@ -5,7 +5,7 @@ import { config } from '../config.js';
 import { pool, query, queryOne, withTransaction } from '../db.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { detectImageMime } from '../lib/image.js';
-import { CATEGORIES, MAX_GRAMS } from '../lib/nutrition.js';
+import { CATEGORIES, MAX_GRAMS, MAX_KCAL_PER_100 } from '../lib/nutrition.js';
 import { mealSlotForInstant, toKstDate } from '../lib/time.js';
 import { assertNotFuture, isoInstant, parse, parseUuidParam, uuid } from '../lib/validate.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
@@ -13,7 +13,6 @@ import { analyzeLimiter } from '../middleware/rateLimits.js';
 import { assertOwnSucceededJob, getAnalysisJobs } from '../services/analysisJobs.js';
 import { getMealCoach } from '../services/coach.js';
 import {
-  dayTotals,
   findOwnItem,
   findOwnMeal,
   insertItems,
@@ -44,6 +43,8 @@ const per100Schema = z.object(
     carbs: z.number({ message: '탄수화물(100g당)은 숫자여야 합니다.' }).min(0, { message: '음수는 입력할 수 없습니다.' }).max(100),
     protein: z.number({ message: '단백질(100g당)은 숫자여야 합니다.' }).min(0, { message: '음수는 입력할 수 없습니다.' }).max(100),
     fat: z.number({ message: '지방(100g당)은 숫자여야 합니다.' }).min(0, { message: '음수는 입력할 수 없습니다.' }).max(100),
+    // 100g당 열량을 따로 아는 경우(영양성분표의 표기 열량, 술). 없으면 탄·단·지로 계산한다
+    kcal: z.number({ message: '열량(100g당)은 숫자여야 합니다.' }).min(0, { message: '음수는 입력할 수 없습니다.' }).max(MAX_KCAL_PER_100).nullable().optional(),
   },
   { message: '100g당 영양값을 입력해 주세요.' },
 );
@@ -121,7 +122,7 @@ mealsRouter.post('/analyze', analyzeLimiter, upload.single('image'), async (req,
     if (wait > 0 && !FINAL_JOB_STATUS.has(job.status)) {
       job = { ...(await jobs.waitFor(userId, job.id, wait * 1000)), deduplicated: job.deduplicated };
     }
-    res.status(FINAL_JOB_STATUS.has(job.status) ? 200 : 202).json({ job, poll_after_ms: 800 });
+    res.status(FINAL_JOB_STATUS.has(job.status) ? 200 : 202).json({ job });
   } finally {
     // 업로드 원본 버퍼는 암호화 저장 직후 메모리에서 지운다
     file.buffer.fill(0);
@@ -173,7 +174,7 @@ mealsRouter.post('/', async (req, res) => {
   });
   // 코치가 뒤에서 이 끼니를 살펴본다 (응답은 기다리지 않는다 → GET /api/meals/:id/coach?wait= 로 받는다)
   const coach = await getMealCoach().request(userId, meal.id);
-  res.status(201).json({ meal: { ...meal, coach }, day_totals: await dayTotals(pool, userId, localDate) });
+  res.status(201).json({ meal: { ...meal, coach } });
 });
 
 /** GET /api/meals/:id/coach?wait=초 — 코치의 한마디 (long-poll, 최대 25초). 만드는 중이면 끝날 때까지 기다린다 */
@@ -215,7 +216,6 @@ mealsRouter.patch('/:id', async (req, res) => {
 
   res.json({
     meal: result.meal,
-    day_totals: await dayTotals(pool, userId, result.localDate),
     moved_from: result.previousDate !== result.localDate ? result.previousDate : null,
   });
 });
@@ -230,30 +230,7 @@ mealsRouter.delete('/:id', async (req, res) => {
   if (!meal) throw notFound('식사 기록을 찾을 수 없습니다.');
   assertNotFuture(meal.local_date);
   await query(pool, `DELETE FROM meals WHERE id = $1 AND user_id = $2`, [id, userId]);
-  res.json({ deleted: true, day_totals: await dayTotals(pool, userId, meal.local_date) });
-});
-
-// -----------------------------------------------------------------------------
-// POST /api/meals/:id/items — 기존 식사에 음식 추가
-// -----------------------------------------------------------------------------
-mealsRouter.post('/:id/items', async (req, res) => {
-  const { userId } = getAuth(req);
-  const id = parseUuidParam(req.params.id);
-  const item = parse(itemSchema, req.body);
-  const meal = await withTransaction(async (db) => {
-    const m = await findOwnMeal(db, userId, id, true);
-    if (!m) throw notFound('식사 기록을 찾을 수 없습니다.');
-    assertNotFuture(m.local_date);
-    const pos = await queryOne<{ next: number }>(
-      db,
-      `SELECT coalesce(max(position) + 1, 0) AS next FROM meal_items WHERE meal_id = $1`,
-      [id],
-    );
-    await insertItems(db, id, [{ ...item, grams_source: item.grams === null ? null : 'user', grams_confidence: null, ai_raw: null }], 'manual', pos?.next ?? 0);
-    return loadMeal(db, m);
-  });
-  const coach = await getMealCoach().request(userId, meal.id); // 음식이 바뀌었으니 다시 살펴본다
-  res.status(201).json({ meal: { ...meal, coach }, day_totals: await dayTotals(pool, userId, meal.local_date) });
+  res.json({ deleted: true });
 });
 
 // -----------------------------------------------------------------------------
@@ -264,14 +241,14 @@ mealItemsRouter.patch('/:id', async (req, res) => {
   const id = parseUuidParam(req.params.id);
   const body = parse(patchItemSchema, req.body);
 
-  const { item, localDate } = await withTransaction(async (db) => {
+  const item = await withTransaction(async (db) => {
     const current = await findOwnItem(db, userId, id);
     if (!current) throw notFound('음식 항목을 찾을 수 없습니다.');
     assertNotFuture(current.local_date);
 
     const per = body.per_100g
       ? preparePer100(body.per_100g)
-      : { carbs: current.carbs_per_100g, protein: current.protein_per_100g, fat: current.fat_per_100g };
+      : { carbs: current.carbs_per_100g, protein: current.protein_per_100g, fat: current.fat_per_100g, kcal: current.kcal_per_100g };
     let grams = current.grams;
     let gramsSource = current.grams_source;
     if (body.grams !== undefined) {
@@ -284,10 +261,10 @@ mealItemsRouter.patch('/:id', async (req, res) => {
       db,
       `UPDATE meal_items
           SET name = $2, category = $3, grams = $4, grams_source = $5,
-              carbs_per_100g = $6, protein_per_100g = $7, fat_per_100g = $8, note = $9
+              carbs_per_100g = $6, protein_per_100g = $7, fat_per_100g = $8, note = $9, kcal_per_100g = $10
         WHERE id = $1
         RETURNING id, meal_id, position, name, category, grams, grams_source, grams_confidence,
-                  carbs_per_100g, protein_per_100g, fat_per_100g, note, carbs_g, protein_g, fat_g, kcal, created_at`,
+                  carbs_per_100g, protein_per_100g, fat_per_100g, kcal_per_100g, note, carbs_g, protein_g, fat_g, kcal, created_at`,
       [
         id,
         body.name ?? current.name,
@@ -298,13 +275,14 @@ mealItemsRouter.patch('/:id', async (req, res) => {
         per.protein,
         per.fat,
         body.note === undefined ? current.note : body.note || null,
+        per.kcal ?? null,
       ],
     );
-    return { item: row!, localDate: current.local_date };
+    return row!;
   });
 
   const coach = await getMealCoach().request(userId, item.meal_id); // 음식이 바뀌었으니 다시 살펴본다
-  res.json({ item: serializeItem(item), meal_coach: coach, day_totals: await dayTotals(pool, userId, localDate) });
+  res.json({ item: serializeItem(item), meal_coach: coach });
 });
 
 // -----------------------------------------------------------------------------
@@ -313,7 +291,7 @@ mealItemsRouter.patch('/:id', async (req, res) => {
 mealItemsRouter.delete('/:id', async (req, res) => {
   const { userId } = getAuth(req);
   const id = parseUuidParam(req.params.id);
-  const { localDate, mealDeleted, mealId } = await withTransaction(async (db) => {
+  const { mealDeleted, mealId } = await withTransaction(async (db) => {
     const current = await findOwnItem(db, userId, id);
     if (!current) throw notFound('음식 항목을 찾을 수 없습니다.');
     assertNotFuture(current.local_date);
@@ -326,8 +304,8 @@ mealItemsRouter.delete('/:id', async (req, res) => {
       await query(db, `DELETE FROM meals WHERE id = $1 AND user_id = $2`, [current.meal_id, userId]);
       deleted = true;
     }
-    return { localDate: current.local_date, mealDeleted: deleted, mealId: current.meal_id };
+    return { mealDeleted: deleted, mealId: current.meal_id };
   });
   const coach = mealDeleted ? null : await getMealCoach().request(userId, mealId);
-  res.json({ deleted: true, meal_deleted: mealDeleted, meal_coach: coach, day_totals: await dayTotals(pool, userId, localDate) });
+  res.json({ deleted: true, meal_coach: coach });
 });

@@ -15,7 +15,7 @@ import {
 } from '../lib/validate.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
 import { coachLimiter } from '../middleware/rateLimits.js';
-import { cancelTimer, getActiveTimer, getSummary, startTimer, stopTimer, summarizeDay } from '../services/workoutSummary.js';
+import { burnOf, cancelTimer, getActiveTimer, getSummary, startTimer, stopTimer, summarizeDay } from '../services/workoutSummary.js';
 import {
   createCategory,
   createExercise,
@@ -146,14 +146,16 @@ workoutsRouter.delete('/exercises/:id', async (req, res) => {
 // -----------------------------------------------------------------------------
 
 /**
- * GET /api/workouts/days/:date — 해당 날짜 세션과 세트, 그날의 운동 정리(있으면), 진행 중인 타이머(있으면).
+ * GET /api/workouts/days/:date — 해당 날짜 세션과 세트, 소모 칼로리(burn), 그날의 운동 정리(있으면), 진행 중인 타이머(있으면).
  * 미래 날짜는 403
  */
 workoutsRouter.get('/days/:date', async (req, res) => {
   const { userId } = getAuth(req);
   const date = parseDateParam(req.params.date, { forbidFuture: true });
   const [day, summary, timer] = await Promise.all([loadSessionsForDate(pool, userId, date), getSummary(userId, date), getActiveTimer(userId)]);
-  res.json({ date, today: todayKst(clock.now()), ...day, summary, active_timer: timerView(timer) });
+  // burn: 그날의 소모 칼로리. 운동 정리가 있으면 그 값, 없으면 기록(세트 수)으로 어림한 값 → 타이머를 쓰지 않아도 보인다
+  const burn = await burnOf(userId, day.sessions, summary);
+  res.json({ date, today: todayKst(clock.now()), ...day, summary, burn, active_timer: timerView(timer) });
 });
 
 // -----------------------------------------------------------------------------
@@ -204,7 +206,7 @@ workoutsRouter.post('/sessions', async (req, res) => {
       sets: body.sets,
     }),
   );
-  res.status(201).json({ session, day_exercised: true });
+  res.status(201).json({ session });
 });
 
 /** PATCH /api/workouts/sessions/:id — 날짜·시각·메모 수정, sets 를 보내면 세트 전체 교체 */

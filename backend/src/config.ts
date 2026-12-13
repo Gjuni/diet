@@ -26,6 +26,15 @@ function int(name: string, fallback: number): number {
   return n;
 }
 
+/** 0~2 사이의 소수 (AI 온도 같은 값) */
+function unitFloat(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || n > 2) throw new Error(`환경변수 ${name} 는 0~2 사이의 숫자여야 합니다.`);
+  return n;
+}
+
 function bool(name: string, fallback: boolean): boolean {
   const v = process.env[name];
   if (v === undefined || v === '') return fallback;
@@ -112,6 +121,15 @@ export const config = {
      */
     model: str('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
     thinkingLevel: str('GEMINI_THINKING_LEVEL', 'low'),
+    /**
+     * 음식 사진의 100g당 영양값을 식약처 자료(data/foods.json)에서 찾아 넣을지. false 면 AI 추정값만 쓴다.
+     */
+    foodDbLookup: bool('FOOD_DB_LOOKUP', true),
+    /**
+     * 사진 분석의 온도. 0 = 같은 사진이면 같은 답: 영양성분표는 적힌 숫자를 그대로 읽어야 하므로 무작위성을 없앤다.
+     * (사진이 표인지 음식인지는 보내기 전에 알 수 없어서 사진 분석 전체에 적용한다)
+     */
+    temperature: unitFloat('GEMINI_TEMPERATURE', 0),
     /** 사진 분석 1건의 전체 제한 시간 (failover/hedging 포함) */
     timeoutMs: int('GEMINI_TIMEOUT_MS', 30_000),
     /** 주간 조정(배치) 1명당 제한 시간 */
@@ -156,9 +174,6 @@ export const config = {
     /** 무료 티어 일일 쿼터 리셋 기준 타임존 (Google: 태평양 시간 자정) */
     quotaTimeZone: str('GEMINI_QUOTA_TZ', 'America/Los_Angeles'),
 
-    /** 개발용: Gemini 키 없이 고정 응답으로 화면 흐름을 확인. production 에서는 무시된다. */
-    mock: bool('AI_MOCK', false) && !isProduction,
-
     /**
      * 코치: 목표 칼로리 추천, 식단 피드백, 주간 조정. 사진 분석과 키를 따로 쓴다
      * (코치가 한도를 다 써도 사진 분석은 멈추지 않고, 그 반대도 같다). 키가 없으면 사진 분석용 키 풀을 같이 쓴다.
@@ -168,6 +183,8 @@ export const config = {
       /** 2026-12 측정(추론 high): flash-lite 약 4초 / 3.8-flash 42초 / 3.5·3.6-flash 2분 넘게 무응답 / pro 는 무료 한도 없음 */
       model: str('GEMINI_COACH_MODEL', 'gemini-3.5-flash-lite'),
       thinkingLevel: str('GEMINI_COACH_THINKING_LEVEL', 'high'),
+      /** 코치(추천·피드백·주간 조정)의 온도. 낮을수록 입력에 없는 말을 덜 지어낸다 */
+      temperature: unitFloat('GEMINI_COACH_TEMPERATURE', 0.2),
       maxOutputTokens: int('GEMINI_COACH_MAX_OUTPUT_TOKENS', 8192),
       /** 화면에서 기다리는 요청(목표 추천)의 제한 시간 */
       timeoutMs: int('GEMINI_COACH_TIMEOUT_MS', 25_000),
@@ -216,4 +233,3 @@ export const config = {
   passwordReset: { ttlMinutes: 30, maxPerHour: 3 },
 } as const;
 
-export type AppConfig = typeof config;

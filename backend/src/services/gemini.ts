@@ -91,6 +91,8 @@ export interface GeminiRequest {
   model?: string;
   thinkingLevel?: string;
   maxOutputTokens?: number;
+  /** 온도 (0 = 같은 입력이면 같은 답). 없으면 모델 기본값 */
+  temperature?: number;
   systemPrompt: string;
   parts: GeminiPart[];
   responseSchema: Record<string, unknown>;
@@ -258,7 +260,6 @@ interface ChunkJson {
 
 class ResponseAccumulator {
   text = '';
-  thoughtChunks = 0;
   finishReason: string | null = null;
   usage: ChunkJson['usageMetadata'] | null = null;
 
@@ -271,8 +272,8 @@ class ResponseAccumulator {
     }
     const cand = chunk.candidates?.[0];
     for (const p of cand?.content?.parts ?? []) {
-      if (p.thought) this.thoughtChunks += 1; // 추론 요약: 답변에는 넣지 않고 진행 신호로만 사용
-      else if (typeof p.text === 'string') this.text += p.text;
+      // 추론 요약(thought)은 답변에 넣지 않는다 (받았다는 것 자체가 진행 신호다)
+      if (!p.thought && typeof p.text === 'string') this.text += p.text;
     }
     if (cand?.finishReason) this.finishReason = cand.finishReason;
     if (chunk.usageMetadata) this.usage = chunk.usageMetadata;
@@ -375,6 +376,7 @@ function requestBody(req: GeminiRequest, mode: AttemptMode, t: GeminiTuning) {
       responseMimeType: 'application/json',
       responseSchema: req.responseSchema,
       maxOutputTokens: mode.maxOutputTokens,
+      ...(req.temperature === undefined ? {} : { temperature: req.temperature }),
       ...(activeMediaResolution() ? { mediaResolution: activeMediaResolution() } : {}),
       thinkingConfig: {
         thinkingLevel: mode.thinkingLevel.toUpperCase(),
@@ -679,7 +681,7 @@ export function __resetGeminiStateForTests() {
 
 const promptCache = new Map<string, string>();
 
-export type PromptName = 'food_analysis' | 'weekly_adjustment' | 'coach_persona' | 'coach_target' | 'coach_meal' | 'coach_workout';
+export type PromptName = 'food_analysis' | 'food_match' | 'weekly_adjustment' | 'coach_persona' | 'coach_target' | 'coach_meal' | 'coach_workout';
 
 /** 코치의 시스템 프롬프트 = 전담 코치의 성격·원칙(coach_persona) + 그때 할 일 */
 export function coachSystemPrompt(task: 'coach_target' | 'coach_meal' | 'coach_workout' | 'weekly_adjustment'): string {

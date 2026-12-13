@@ -53,12 +53,6 @@ export const IconPlus = (p: IconProps) => (
   </Svg>
 );
 
-export const IconMinus = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M5 12h14" />
-  </Svg>
-);
-
 export const IconCamera = (p: IconProps) => (
   <Svg {...p}>
     <path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l1.2-2h6.2l1.2 2h1.2A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z" />
@@ -114,12 +108,6 @@ export const IconClose = (p: IconProps) => (
   </Svg>
 );
 
-export const IconCheck = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M5 12.5l4.5 4.5L19 7.5" />
-  </Svg>
-);
-
 export const IconTrash = (p: IconProps) => (
   <Svg {...p}>
     <path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l.8 11a2 2 0 0 0 2 1.9h5.4a2 2 0 0 0 2-1.9l.8-11M10 11v5M14 11v5" />
@@ -145,13 +133,6 @@ export const IconImage = (p: IconProps) => (
     <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
     <circle cx="9" cy="10" r="1.6" />
     <path d="M4 17l4.5-4.5 3.5 3.5 2.5-2.5L20 19" />
-  </Svg>
-);
-
-export const IconScale = (p: IconProps) => (
-  <Svg {...p}>
-    <rect x="4" y="4" width="16" height="16" rx="3" />
-    <path d="M8.5 9.5a5 5 0 0 1 7 0M12 9v2.5" />
   </Svg>
 );
 

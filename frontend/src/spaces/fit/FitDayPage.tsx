@@ -101,6 +101,14 @@ export function FitDayPage() {
                 <EmptyState title="기록한 운동이 없어요" />
               ) : (
                 <ul className="list">
+                  {!workouts.data.summary && workouts.data.burn && (
+                    <li className="list-item" style={{ cursor: 'default' }}>
+                      <span className="list-item__main">
+                        <span className="list-item__title">소모 칼로리</span>
+                        <span className="list-item__meta">약 {n0(workouts.data.burn.kcal)}kcal (세트 수로 어림한 값)</span>
+                      </span>
+                    </li>
+                  )}
                   {workouts.data.summary && (
                     <li className="list-item" style={{ cursor: 'default' }}>
                       <span className="list-item__main">

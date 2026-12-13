@@ -5,13 +5,10 @@ import {
   initialTargetKcal,
   isValidPer100,
   itemNutrition,
-  kcalFromMacros,
-  macroGrams,
   macroKcalRatio,
   macroTargetGrams,
   minTargetKcal,
   normalizePer100,
-  sumItems,
   tdee,
 } from '../src/lib/nutrition.js';
 
@@ -33,60 +30,48 @@ describe('g 변경에 따른 섭취 매크로 / kcal 재계산', () => {
 
   it('g 이 null 이면 섭취량도 null', () => {
     expect(itemNutrition(null, JEYUK)).toBeNull();
-    expect(macroGrams(null, 10)).toBeNull();
   });
 
   it('반올림은 PostgreSQL round() 와 같다 (부동소수점 오차 없음)', () => {
     // 9.2g × 87.5 / 100 = 8.05 → 8.1  (부동소수점으로는 8.049999… 이라 단순 반올림하면 8.0 이 되어 DB 와 어긋난다)
     expect(Math.round(((9.2 * 87.5) / 100) * 10) / 10).toBe(8);
-    expect(macroGrams(9.2, 87.5)).toBe(8.1);
-    expect(macroGrams(2.8, 87.5)).toBe(2.5);
-    expect(macroGrams(50, 0.9)).toBe(0.5); // 0.45 → 0.5
-    expect(macroGrams(250, 8.5)).toBe(21.3); // 21.25 → 21.3
-    expect(kcalFromMacros(0.1, 0.2, 0.3)).toBe(3.9);
+    const carbsOf = (grams: number, per100: number) => itemNutrition(grams, { carbs: per100, protein: 0, fat: 0 })!.carbs_g;
+    expect(carbsOf(9.2, 87.5)).toBe(8.1);
+    expect(carbsOf(2.8, 87.5)).toBe(2.5);
+    expect(carbsOf(50, 0.9)).toBe(0.5); // 0.45 → 0.5
+    expect(carbsOf(250, 8.5)).toBe(21.3); // 21.25 → 21.3
+    expect(itemNutrition(100, { carbs: 0.1, protein: 0.2, fat: 0.3 })!.kcal).toBe(3.9);
   });
 
-  it('일일 합계는 g 미입력 항목을 빼고, 빠진 개수를 알려준다', () => {
-    const totals = sumItems([
-      { grams: 250, per100: JEYUK },
-      { grams: null, per100: { carbs: 31.7, protein: 2.7, fat: 0.3 } },
-      { grams: 100, per100: { carbs: 5, protein: 1, fat: 0 } },
-    ]);
-    expect(totals).toEqual({
-      carbs_g: 26.3,
-      protein_g: 36.5,
-      fat_g: 24.5,
-      kcal: 471.7, // 26.3×4 + 36.5×4 + 24.5×9
-      items_missing_grams: 1,
-      item_count: 3,
-    });
-  });
-
-  it('나중에 g 을 입력하면 합계에 포함된다', () => {
-    const items = [
-      { grams: 250 as number | null, per100: JEYUK },
-      { grams: null as number | null, per100: { carbs: 31.7, protein: 2.7, fat: 0.3 } },
-    ];
-    const before = sumItems(items);
-    items[1]!.grams = 210;
-    const after = sumItems(items);
-    expect(before.items_missing_grams).toBe(1);
-    expect(after.items_missing_grams).toBe(0);
-    expect(after.carbs_g).toBe(87.9); // 21.3 + (210 × 31.7 / 100 = 66.57 → 66.6)
+  it('100g당 열량을 따로 알면 그 값으로 계산한다 (영양성분표의 표기 열량, 술)', () => {
+    // 표: 1봉지 18.5g 85kcal → 100g당 459.5kcal. 4·4·9 로는 87.4kcal 가 나온다
+    const label = { carbs: 75.7, protein: 10.8, fat: 14.1 };
+    expect(itemNutrition(18.5, label)!.kcal).toBe(87.4);
+    expect(itemNutrition(18.5, { ...label, kcal: 459.5 })).toEqual({ carbs_g: 14, protein_g: 2, fat_g: 2.6, kcal: 85 });
+    // 맥주 500ml: 탄·단·지만으로는 68kcal, 알코올을 포함하면 192.5kcal
+    expect(itemNutrition(500, { carbs: 3.1, protein: 0.3, fat: 0 })!.kcal).toBe(68);
+    expect(itemNutrition(500, { carbs: 3.1, protein: 0.3, fat: 0, kcal: 38.5 })!.kcal).toBe(192.5);
+    // null 이면 따로 아는 열량이 없는 것이다
+    expect(itemNutrition(250, { ...JEYUK, kcal: null })!.kcal).toBe(447.7);
+    expect(isValidPer100({ ...JEYUK, kcal: 950 })).toBe(true);
+    expect(isValidPer100({ ...JEYUK, kcal: 951 })).toBe(false);
+    expect(normalizePer100({ ...JEYUK, kcal: 459.46 })).toEqual({ ...JEYUK, kcal: 459.5 });
   });
 });
 
 describe('100g당 값 검증 / 정규화', () => {
-  it('합계 100 초과, 음수는 무효', () => {
+  it('합계가 상한(표의 반올림 여유 포함 105)을 넘거나 음수면 무효', () => {
     expect(isValidPer100({ carbs: 50, protein: 30, fat: 20 })).toBe(true);
-    expect(isValidPer100({ carbs: 50, protein: 30, fat: 20.1 })).toBe(false);
+    // 영양성분표의 반올림: 1봉지 18.5g 에 탄 14 + 단 2 + 지 2.6 → 100g당 합계 100.6
+    expect(isValidPer100({ carbs: 75.7, protein: 10.8, fat: 14.1 })).toBe(true);
+    expect(isValidPer100({ carbs: 50, protein: 30, fat: 25 })).toBe(true);
+    expect(isValidPer100({ carbs: 50, protein: 30, fat: 25.1 })).toBe(false);
     expect(isValidPer100({ carbs: -1, protein: 30, fat: 20 })).toBe(false);
   });
 
-  it('반올림으로 100.1 이 되면 가장 큰 값에서 보정', () => {
-    const n = normalizePer100({ carbs: 33.35, protein: 33.35, fat: 33.3 });
-    expect(n.carbs + n.protein + n.fat).toBeLessThanOrEqual(100);
-    expect(isValidPer100(n)).toBe(true);
+  it('정규화는 0.1 단위로 반올림만 한다 (값을 깎지 않는다)', () => {
+    expect(normalizePer100({ carbs: 33.35, protein: 33.35, fat: 33.3 })).toEqual({ carbs: 33.4, protein: 33.4, fat: 33.3 });
+    expect(normalizePer100({ carbs: -3, protein: 10.04, fat: 0 })).toEqual({ carbs: 0, protein: 10, fat: 0 });
   });
 });
 

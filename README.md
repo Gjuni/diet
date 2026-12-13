@@ -55,7 +55,6 @@ npm run dev                 # http://localhost:4000
 |---|---|
 | `DATABASE_URL` | `pglite://.pglite` — PostgreSQL 설치 없이 실행(개발 전용). 서버가 뜰 때 스키마와 기본 카테고리를 적용한다. PostgreSQL 을 쓰려면 주소를 넣고 `npm run db:init` |
 | `COOKIE_SECURE` | `false` (http 로 개발할 때) |
-| `AI_MOCK` | `true` — Gemini 키 없이 사진 분석 흐름을 고정 응답으로 본다 (운영에서는 무시됨) |
 | `MAIL_TRANSPORT` | `console` — 임시 비밀번호가 서버 콘솔에 찍힌다 |
 | `JWT_SECRET` | 32자 이상 아무 값 |
 
@@ -110,13 +109,14 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 |---|---|
 | time | `GET /time` |
 | auth | `POST /auth/signup` `/login` `/refresh` `/logout` `/logout-all` `/password/forgot` `/password/change` |
-| me | `GET /me`, `PUT /me/profile`, `PUT /me/macro-ratio`, `PUT /me/settings`(`{ money_enabled }`), `DELETE /me`(탈퇴) |
+| me | `GET /me`, `PUT /me/profile`, `PUT /me/target`(목표 칼로리·주간 감량), `PUT /me/macro-ratio`, `PUT /me/settings`(`{ money_enabled }`), `DELETE /me`(탈퇴) |
 | calendar | `GET /calendar?month=YYYY-MM` |
-| days | `GET /days/:date`, `PUT /days/:date/exercise`, `PUT /days/:date/weight` |
-| meals | `POST /meals/analyze`(작업 접수) · `GET /meals/analyze/:jobId?wait=초`(long-poll) · `DELETE /meals/analyze/:jobId`(취소) · `POST /meals` · `PATCH /meals/:id` · `DELETE /meals/:id` · `POST /meals/:id/items` |
+| days | `GET /days/:date`, `PUT /days/:date/weight` |
+| meals | `POST /meals/analyze`(작업 접수) · `GET /meals/analyze/:jobId?wait=초`(long-poll) · `DELETE /meals/analyze/:jobId`(취소) · `POST /meals` · `PATCH /meals/:id` · `DELETE /meals/:id` · `GET /meals/:id/coach?wait=초`(끼니 피드백) |
 | meal-items | `PATCH /meal-items/:id`(g 수정 시 재계산), `DELETE /meal-items/:id` |
 | stats | `GET /stats/weight?range=1w\|1m\|3m\|all`, `GET /stats/weekly-calories`, `GET /stats/macro-ratio?range=week\|1m\|3m` |
 | adjustments | `GET /adjustments`, `POST /adjustments/:id/reject` |
+| coach | `POST /coach/target-advice`(목표 칼로리 추천) |
 | **workouts** | `GET /workouts/categories`(카테고리·종목 트리) · `POST/PATCH/DELETE /workouts/categories[/:id]` · `POST/PATCH/DELETE /workouts/exercises[/:id]` · `GET /workouts/days/:date` · `POST /workouts/sessions`(`{ exercise_id, date, time?, sets[] }`) · `PATCH/DELETE /workouts/sessions/:id`(세트 전체 교체) · `GET /workouts/stats?range=1w\|1m\|3m\|1y` |
 | **money** | `GET /money/categories` · `POST/PATCH/DELETE /money/categories[/:id]`(삭제는 soft) · `GET /money/records?month=YYYY-MM&q=검색어` · `POST /money/records`(`{ kind, category_id, amount, memo?, occurred_at }`) · `PATCH/DELETE /money/records/:id` · `GET /money/calendar?month=YYYY-MM` · `GET /money/stats?range=1w\|1m\|3m\|1y` |
 | **home** | `GET /home/today` — 오늘 지출, 섭취 kcal/목표, 운동 여부, 최근 체중 |
@@ -141,9 +141,14 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 - 카테고리 삭제는 soft delete 다. 지난 기록에는 이름과 색이 그대로 보인다.
 - 이번 달을 볼 때의 "전월 대비"는 전월 같은 일자까지와 비교한다.
 
+### 음식 영양성분 자료
+- 음식 사진의 100g당 영양값은 식약처 "전국통합식품영양성분정보(음식)표준데이터"(공공데이터포털 15100070)에서 찾아 넣는다. 추린 자료가 `backend/data/foods.json` 에 있고, 서버가 시작할 때 읽는다.
+- 자료를 새로 받으려면: `cd backend && node scripts/build-food-db.mjs fetch <폴더> && node scripts/build-food-db.mjs build <폴더>`
+- `FOOD_DB_LOOKUP=false` 로 끄면 AI 추정값만 쓴다.
+
 ### 운동
 - 카테고리 > 종목 > 세션(종목 1회 수행) > 세트. 종목의 측정 방식(무게×횟수 / 횟수 / 시간)이 세트에 적는 값을 정한다.
-- 세션이 하나라도 생기면 그날의 운동 여부(`daily_logs.exercised`)를 자동으로 켠다. 세션을 모두 지워도 자동으로 끄지 않는다.
+- 세션이 하나라도 생기면 그날의 운동 여부(`daily_logs.exercised`)를 자동으로 켠다. 그날의 세션을 모두 지우면 다시 끈다.
 - 주간 칼로리 조정의 AI 입력에 주간 운동 요약(세트를 기록한 날 수, 총 세트 수)이 들어간다.
 
 ### 영양 계산

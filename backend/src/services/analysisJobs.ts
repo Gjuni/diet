@@ -116,8 +116,8 @@ export class AnalysisJobService {
     if (dup) return { ...this.view(dup), deduplicated: true };
 
     const pool_ = this.gemini.pool ?? getKeyPool();
-    if (pool_.size === 0 && !config.gemini.mock) throw aiFailure('not_configured');
-    if (!config.gemini.mock && pool_.isExhausted('interactive')) throw aiFailure('quota_exhausted');
+    if (pool_.size === 0) throw aiFailure('not_configured');
+    if (pool_.isExhausted('interactive')) throw aiFailure('quota_exhausted');
 
     const counts = await queryOne<{ pending: number; today: number }>(
       pool,
@@ -399,10 +399,6 @@ export class AnalysisJobService {
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     for (const c of this.running.values()) c.abort();
     await this.store.purgeAll();
-  }
-
-  stats() {
-    return { queued: this.queue.length, running: this.running.size, concurrency: this.concurrency, storedImages: this.store.count };
   }
 }
 

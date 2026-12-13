@@ -15,6 +15,5 @@ export * from './components/NumberPad';
 export * from './components/SegmentedControl';
 export * from './components/TabBar';
 export * from './components/Toast';
-export { niceTicks } from './components/chartUtils';
 export * from './components/ConfirmButton';
 export * from './components/MonthNav';

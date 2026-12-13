@@ -37,10 +37,6 @@ export class TempImageStore {
     return this.dir;
   }
 
-  get count(): number {
-    return this.entries.size;
-  }
-
   has(id: string): boolean {
     return this.entries.has(id);
   }

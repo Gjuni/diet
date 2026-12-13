@@ -202,7 +202,8 @@ describe('POST /api/coach/target-advice', () => {
     expect(body.systemInstruction.parts[0].text).toContain('전담 다이어트·운동 코치');
     expect(body.systemInstruction.parts[0].text).toContain('목표 칼로리 추천');
     const sent = JSON.parse(body.contents[0].parts[0].text.split('\n\n')[1]);
-    expect(sent.proposal).toEqual({ target_kcal: 1500, weekly_reduction_kcal: 100, weeks_to_floor: 0 });
+    // 차이와 비율은 서버가 계산해 넣는다 (코치가 직접 계산하지 않게): 2,711 − 1,500 = 1,211kcal, 45%
+    expect(sent.proposal).toEqual({ target_kcal: 1500, weekly_reduction_kcal: 100, weeks_to_floor: 0, deficit_kcal: 1211, deficit_pct: 45 });
     expect(sent.energy).toMatchObject({ bmr_kcal: 1749, tdee_kcal: 2711, min_target_kcal: 1749 });
 
     // 같은 값으로 다시 물으면 AI 를 다시 부르지 않는다
@@ -270,12 +271,36 @@ describe('끼니 피드백', () => {
     const first = await a.get(`/meals/${created.body.meal.id}/coach?wait=10`);
     expect(first.body.coach).toEqual({ status: 'done', level: 'ok', note: null, flags: [] });
 
-    answer = { level: 'adjust', flags: ['kcal_high'], fiber_g_estimate: 8, note: '이 끼니만 1,200kcal 였어요. 다음 끼니는 가볍게 드세요.' };
+    // 2,000g × 91kcal/100g = 1,820kcal
+    answer = { level: 'adjust', flags: ['kcal_high'], fiber_g_estimate: 8, note: '이 끼니만 1,820kcal 였어요. 다음 끼니는 가볍게 드세요.' };
     const patched = await a.patch(`/meal-items/${created.body.meal.items[0].id}`, { grams: 2000 });
     expect(patched.body.meal_coach).toMatchObject({ status: 'pending' });
     const second = await a.get(`/meals/${created.body.meal.id}/coach?wait=10`);
     expect(second.body.coach).toMatchObject({ status: 'done', level: 'adjust', flags: ['kcal_high'] });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('지어낸 숫자나 계산과 어긋나는 판정은 쓰지 않는다: 다시 묻고, 그래도 같으면 문구를 보여 주지 않는다', async () => {
+    // 실제로는 300g × 91kcal/100g = 273kcal, 단백질 36g 인 끼니
+    let answer: unknown = { level: 'adjust', flags: ['protein_low'], fiber_g_estimate: 8, note: '단백질이 5g 뿐이에요. 다음 끼니에 달걀을 더해 보세요.' };
+    const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => sse(answerChunks(answer), init.signal));
+    __setCoachRuntimeForTests({ enabled: true, mealDebounceMs: 0, deps: { pool: new GeminiKeyPool(['coach-key-1']), fetchImpl, tuning: { hedgeAfterMs: 0 } } });
+    const a = app.as(alice);
+    const item = { name: '닭가슴살 샐러드', category: '샐러드/건강식', grams: 300, per_100g: { carbs: 4, protein: 12, fat: 3 } };
+
+    const invented = await a.post('/meals', meal([item]));
+    expect((await a.get(`/meals/${invented.body.meal.id}/coach?wait=10`)).body.coach).toMatchObject({ status: 'failed', note: null });
+    expect(fetchImpl).toHaveBeenCalledTimes(2); // 한 번 더 물어봤다
+
+    // 탄수화물이 하루 목표의 45% 에 한참 못 미치는데 탄수화물 과다라고 한 답
+    answer = { level: 'adjust', flags: ['carbs_high'], fiber_g_estimate: 8, note: '탄수화물이 많았어요. 다음 끼니는 밥을 반 공기로 줄여 보세요.' };
+    const wrongFlag = await a.post('/meals', meal([item]));
+    expect((await a.get(`/meals/${wrongFlag.body.meal.id}/coach?wait=10`)).body.coach).toMatchObject({ status: 'failed', note: null });
+
+    // 입력에 있는 숫자(단백질 36g)를 그대로 쓴 답은 통과한다
+    answer = { level: 'adjust', flags: ['fiber_low'], fiber_g_estimate: 2, note: '단백질은 36g 으로 충분했어요. 다음 끼니에 나물을 한 접시 더해 보세요.' };
+    const ok = await a.post('/meals', meal([item]));
+    expect((await a.get(`/meals/${ok.body.meal.id}/coach?wait=10`)).body.coach).toMatchObject({ status: 'done', level: 'adjust', flags: ['fiber_low'] });
   });
 
   it('먹은 양을 아는 음식이 없으면 살펴보지 않는다. AI 가 실패하면 failed 로 끝난다', async () => {

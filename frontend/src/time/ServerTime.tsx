@@ -10,7 +10,6 @@ import { kstDate, kstHour, kstTime } from '../lib/date';
  *    화면으로 돌아올 때(visibilitychange)와 5분마다 서버와 다시 맞춘다.
  */
 interface Ctx {
-  ready: boolean;
   today: string;
   nowMs: () => number;
   nowKst: () => { date: string; time: string; hour: number };
@@ -21,7 +20,6 @@ const TimeContext = createContext<Ctx | null>(null);
 
 export function ServerTimeProvider({ children }: { children: ReactNode }) {
   const offset = useRef(0);
-  const [ready, setReady] = useState(false);
   const [today, setToday] = useState(() => kstDate(Date.now()));
 
   const nowMs = useCallback(() => Date.now() + offset.current, []);
@@ -35,8 +33,6 @@ export function ServerTimeProvider({ children }: { children: ReactNode }) {
       setToday(t.kst_date);
     } catch {
       // 오프라인이면 마지막 offset 유지
-    } finally {
-      setReady(true);
     }
   }, []);
 
@@ -57,7 +53,6 @@ export function ServerTimeProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Ctx>(
     () => ({
-      ready,
       today,
       nowMs,
       nowKst: () => {
@@ -66,7 +61,7 @@ export function ServerTimeProvider({ children }: { children: ReactNode }) {
       },
       resync,
     }),
-    [ready, today, nowMs, resync],
+    [today, nowMs, resync],
   );
   return <TimeContext.Provider value={value}>{children}</TimeContext.Provider>;
 }

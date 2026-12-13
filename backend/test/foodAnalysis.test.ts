@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { aiFailure, runFoodAnalysis, validateFoodAnalysis } from '../src/services/foodAnalysis.js';
+import { itemNutrition } from '../src/lib/nutrition.js';
+import { aiFailure, alcoholKcalPer100, resolveLabel, runFoodAnalysis, validateFoodAnalysis } from '../src/services/foodAnalysis.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
 import { answerChunks, keyOf, rateLimit, sse } from './helpers/fakeGemini.js';
@@ -158,5 +159,136 @@ describe('영양성분표 사진 (from_label)', () => {
     (withNull.items[0] as { from_label: boolean | null }).from_label = null;
     const n = validateFoodAnalysis(withNull);
     expect(n.ok && n.value.items[0]!.from_label).toBe(false);
+  });
+});
+
+describe('영양성분표: 표에 적힌 숫자로 서버가 계산한다 (label)', () => {
+  // 실제 제품의 표: 총 내용량 74g (18.5g × 4봉지), 1봉지당 85kcal / 총 343kcal
+  const RAW = {
+    serving_name: '1봉지',
+    serving_grams: 18.5,
+    total_grams: 74,
+    per_serving: { kcal: 85, carbs_g: 14, protein_g: 2, fat_g: 2.6 },
+    per_total: { kcal: 343, carbs_g: 54, protein_g: 7, fat_g: 11 },
+    per_100: null,
+  };
+  const item = (label: unknown, extra: Record<string, unknown> = {}) => ({
+    is_food: true,
+    items: [
+      {
+        from_label: true,
+        label,
+        name: '영양성분표 식품',
+        category: '디저트/간식',
+        // AI 가 직접 계산해 적은 값은 일부러 틀리게 둔다 → 서버는 쓰지 않아야 한다
+        estimated_grams: 999,
+        grams_confidence: 'low',
+        per_100g: { carbs: 1, protein: 1, fat: 1 },
+        note: '1봉지 18.5g, 표기 85kcal',
+        ...extra,
+      },
+    ],
+  });
+
+  it('분량마다 표의 그 열로 계산한다: 1봉지를 고르면 1봉지당 숫자, 전부를 고르면 총 내용량당 숫자가 그대로 나온다', () => {
+    const r = resolveLabel(RAW)!;
+    expect(r.view.consistent).toBe(true);
+    expect(r.view.options).toEqual([
+      // 100g당 열량도 표기 열량에서 낸다: 85 ÷ 18.5 × 100 = 459.5, 343 ÷ 74 × 100 = 463.5
+      { kind: 'serving', name: '1봉지', grams: 18.5, per_100g: { carbs: 75.7, protein: 10.8, fat: 14.1, kcal: 459.5 }, printed: { kcal: 85, carbs_g: 14, protein_g: 2, fat_g: 2.6 } },
+      { kind: 'total', name: '총 내용량', grams: 74, per_100g: { carbs: 73, protein: 9.5, fat: 14.9, kcal: 463.5 }, printed: { kcal: 343, carbs_g: 54, protein_g: 7, fat_g: 11 } },
+    ]);
+    // 기본 분량은 1봉지
+    expect(r.grams).toBe(18.5);
+    expect(r.per100).toEqual({ carbs: 75.7, protein: 10.8, fat: 14.1, kcal: 459.5 });
+    // 그래서 고른 분량의 합계가 표에 적힌 숫자와 같다 (4·4·9 로 계산하면 1봉지가 87.4kcal 로 나온다)
+    expect(r.view.options.map((o) => itemNutrition(o.grams, o.per_100g))).toEqual([
+      { carbs_g: 14, protein_g: 2, fat_g: 2.6, kcal: 85 },
+      { carbs_g: 54, protein_g: 7, fat_g: 11, kcal: 343 },
+    ]);
+  });
+
+  it('AI 가 적은 100g당 값·먹은 양은 쓰지 않고, 표의 숫자로 계산한 값을 쓴다', () => {
+    const v = validateFoodAnalysis(item(RAW));
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    const it0 = v.value.items[0]!;
+    expect(it0).toMatchObject({ from_label: true, estimated_grams: 18.5, grams_confidence: 'high', per_100g: { carbs: 75.7, protein: 10.8, fat: 14.1 } });
+    // 1봉지: 표의 85kcal / 탄 14 / 단 2 / 지 2.6 과 같다
+    expect(it0.nutrition).toEqual({ carbs_g: 14, protein_g: 2, fat_g: 2.6, kcal: 85 });
+    expect(it0.label?.options).toHaveLength(2);
+  });
+
+  it('총 내용량당 열만 있는 표, 100g당 열만 있는 표', () => {
+    const totalOnly = resolveLabel({ serving_name: null, serving_grams: null, total_grams: 120, per_serving: null, per_total: { kcal: 520, carbs_g: 68, protein_g: 8, fat_g: 24 }, per_100: null })!;
+    expect(totalOnly.grams).toBe(120);
+    expect(totalOnly.view.options.map((o) => [o.kind, o.grams])).toEqual([['total', 120]]);
+    expect(totalOnly.per100).toEqual({ carbs: 56.7, protein: 6.7, fat: 20, kcal: 433.3 });
+
+    // 음료: 100ml당 열 + 총 내용량 500ml → 100g당 값은 표 그대로, 분량은 총 내용량 (그 기준으로 적힌 값은 없다)
+    const per100 = resolveLabel({ serving_name: null, serving_grams: null, total_grams: 500, per_serving: null, per_total: null, per_100: { kcal: 45, carbs_g: 11, protein_g: 0.3, fat_g: 0 } })!;
+    expect(per100.per100).toEqual({ carbs: 11, protein: 0.3, fat: 0, kcal: 45 });
+    expect(per100.view.options).toEqual([{ kind: 'total', name: '총 내용량', grams: 500, per_100g: { carbs: 11, protein: 0.3, fat: 0, kcal: 45 }, printed: null }]);
+    expect(per100.view.per_100).toEqual({ kcal: 45, carbs_g: 11, protein_g: 0.3, fat_g: 0 });
+
+    // 분량이 전혀 없으면 100g당 값만 알고, 먹은 양은 사용자가 적는다
+    const noGrams = resolveLabel({ serving_name: null, serving_grams: null, total_grams: null, per_serving: null, per_total: null, per_100: { kcal: 45, carbs_g: 11, protein_g: 0.3, fat_g: 0 } })!;
+    expect(noGrams.grams).toBeNull();
+    expect(noGrams.view.options).toEqual([]);
+  });
+
+  it('1회 분량 열만 있으면 총 내용량도 그 값으로 환산한다 (적힌 값은 아니다)', () => {
+    const r = resolveLabel({ serving_name: '1회 제공량', serving_grams: 30, total_grams: 300, per_serving: { kcal: 150, carbs_g: 19, protein_g: 2, fat_g: 7 }, per_total: null, per_100: null })!;
+    expect(r.view.options[1]).toEqual({ kind: 'total', name: '총 내용량', grams: 300, per_100g: { carbs: 63.3, protein: 6.7, fat: 23.3, kcal: 500 }, printed: null });
+  });
+
+  it('잘못 읽은 표는 알아챈다: 열량이 탄단지와 맞지 않거나, 1봉지 × 개수가 총 내용량과 맞지 않으면 확인을 부탁한다', () => {
+    // 지방 2.6 을 26 으로 읽음 → 1봉지 18.5g 에 영양소가 42g: 그 열은 쓰지 않고 총 내용량 열로 계산한다
+    const misread = resolveLabel({ ...RAW, per_serving: { kcal: 85, carbs_g: 14, protein_g: 2, fat_g: 26 } })!;
+    expect(misread.view.consistent).toBe(false);
+    expect(misread.view.options[0]).toMatchObject({ kind: 'serving', per_100g: { carbs: 73, protein: 9.5, fat: 14.9 }, printed: null });
+
+    // % 값(4%)을 탄수화물로 읽음 → 4 × 4봉지 ≠ 54
+    const pct = resolveLabel({ ...RAW, per_serving: { kcal: 85, carbs_g: 4, protein_g: 2, fat_g: 2.6 } })!;
+    expect(pct.view.consistent).toBe(false);
+
+    const v = validateFoodAnalysis(item({ ...RAW, per_serving: { kcal: 85, carbs_g: 4, protein_g: 2, fat_g: 2.6 } }));
+    expect(v.ok && v.value.items[0]).toMatchObject({ grams_confidence: 'low', note: '표의 숫자가 서로 맞지 않아요. 표와 비교해 확인해 주세요.' });
+  });
+
+  it('표에서 쓸 숫자가 없으면 표로 다루지 않는다 (AI 가 적은 값은 100g 합계 규칙을 그대로 지켜야 한다)', () => {
+    expect(resolveLabel(null)).toBeNull();
+    expect(resolveLabel({ serving_name: '1봉지', serving_grams: 18.5, total_grams: 74, per_serving: null, per_total: null, per_100: null })).toBeNull();
+    const v = validateFoodAnalysis(item(null, { per_100g: { carbs: 60, protein: 30, fat: 20 } }));
+    expect(v).toEqual({ ok: false, reason: 'macro_sum_over_100' });
+  });
+});
+
+describe('술: 알코올의 열량은 도수로 따로 계산한다', () => {
+  it('kcal = 탄×4 + 단×4 + 지×9 + 도수 × 0.789 × 7 (100g당)', () => {
+    // 맥주 4.5%: 탄 3.1g × 4 + 단 0.3g × 4 + 알코올 3.55g × 7 = 12.4 + 1.2 + 24.9 = 38.5kcal/100g (4·4·9 만으로는 13.6)
+    expect(alcoholKcalPer100({ carbs: 3.1, protein: 0.3, fat: 0 }, 4.5)).toBe(38.5);
+    // 소주 16.5%: 알코올 13.0g × 7 = 91.1kcal/100g → 360ml 한 병 약 328kcal
+    expect(alcoholKcalPer100({ carbs: 0, protein: 0, fat: 0 }, 16.5)).toBe(91.1);
+    expect(alcoholKcalPer100({ carbs: 3.1, protein: 0.3, fat: 0 }, null)).toBeNull();
+    expect(alcoholKcalPer100({ carbs: 3.1, protein: 0.3, fat: 0 }, 0)).toBeNull();
+    expect(alcoholKcalPer100({ carbs: 3.1, protein: 0.3, fat: 0 }, 96)).toBeNull(); // 말이 안 되는 도수
+  });
+
+  it('술로 분석된 항목은 100g당 열량이 따로 붙고, 먹은 양의 kcal 도 그 값으로 계산된다', () => {
+    const v = validateFoodAnalysis({
+      is_food: true,
+      items: [
+        { name: '맥주', category: '음료', estimated_grams: 500, grams_confidence: 'medium', per_100g: { carbs: 3.1, protein: 0.3, fat: 0 }, alcohol_abv: 4.5, note: '500ml 한 잔' },
+        { name: '치킨', category: '패스트푸드', estimated_grams: 300, grams_confidence: 'medium', per_100g: { carbs: 9, protein: 17, fat: 15 }, alcohol_abv: null, note: null },
+      ],
+    });
+    expect(v.ok).toBe(true);
+    if (!v.ok) return;
+    expect(v.value.items[0]).toMatchObject({ per_100g: { carbs: 3.1, protein: 0.3, fat: 0, kcal: 38.5 }, note: '500ml 한 잔 · 알코올 4.5% 의 열량 포함' });
+    expect(v.value.items[0]!.nutrition).toEqual({ carbs_g: 15.5, protein_g: 1.5, fat_g: 0, kcal: 192.5 });
+    // 술이 아닌 음식은 지금까지처럼 4·4·9
+    expect(v.value.items[1]!.per_100g).toEqual({ carbs: 9, protein: 17, fat: 15 });
+    expect(v.value.items[1]!.nutrition!.kcal).toBe(717);
   });
 });

@@ -42,7 +42,6 @@ export function useApi<T>(path: string | null, deps: unknown[] = []): ApiState<T
         setFetching(null);
       });
     return () => ctrl.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, tick, ...deps]);
 
   const reload = useCallback(() => setTick((t) => t + 1), []);

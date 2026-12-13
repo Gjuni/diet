@@ -107,7 +107,13 @@ export function WorkoutPage() {
                   <Row label="종목" value={`${loggedIds.size}개`} />
                   <Row label="세트" value={`${day.data.totals.sets}세트`} />
                   {day.data.totals.volume_kg > 0 && <Row label="총 볼륨 (무게 × 횟수 × 세트)" value={`${n0(day.data.totals.volume_kg)}kg`} />}
+                  {day.data.burn && <Row label="소모 칼로리 (추정)" value={`약 ${n0(day.data.burn.kcal)}kcal`} />}
                 </Rows>
+                {day.data.burn?.basis === 'sets' && (
+                  <p className="small sub" style={{ paddingBottom: 'var(--space-3)' }}>
+                    소모 칼로리는 세트 하나를 3분(쉬는 시간 포함)으로 보고 계산했어요. 운동 시작·종료로 시간을 재면 더 정확하게 정리해 드려요.
+                  </p>
+                )}
               </div>
               <ul className="list" style={{ borderTop: '1px solid var(--color-border)' }}>
                 {sessions.map((s) => (

@@ -41,7 +41,6 @@ export function MoneyRecordsPage() {
       setParams(next ? { q: next } : month === currentMonth ? {} : { m: month }, { replace: true });
     }, 300);
     return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text]);
 
   const path = q ? `/money/records?q=${encodeURIComponent(q)}` : `/money/records?month=${month}`;

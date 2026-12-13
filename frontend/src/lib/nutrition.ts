@@ -2,6 +2,7 @@
  * 영양 계산 (백엔드 src/lib/nutrition.ts 와 같은 규칙 — 화면 미리보기용)
  *  - 섭취 매크로 = g / 100 × 100g당 값, 소수 첫째 자리 반올림 (DB GENERATED 컬럼과 동일한 정수 연산)
  *  - kcal = 탄수화물 g × 4 + 단백질 g × 4 + 지방 g × 9
+ *  - 100g당 열량을 따로 아는 음식(영양성분표의 표기 열량, 술)은 kcal = g / 100 × 100g당 kcal
  */
 import type { Per100g } from '../api/types';
 
@@ -20,7 +21,8 @@ export function itemNutrition(grams: number | null, per100: Per100g): Macros | n
   const c = macroTenths(grams, per100.carbs);
   const p = macroTenths(grams, per100.protein);
   const f = macroTenths(grams, per100.fat);
-  return { carbs_g: c / 10, protein_g: p / 10, fat_g: f / 10, kcal: (c * 4 + p * 4 + f * 9) / 10 };
+  const k = per100.kcal === null || per100.kcal === undefined ? c * 4 + p * 4 + f * 9 : macroTenths(grams, per100.kcal);
+  return { carbs_g: c / 10, protein_g: p / 10, fat_g: f / 10, kcal: k / 10 };
 }
 
 export function round1(x: number): number {
@@ -33,12 +35,16 @@ export function per100FromTotal(totalG: number, grams: number): number {
   return round1((totalG * 100) / grams);
 }
 
+/**
+ * 100g당 탄 + 단 + 지 합계의 상한 (백엔드 MAX_MACRO_SUM_PER_100 과 같은 값).
+ * 영양성분표는 값을 반올림해 적어서 표의 숫자를 그대로 옮기면 100g 을 조금 넘는 일이 있다 → 5g 의 여유.
+ */
+export const MAX_MACRO_SUM_PER_100 = 105;
+
+/** 100g당 열량의 상한 (백엔드 MAX_KCAL_PER_100 과 같은 값) */
+export const MAX_KCAL_PER_100 = 950;
+
 export function per100Valid(v: Per100g): boolean {
   const vals = [v.carbs, v.protein, v.fat];
-  return vals.every((x) => Number.isFinite(x) && x >= 0) && tenths(v.carbs) + tenths(v.protein) + tenths(v.fat) <= 1000;
-}
-
-export function pct(value: number, target: number): number {
-  if (!target) return 0;
-  return Math.round((value / target) * 100);
+  return vals.every((x) => Number.isFinite(x) && x >= 0) && tenths(v.carbs) + tenths(v.protein) + tenths(v.fat) <= MAX_MACRO_SUM_PER_100 * 10;
 }

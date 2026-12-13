@@ -110,7 +110,6 @@ describe('세션 기록', () => {
       ],
     });
     expect(created.status).toBe(201);
-    expect(created.body.day_exercised).toBe(true);
     expect(created.body.session).toMatchObject({
       local_date: '2026-11-19',
       time_kst: '19:30',

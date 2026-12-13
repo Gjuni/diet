@@ -6,6 +6,7 @@ import { minTargetKcal, round1, type MacroRatio } from '../lib/nutrition.js';
 import { addDays, ageOn, clock, kstStartOfDay, todayKst, weekStartOf } from '../lib/time.js';
 import { applyAdjustmentGuards, guardNotesText, type GuardNote } from './adjustmentGuard.js';
 import { coachSystemPrompt, GeminiError, generateJson, getCoachKeyPool, type GeminiDeps } from './gemini.js';
+import { collectFacts, GUIDELINE_FACTS, ungroundedNumbers, withFacts } from './grounding.js';
 import { energyOf, ratioOf, type ProfileRow } from './profileService.js';
 import { mean } from './statsCalc.js';
 import { workoutDailySums } from './workoutService.js';
@@ -231,6 +232,14 @@ export const WEEKLY_RESPONSE_SCHEMA = {
   propertyOrdering: ['adjustment_kcal', 'new_target_kcal', 'macro_ratio', 'reason', 'confidence'],
 } as const;
 
+/** AI 의 설명을 쓸 수 없을 때의 문장: 확정된 숫자만 말한다 */
+export function weeklyRuleReason(prevKcal: number, nextKcal: number): string {
+  const f = (v: number) => Math.round(v).toLocaleString('ko-KR');
+  if (nextKcal === prevKcal) return `지난주 기록을 살펴보고 이번 주 하루 목표는 ${f(nextKcal)}kcal 로 그대로 두었어요.`;
+  const diff = Math.abs(nextKcal - prevKcal);
+  return `지난주 기록을 살펴보고 이번 주 하루 목표를 ${f(prevKcal)}kcal 에서 ${f(nextKcal)}kcal 로 ${f(diff)}kcal ${nextKcal < prevKcal ? '낮췄어요' : '높였어요'}.`;
+}
+
 const aiWeeklySchema = z.object({
   adjustment_kcal: z.number(),
   new_target_kcal: z.number(),
@@ -274,7 +283,6 @@ export async function processUserWeekly(
   const input = await buildWeeklyInput(client, userId, weekStart);
   if (!input) return 'skipped';
 
-  const { mock } = config.gemini;
   // 주간 조정은 코치의 일이다: 코치용 키 풀과 모델(추론 수준 high), 코치의 원칙 위에서 판단한다
   const coach = config.gemini.coach;
   const pool_ = opts.deps?.pool ?? getCoachKeyPool();
@@ -286,15 +294,7 @@ export async function processUserWeekly(
   let latencyMs = 0;
   let keyId: string | null = null;
 
-  if (mock) {
-    ai = {
-      adjustment_kcal: 0,
-      new_target_kcal: input.current_target_kcal,
-      macro_ratio: input.current_macro_ratio,
-      reason: '(개발용 모의 응답) 지난주 데이터를 기준으로 목표를 그대로 유지합니다.',
-      confidence: 'low',
-    };
-  } else if (pool_.size === 0) {
+  if (pool_.size === 0) {
     errorCode = 'not_configured';
   } else {
     const systemPrompt = coachSystemPrompt('weekly_adjustment');
@@ -309,6 +309,7 @@ export async function processUserWeekly(
             model: coach.model,
             thinkingLevel: coach.thinkingLevel,
             maxOutputTokens: coach.maxOutputTokens,
+            temperature: coach.temperature,
             systemPrompt,
             parts: [
               {
@@ -374,7 +375,16 @@ ${JSON.stringify(input)}`,
       newTarget = g.newTargetKcal;
       ratio = g.macroRatio;
       notes = g.notes;
-      reason = [ai.reason, ...guardNotesText(g.notes, g.minTargetKcal)].join(' ');
+      // 설명 문장의 숫자가 기록에도 없고 확정된 목표와도 다르면(안전장치가 값을 바꿨거나 지어낸 숫자) 그 문장은 쓰지 않는다
+      const facts = withFacts(
+        collectFacts(input),
+        { kcal: [p.target_kcal, g.newTargetKcal, g.adjustmentKcal, g.minTargetKcal, p.weekly_reduction_kcal], '%': Object.values(g.macroRatio) },
+        GUIDELINE_FACTS,
+      );
+      const bad = ungroundedNumbers(ai.reason, facts);
+      if (bad.length > 0) console.warn(`[weekly] user=${userId} 근거 없는 숫자: ${bad.map((b) => b.text).join(', ')}`);
+      const said = bad.length === 0 ? ai.reason : weeklyRuleReason(p.target_kcal, g.newTargetKcal);
+      reason = [said, ...guardNotesText(g.notes, g.minTargetKcal)].join(' ');
     } else {
       status = 'failed';
       notes = ['ai_failed'];
@@ -418,12 +428,12 @@ ${JSON.stringify(input)}`,
     return status;
   });
 
-  if (attempts > 0 || mock) {
+  if (attempts > 0) {
     await query(
       client,
       `INSERT INTO ai_usage_logs (user_id, kind, model, api_key_id, local_date, tokens_in, tokens_out, latency_ms, attempts, success, error_code)
        VALUES ($1, 'weekly', $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [userId, mock ? 'mock' : coach.model, keyId, todayKst(now), tokensIn, tokensOut, latencyMs, Math.min(10, attempts), ai !== null, errorCode],
+      [userId, coach.model, keyId, todayKst(now), tokensIn, tokensOut, latencyMs, Math.min(10, attempts), ai !== null, errorCode],
     ).catch((err: Error) => console.error('[weekly] usage log 실패:', err.message));
   }
   return outcome;

@@ -25,6 +25,8 @@ export interface Per100g {
   carbs: number;
   protein: number;
   fat: number;
+  /** 100g당 열량을 따로 아는 경우(영양성분표의 표기 열량, 술). 없으면 탄×4 + 단×4 + 지×9 로 계산한다 */
+  kcal?: number | null;
 }
 
 export interface User {
@@ -188,6 +190,43 @@ export interface DayResponse {
   targets: { kcal: number; macro_ratio: MacroRatio; carbs_g: number; protein_g: number; fat_g: number } | null;
 }
 
+/** 영양성분표의 한 열에 적힌 값 */
+export interface LabelColumn {
+  carbs_g: number;
+  protein_g: number;
+  fat_g: number;
+  kcal: number | null;
+}
+
+/** 영양성분표에서 고를 수 있는 분량 하나 (1봉지 / 총 내용량) */
+export interface LabelOption {
+  kind: 'serving' | 'total';
+  /** "1봉지", "1회 제공량", "총 내용량" */
+  name: string;
+  grams: number;
+  /** 이 분량을 고르면 쓸 100g당 값 (표의 그 열에서 서버가 계산) */
+  per_100g: Per100g;
+  /** 표에 이 분량 기준으로 적혀 있던 값 그대로. 없으면 null (다른 열에서 환산) */
+  printed: LabelColumn | null;
+}
+
+export interface LabelView {
+  options: LabelOption[];
+  per_100: LabelColumn | null;
+  /** 표의 숫자끼리 맞는지. false 면 잘못 읽었을 수 있다 */
+  consistent: boolean;
+}
+
+/** 100g당 값을 가져온 자료 (식품의약품안전처 식품영양성분 자료) */
+export interface FoodDbRef {
+  name: string;
+  /** 자료의 종류: 가정식(분석값) / 외식(분석값) / 외식(재료량으로 계산) / 급식(재료량으로 계산) / 업체가 낸 값 */
+  origin: string;
+  /** 자료의 1인분 무게(g). 모르면 null */
+  serving_g: number | null;
+  matched: 'name' | 'similar';
+}
+
 export interface AnalyzedItem {
   name: string;
   category: Category;
@@ -197,6 +236,10 @@ export interface AnalyzedItem {
   note: string | null;
   /** 영양성분표의 숫자를 읽은 항목 (false 면 음식 사진을 보고 추정한 값) */
   from_label?: boolean;
+  /** 영양성분표에서 읽은 분량들 (표가 아니면 null) */
+  label?: LabelView | null;
+  /** 100g당 값을 식약처 식품영양성분 자료에서 찾아 넣었으면 그 자료. null 이면 AI 가 추정한 값 */
+  db?: FoodDbRef | null;
   nutrition: { carbs_g: number; protein_g: number; fat_g: number; kcal: number } | null;
   ai_raw: Record<string, unknown>;
 }
@@ -400,6 +443,11 @@ export interface WorkoutDayResponse {
   sessions: WorkoutSession[];
   totals: { sessions: number; sets: number; volume_kg: number };
   summary: WorkoutSummary | null;
+  /**
+   * 그날의 소모 칼로리. 기록이 있으면 항상 온다 (타이머를 쓰지 않았어도).
+   * basis: timer = 운동 시작·종료로 잰 시간 기준(운동 정리의 값), sets = 세트 수로 어림한 값
+   */
+  burn: { kcal: number; duration_sec: number; basis: 'timer' | 'sets'; source: 'ai' | 'rule' } | null;
   /** 진행 중인 운동 (운동 시작을 누른 상태). 없으면 null */
   active_timer: { started_at: string; local_date: string } | null;
 }

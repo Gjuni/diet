@@ -14,15 +14,6 @@ export function setText(measure: Measure, s: WorkoutSet): string {
   return `${n2(s.weight_kg)}kg × ${s.reps ?? 0}회`;
 }
 
-/** 세션 요약: '3세트, 60kg × 10회 외' */
-export function sessionSummary(session: WorkoutSession): string {
-  const first = session.sets[0];
-  if (!first) return '세트 없음';
-  const head = setText(session.exercise.measure, first);
-  const same = session.sets.every((s) => setText(session.exercise.measure, s) === head);
-  return `${session.sets.length}세트, ${head}${same ? '' : ' 외'}`;
-}
-
 /**
  * 종목 한 줄 요약 (기록에서 바로 계산한다): '3세트 · 볼륨 1,800kg · 60kg × 10회'
  * 무게를 적지 않는 종목(횟수·시간)은 볼륨이 없으므로 세트와 내용만 적는다.

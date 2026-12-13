@@ -128,10 +128,7 @@ export async function api<T>(path: string, opts: RequestOptions = {}, retried = 
 }
 
 export const get = <T>(path: string, signal?: AbortSignal) => api<T>(path, { signal });
-export const post = <T>(path: string, body?: unknown) => api<T>(path, { method: 'POST', body });
 export const put = <T>(path: string, body?: unknown) => api<T>(path, { method: 'PUT', body });
-export const patch = <T>(path: string, body?: unknown) => api<T>(path, { method: 'PATCH', body });
-export const del = <T>(path: string, body?: unknown) => api<T>(path, { method: 'DELETE', body });
 
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;

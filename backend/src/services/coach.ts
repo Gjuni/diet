@@ -5,6 +5,7 @@ import { pool, query, queryOne } from '../db.js';
 import { macroTargetGrams, minTargetKcal, type GoalType, type Sex } from '../lib/nutrition.js';
 import { clock, toKstTime, todayKst, weekStartOf } from '../lib/time.js';
 import { coachSystemPrompt, GeminiError, generateJson, getCoachKeyPool, type GeminiDeps } from './gemini.js';
+import { collectFacts, GUIDELINE_FACTS, ungroundedNumbers, withFacts, type Facts, type Unit } from './grounding.js';
 import { COACH_COLUMNS, MEAL_FLAGS, mealCoachView, type CoachColumns, type MealCoachView, type MealFlag } from './mealCoachView.js';
 import { dayTotals, loadMealsForDate, type DayTotalsRow } from './mealService.js';
 import { energyOf, getLatestWeight, getProfile, ratioOf, type Energy, type ProfileRow } from './profileService.js';
@@ -40,7 +41,7 @@ export function __setCoachRuntimeForTests(patch: Partial<CoachRuntime>) {
 }
 
 const coachPool = () => runtime.deps?.pool ?? getCoachKeyPool();
-const coachUsable = () => runtime.enabled && (config.gemini.mock || coachPool().size > 0);
+const coachUsable = () => runtime.enabled && coachPool().size > 0;
 
 type CoachKind = 'coach_target' | 'coach_meal' | 'coach_workout';
 
@@ -73,6 +74,9 @@ async function askCoach<T>(opts: {
   let tokensIn: number | null = null;
   let tokensOut: number | null = null;
   let keyId: string | null = null;
+  // 높은 추론은 서버가 혼잡하면(503) 자주 거절된다 (2026-12 측정: 낮은 추론은 그때도 응답했다).
+  // 한 번 거절되면 낮은 추론으로 다시 묻는다 — 답은 똑같이 검증(범위 자르기·숫자 근거 확인)을 거친다.
+  let thinkingLevel = c.thinkingLevel;
 
   for (let i = 0; i < 2 && value === null; i++) {
     const remaining = opts.deadlineMs - (Date.now() - started);
@@ -87,8 +91,9 @@ async function askCoach<T>(opts: {
           priority: opts.priority,
           deadlineMs: remaining,
           model: c.model,
-          thinkingLevel: c.thinkingLevel,
+          thinkingLevel,
           maxOutputTokens: c.maxOutputTokens,
+          temperature: c.temperature,
           systemPrompt: coachSystemPrompt(opts.task),
           parts: [{ text: `${opts.instruction}\n\n${JSON.stringify(opts.payload)}` }],
           responseSchema: opts.responseSchema,
@@ -106,6 +111,10 @@ async function askCoach<T>(opts: {
       attempts += err.attempts;
       errorCode = err.code;
       keyId = err.keyId ?? keyId;
+      if (err.code === 'upstream_error' && i === 0 && thinkingLevel !== 'low') {
+        thinkingLevel = 'low';
+        continue;
+      }
       break;
     }
   }
@@ -120,6 +129,16 @@ async function askCoach<T>(opts: {
   }
   if (value === null && errorCode) console.warn(`[coach] ${opts.kind} 실패 code=${errorCode}`);
   return value;
+}
+
+/**
+ * 코치가 쓴 문장의 숫자가 근거 있는 값인지 확인한다. 근거 없는 숫자가 있으면 false → 그 답은 버린다(askCoach 가 한 번 더 시킨다).
+ * facts = 코치에게 보낸 입력의 숫자 + 서버가 확정한 값(범위로 자른 추천값 등).
+ */
+export function grounded(kind: CoachKind, text: string, facts: Facts, units?: readonly Unit[]): boolean {
+  const bad = ungroundedNumbers(text, facts, units);
+  if (bad.length > 0) console.warn(`[coach] ${kind} 근거 없는 숫자: ${bad.map((b) => b.text).join(', ')}`);
+  return bad.length === 0;
 }
 
 // =============================================================================
@@ -290,23 +309,28 @@ export async function targetAdvice(userId: string, proposal: TargetProposal): Pr
     basis,
   };
 
-  if (!coachUsable() || config.gemini.mock) return fallback;
+  if (!coachUsable()) return fallback;
 
   const cacheKey = `${userId}|${today}|${weight ?? ''}|${profile.goal_type}|${JSON.stringify(proposal)}`;
   const hit = adviceCache.get(cacheKey);
   if (hit && Date.now() - hit.at < ADVICE_CACHE_MS) return hit.advice;
   if ((await usedToday(userId, 'coach_target')) >= config.gemini.coach.targetAdviceDailyLimit) return fallback;
 
+  const payload = await targetPayload(userId, profile, weight, energy, proposal, base, today);
+  const inputFacts = collectFacts(payload);
   const ai = await askCoach({
     userId,
     kind: 'coach_target',
     task: 'coach_target',
     instruction: '다음은 이 사용자의 정보와, 사용자가 지금 적어 둔 목표입니다. 규칙에 따라 추천값과 의견을 주세요.',
-    payload: await targetPayload(userId, profile, weight, energy, proposal, base, today),
+    payload,
     responseSchema: TARGET_RESPONSE_SCHEMA,
     validate: (raw) => {
       const r = aiTargetSchema.safeParse(raw);
-      return r.success ? r.data : null;
+      if (!r.success) return null;
+      // 문장의 숫자는 입력, 서버가 범위로 자른 추천값, 그 둘의 차이 중 하나여야 한다
+      const s = sanitizeAdvice(r.data, proposal, ctx);
+      return grounded('coach_target', s.message, withFacts(inputFacts, adviceFacts(s, proposal, energy), GUIDELINE_FACTS)) ? r.data : null;
     },
     priority: 'interactive',
     deadlineMs: config.gemini.coach.timeoutMs,
@@ -317,6 +341,23 @@ export async function targetAdvice(userId: string, proposal: TargetProposal): Pr
   adviceCache.set(cacheKey, { at: Date.now(), advice });
   if (adviceCache.size > 300) adviceCache.delete(adviceCache.keys().next().value!);
   return advice;
+}
+
+/** 추천 문장에 나올 수 있는 값: 확정된 추천값과, 그 값·사용자가 적은 값·대사량 사이의 차이(kcal)와 비율(%) */
+function adviceFacts(
+  s: Pick<TargetAdvice, 'recommended_kcal' | 'recommended_weekly_reduction_kcal'>,
+  p: Pick<TargetProposal, 'target_kcal' | 'weekly_reduction_kcal'>,
+  energy: Energy,
+): Partial<Facts> {
+  const tdee = Math.round(energy.tdee);
+  const bmr = Math.round(energy.bmr);
+  const kcal = [s.recommended_kcal, s.recommended_weekly_reduction_kcal, s.recommended_kcal - p.target_kcal, tdee - bmr];
+  const pct: number[] = [];
+  for (const k of [s.recommended_kcal, p.target_kcal]) {
+    kcal.push(tdee - k, k - bmr);
+    if (tdee > 0) pct.push(((tdee - k) / tdee) * 100);
+  }
+  return { kcal, '%': pct };
 }
 
 async function targetPayload(
@@ -352,8 +393,11 @@ async function targetPayload(
       target_kcal: proposal.target_kcal,
       weekly_reduction_kcal: proposal.weekly_reduction_kcal,
       weeks_to_floor: weeksToFloor(proposal.target_kcal, proposal.weekly_reduction_kcal, base.floor),
+      // 계산은 서버가 한다 (코치가 직접 빼거나 나누지 않게)
+      deficit_kcal: Math.round(energy.tdee) - proposal.target_kcal,
+      deficit_pct: energy.tdee > 0 ? Math.round(((energy.tdee - proposal.target_kcal) / energy.tdee) * 100) : null,
     },
-    baseline: { target_kcal: base.target_kcal, weekly_reduction_kcal: base.weekly_reduction_kcal },
+    baseline: { target_kcal: base.target_kcal, weekly_reduction_kcal: base.weekly_reduction_kcal, deficit_kcal: base.deficit },
     recent: recent ? { weekly_summary: recent.weekly_summary, stalled_weeks: recent.stalled_weeks } : null,
   };
 }
@@ -386,6 +430,36 @@ export interface MealFeedback {
   note: string | null;
 }
 
+/** 숫자로 정해지는 기준(coach_meal.md 와 같은 기준)을 서버가 계산한다 — 코치가 직접 나누고 비교하지 않게 */
+export function mealChecks(
+  meal: { carbs_g: number; protein_g: number; fat_g: number; kcal: number },
+  day: { kcal: number },
+  targets: { kcal: number; carbs_g: number; protein_g: number; fat_g: number },
+  slot: string,
+) {
+  const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 100) : 0);
+  const share = {
+    kcal_of_day_target_pct: pct(meal.kcal, targets.kcal),
+    carbs_of_day_target_pct: pct(meal.carbs_g, targets.carbs_g),
+    protein_of_day_target_pct: pct(meal.protein_g, targets.protein_g),
+    fat_of_day_target_pct: pct(meal.fat_g, targets.fat_g),
+    carbs_of_meal_kcal_pct: pct(meal.carbs_g * 4, meal.kcal),
+    day_kcal_of_target_pct: pct(day.kcal, targets.kcal),
+  };
+  return {
+    ...share,
+    carbs_high: share.carbs_of_day_target_pct >= 45 || share.carbs_of_meal_kcal_pct >= 65,
+    fat_high: share.fat_of_day_target_pct >= 50,
+    kcal_high: share.kcal_of_day_target_pct >= 50 || day.kcal > targets.kcal,
+    protein_under_15g: slot !== 'snack' && meal.protein_g < 15,
+  };
+}
+
+/** 코치의 판단이 서버가 계산한 기준과 어긋나지 않는가 (탄수화물·지방·칼로리 과다는 숫자로 정해진다) */
+export function mealFlagsConsistent(flags: readonly string[], checks: ReturnType<typeof mealChecks>): boolean {
+  return (['carbs_high', 'fat_high', 'kcal_high'] as const).every((f) => !flags.includes(f) || checks[f]);
+}
+
 export function sanitizeMealFeedback(ai: z.infer<typeof aiMealSchema>): MealFeedback {
   const flags = [...new Set(ai.flags)].filter((f): f is MealFlag => (MEAL_FLAGS as readonly string[]).includes(f));
   const note = ai.note.replace(/\s+/g, ' ').trim().slice(0, 140);
@@ -400,17 +474,6 @@ interface MealForCoach {
   local_date: string;
   meal_slot: string;
   eaten_at: Date;
-}
-
-/** 개발용(AI_MOCK): 규칙만으로 만든 한마디 */
-function mockMealFeedback(meal: { carbs_g: number; protein_g: number; kcal: number }, targets: { carbs_g: number; kcal: number }, slot: string): MealFeedback {
-  if (meal.carbs_g >= targets.carbs_g * 0.45) {
-    return { level: 'adjust', flags: ['carbs_high'], note: `(모의) 탄수화물이 ${Math.round(meal.carbs_g)}g 으로 많았어요. 다음 끼니는 밥을 반 공기로 줄여 보세요.` };
-  }
-  if (slot !== 'snack' && meal.protein_g < 15) {
-    return { level: 'adjust', flags: ['protein_low'], note: `(모의) 단백질이 ${Math.round(meal.protein_g)}g 뿐이에요. 다음 끼니에 달걀이나 두부를 더해 보세요.` };
-  }
-  return { level: 'ok', flags: [], note: null };
 }
 
 /**
@@ -544,70 +607,76 @@ export class MealCoachService {
         const totals = sum(counted);
         const targets = { kcal: profile.target_kcal, ...macroTargetGrams(profile.target_kcal, ratioOf(profile)) };
 
-        let fb: MealFeedback | null;
-        if (config.gemini.mock) {
-          fb = mockMealFeedback(totals, targets, meal.meal_slot);
-        } else {
-          const day: DayTotalsRow = await dayTotals(pool, userId, meal.local_date);
-          const weight = await getLatestWeight(pool, userId, todayKst(clock.now()));
-          const ai = await askCoach({
-            userId,
-            kind: 'coach_meal',
-            task: 'coach_meal',
-            instruction: '다음은 사용자가 방금 기록한 끼니와 그날의 합계입니다. 규칙에 따라 살펴보세요.',
-            payload: {
-              profile: { sex: profile.sex, current_weight_kg: weight ?? profile.start_weight_kg, goal_type: profile.goal_type },
-              targets,
-              meal: {
-                slot: meal.meal_slot,
-                time: toKstTime(meal.eaten_at).slice(0, 5),
-                items: mine.items.map((it) => ({
-                  name: it.name,
-                  category: it.category,
-                  grams: it.grams,
-                  carbs_g: it.carbs_g,
-                  protein_g: it.protein_g,
-                  fat_g: it.fat_g,
-                  kcal: it.kcal,
-                })),
-                totals: { carbs_g: r1(totals.carbs_g), protein_g: r1(totals.protein_g), fat_g: r1(totals.fat_g), kcal: r1(totals.kcal) },
-                items_missing_grams: mine.items.length - counted.length,
-              },
-              day: {
-                meal_count: day.meal_count,
-                totals: { carbs_g: day.carbs_g, protein_g: day.protein_g, fat_g: day.fat_g, kcal: day.kcal },
-                remaining: {
-                  kcal: r1(targets.kcal - day.kcal),
-                  carbs_g: r1(targets.carbs_g - day.carbs_g),
-                  protein_g: r1(targets.protein_g - day.protein_g),
-                  fat_g: r1(targets.fat_g - day.fat_g),
-                },
-              },
-              other_meals: meals
-                .filter((m) => m.id !== mealId)
-                .map((m) => {
-                  const t = sum(m.items.filter((it) => it.grams !== null));
-                  return {
-                    slot: m.meal_slot,
-                    time: m.time_kst,
-                    items: m.items.map((it) => it.name),
-                    kcal: r1(t.kcal),
-                    carbs_g: r1(t.carbs_g),
-                    protein_g: r1(t.protein_g),
-                    fat_g: r1(t.fat_g),
-                  };
-                }),
+        const day: DayTotalsRow = await dayTotals(pool, userId, meal.local_date);
+        const weight = await getLatestWeight(pool, userId, todayKst(clock.now()));
+        const checks = mealChecks(totals, day, targets, meal.meal_slot);
+        const payload = {
+            profile: { sex: profile.sex, current_weight_kg: weight ?? profile.start_weight_kg, goal_type: profile.goal_type },
+            targets,
+            meal: {
+              slot: meal.meal_slot,
+              time: toKstTime(meal.eaten_at).slice(0, 5),
+              items: mine.items.map((it) => ({
+                name: it.name,
+                category: it.category,
+                grams: it.grams,
+                carbs_g: it.carbs_g,
+                protein_g: it.protein_g,
+                fat_g: it.fat_g,
+                kcal: it.kcal,
+              })),
+              totals: { carbs_g: r1(totals.carbs_g), protein_g: r1(totals.protein_g), fat_g: r1(totals.fat_g), kcal: r1(totals.kcal) },
+              items_missing_grams: mine.items.length - counted.length,
+              // 기준에 쓰는 비율과 판정은 서버가 계산해 준다
+              checks,
             },
-            responseSchema: MEAL_RESPONSE_SCHEMA,
-            validate: (raw) => {
-              const r = aiMealSchema.safeParse(raw);
-              return r.success ? r.data : null;
+            day: {
+              meal_count: day.meal_count,
+              totals: { carbs_g: day.carbs_g, protein_g: day.protein_g, fat_g: day.fat_g, kcal: day.kcal },
+              remaining: {
+                kcal: r1(targets.kcal - day.kcal),
+                carbs_g: r1(targets.carbs_g - day.carbs_g),
+                protein_g: r1(targets.protein_g - day.protein_g),
+                fat_g: r1(targets.fat_g - day.fat_g),
+              },
             },
-            priority: 'batch',
-            deadlineMs: config.gemini.coach.backgroundTimeoutMs,
-          });
-          fb = ai ? sanitizeMealFeedback(ai) : null;
-        }
+            other_meals: meals
+              .filter((m) => m.id !== mealId)
+              .map((m) => {
+                const t = sum(m.items.filter((it) => it.grams !== null));
+                return {
+                  slot: m.meal_slot,
+                  time: m.time_kst,
+                  items: m.items.map((it) => it.name),
+                  kcal: r1(t.kcal),
+                  carbs_g: r1(t.carbs_g),
+                  protein_g: r1(t.protein_g),
+                  fat_g: r1(t.fat_g),
+                };
+              }),
+        };
+        const facts = collectFacts(payload);
+        const ai = await askCoach({
+          userId,
+          kind: 'coach_meal',
+          task: 'coach_meal',
+          instruction: '다음은 사용자가 방금 기록한 끼니와 그날의 합계입니다. 규칙에 따라 살펴보세요.',
+          payload,
+          responseSchema: MEAL_RESPONSE_SCHEMA,
+          validate: (raw) => {
+            const r = aiMealSchema.safeParse(raw);
+            if (!r.success) return null;
+            // 숫자로 정해지는 판정이 서버 계산과 어긋나거나, 문장에 입력에 없는 숫자를 썼으면 버린다
+            if (!mealFlagsConsistent(r.data.flags, checks)) {
+              console.warn(`[coach] coach_meal 판정이 계산과 다름: ${r.data.flags.join(',')}`);
+              return null;
+            }
+            return grounded('coach_meal', r.data.note, withFacts(facts, { g: [r.data.fiber_g_estimate ?? 0] })) ? r.data : null;
+          },
+          priority: 'batch',
+          deadlineMs: config.gemini.coach.backgroundTimeoutMs,
+        });
+        const fb = ai ? sanitizeMealFeedback(ai) : null;
         await this.finish(userId, mealId, n, fb ? 'done' : 'failed', fb);
       } catch (err) {
         await this.finish(userId, mealId, n, 'failed', null).catch(() => undefined);
@@ -657,6 +726,20 @@ const aiWorkoutSchema = z.object({
   note: z.string().trim().min(1).max(600),
 });
 
+/** 운동 기록에서 바로 나오는 값: 종목별 세트 수, 시간으로 적은 세트의 분 */
+function workoutDerivedFacts(record: Record<string, unknown>): Partial<Facts> {
+  const sets: number[] = [];
+  const minutes: number[] = [];
+  for (const ex of Array.isArray(record.exercises) ? (record.exercises as Array<{ sets?: unknown }>) : []) {
+    const list = Array.isArray(ex.sets) ? (ex.sets as Array<{ duration_sec?: unknown }>) : [];
+    sets.push(list.length);
+    const sec = list.reduce((a, x) => a + (typeof x.duration_sec === 'number' ? x.duration_sec : 0), 0);
+    if (sec > 0) minutes.push(sec / 60);
+    for (const x of list) if (typeof x.duration_sec === 'number') minutes.push(x.duration_sec / 60);
+  }
+  return { 세트: sets, 분: minutes };
+}
+
 /** AI 가 정한 소모 칼로리를 공식 값의 0.6~1.6배 안으로 자른다 (10kcal 단위) */
 export function clampWorkoutKcal(aiKcal: number, ruleKcal: number): number {
   const lo = Math.round((ruleKcal * 0.6) / 10) * 10;
@@ -670,7 +753,6 @@ export function clampWorkoutKcal(aiKcal: number, ruleKcal: number): number {
  */
 export async function workoutCoach(userId: string, payload: unknown, ruleKcal: number): Promise<WorkoutCoachResult | null> {
   if (!coachUsable()) return null;
-  if (config.gemini.mock) return { kcal: ruleKcal, intensity: 'moderate', note: '(모의) 오늘 운동을 정리했어요.' };
   if ((await usedToday(userId, 'coach_workout')) >= config.gemini.coach.workoutSummaryDailyLimit) return null;
   const ai = await askCoach({
     userId,
@@ -681,7 +763,12 @@ export async function workoutCoach(userId: string, payload: unknown, ruleKcal: n
     responseSchema: WORKOUT_RESPONSE_SCHEMA,
     validate: (raw) => {
       const r = aiWorkoutSchema.safeParse(raw);
-      return r.success ? r.data : null;
+      if (!r.success) return null;
+      // 문장의 숫자는 기록(세트·볼륨·시간)이나 화면에 보여 줄 소모 칼로리(범위로 자른 값)여야 한다.
+      // 공식 값(rule)은 화면에 보이는 값과 다를 수 있으므로 사실로 치지 않는다.
+      const { rule: _rule, ...record } = (payload ?? {}) as Record<string, unknown>;
+      const facts = withFacts(collectFacts(record), { kcal: [clampWorkoutKcal(r.data.kcal, ruleKcal)] }, workoutDerivedFacts(record));
+      return grounded('coach_workout', r.data.note, facts, ['kcal', 'kg', '%', '세트', '분']) ? r.data : null;
     },
     priority: 'interactive',
     deadlineMs: config.gemini.coach.timeoutMs,

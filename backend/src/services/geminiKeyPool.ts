@@ -146,7 +146,6 @@ export interface KeyStatus {
 
 interface Ticket {
   priority: Priority;
-  seq: number;
 }
 
 /** API 키 지문: 원문을 복원할 수 없는 SHA-256 앞 12자리 */
@@ -193,7 +192,6 @@ export class GeminiKeyPool {
   private readonly now: () => number;
   private loaded: Promise<void> | null = null;
   private seq = 0;
-  private ticketSeq = 0;
   private readonly queue: Ticket[] = [];
   private waiters = new Set<() => void>();
 
@@ -228,10 +226,6 @@ export class GeminiKeyPool {
 
   get size(): number {
     return this.keys.length;
-  }
-
-  get queueLength(): number {
-    return this.queue.length;
   }
 
   /** 오늘 사용량 복원 (최초 1회) */
@@ -489,7 +483,7 @@ export class GeminiKeyPool {
     const waitMs = Math.max(0, opts.waitMs ?? 0);
     if (waitMs === 0 || this.isExhausted(priority) || this.queue.length >= this.opts.maxQueue) return null;
 
-    const ticket: Ticket = { priority, seq: this.ticketSeq++ };
+    const ticket: Ticket = { priority };
     this.enqueue(ticket);
     const until = this.now() + waitMs;
     try {

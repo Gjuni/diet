@@ -11,7 +11,11 @@ describe('영양 계산 (백엔드/DB 와 같은 값)', () => {
   it('먹은 양 기준 입력 → 100g당 환산', () => {
     expect(per100FromTotal(30, 200)).toBe(15);
     expect(per100Valid({ carbs: 50, protein: 30, fat: 20 })).toBe(true);
-    expect(per100Valid({ carbs: 50, protein: 30, fat: 21 })).toBe(false);
+    // 영양성분표의 반올림 여유(105)까지는 받는다: 1봉지 18.5g 에 탄 14 + 단 2 + 지 2.6g → 100g당 100.6g
+    expect(per100Valid({ carbs: 75.7, protein: 10.8, fat: 14.1 })).toBe(true);
+    expect(per100Valid({ carbs: 50, protein: 30, fat: 25.1 })).toBe(false);
+    // 100g당 열량을 따로 알면 그 값으로 계산한다
+    expect(itemNutrition(18.5, { carbs: 75.7, protein: 10.8, fat: 14.1, kcal: 459.5 })!.kcal).toBe(85);
   });
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkoutSession } from '../api/types';
 import { clockText } from './fit/WorkoutTimer';
-import { choseong, findExerciseByName, matchScore, sessionLine, sessionSummary, setText, suggestExercises } from './fit/workoutUtil';
+import { choseong, findExerciseByName, matchScore, sessionLine, setText, suggestExercises } from './fit/workoutUtil';
 import { CATEGORY_PALETTE, categoryColor } from './money/moneyUtil';
 
 describe('카테고리 색', () => {
@@ -25,14 +25,6 @@ describe('운동 세트 표기', () => {
     expect(setText('duration', { set_no: 1, weight_kg: null, reps: null, duration_sec: 1800 })).toBe('30분');
   });
 
-  it('세션 요약: 세트가 모두 같으면 그대로, 다르면 "외"', () => {
-    const base = { id: 1, performed_at: '', time_kst: '', local_date: '', memo: null, volume_kg: 0 };
-    const exercise = { id: 1, name: '스쿼트', measure: 'weight_reps' as const, deleted: false, category_id: 1, category_name: '하체' };
-    const same: WorkoutSession = { ...base, exercise, sets: [1, 2, 3].map((n) => ({ set_no: n, weight_kg: 60, reps: 10, duration_sec: null })) };
-    expect(sessionSummary(same)).toBe('3세트, 60kg × 10회');
-    const mixed: WorkoutSession = { ...same, sets: [...same.sets, { set_no: 4, weight_kg: 65, reps: 8, duration_sec: null }] };
-    expect(sessionSummary(mixed)).toBe('4세트, 60kg × 10회 외');
-  });
 });
 
 describe('종목 찾기 (운동 기록의 종목 추가 칸)', () => {

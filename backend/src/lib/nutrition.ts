@@ -2,6 +2,8 @@
  * 영양 계산
  *  - 섭취 매크로(g) = 섭취 g / 100 × 100g당 값  (소수 첫째 자리 반올림)
  *  - kcal = 탄수화물 g × 4 + 단백질 g × 4 + 지방 g × 9  (반올림된 매크로 기준)
+ *  - 100g당 열량을 따로 아는 음식(영양성분표의 표기 열량, 술)은 그 값으로 계산한다: kcal = 섭취 g / 100 × 100g당 kcal
+ *    (4·4·9 공식은 알코올(1g = 7kcal)을 세지 못하고, 식이섬유·당알코올이 많으면 표기 열량과 어긋난다)
  *
  * DB 의 GENERATED 컬럼(meal_items.carbs_g/.../kcal)과 "완전히 같은 값"이 나오도록
  * 부동소수점 대신 0.1 단위 정수 연산으로 계산한다.
@@ -30,7 +32,18 @@ export interface Per100g {
   carbs: number;
   protein: number;
   fat: number;
+  /**
+   * 100g당 열량(kcal)을 따로 아는 경우: 영양성분표의 표기 열량, 술처럼 탄·단·지 밖의 열량이 있는 음식.
+   * 없으면(null / 생략) 탄×4 + 단×4 + 지×9 로 계산한다.
+   */
+  kcal?: number | null;
 }
+
+/** 100g당 열량의 상한 (순수한 지방이 900kcal. 표의 반올림 여유를 둔다) */
+export const MAX_KCAL_PER_100 = 950;
+/** 알코올 1g 의 열량, 알코올의 밀도(g/ml) */
+export const KCAL_PER_G_ALCOHOL = 7;
+export const ALCOHOL_G_PER_ML = 0.789;
 
 export interface MacroTotals {
   carbs_g: number;
@@ -56,17 +69,6 @@ function macroTenths(grams: number, per100: number): number {
   return Math.floor((G * P + 500) / 1000);
 }
 
-/** 섭취 매크로 g. grams 가 null 이면 null */
-export function macroGrams(grams: number | null, per100: number): number | null {
-  if (grams === null) return null;
-  return macroTenths(grams, per100) / 10;
-}
-
-/** kcal = C×4 + P×4 + F×9 */
-export function kcalFromMacros(carbsG: number, proteinG: number, fatG: number): number {
-  return (toTenths(carbsG) * 4 + toTenths(proteinG) * 4 + toTenths(fatG) * 9) / 10;
-}
-
 /** 음식 1개의 실제 섭취량. g 미입력이면 모두 null */
 export function itemNutrition(grams: number | null, per100: Per100g): MacroTotals | null {
   if (grams === null) return null;
@@ -77,63 +79,39 @@ export function itemNutrition(grams: number | null, per100: Per100g): MacroTotal
     carbs_g: c / 10,
     protein_g: p / 10,
     fat_g: f / 10,
-    kcal: (c * 4 + p * 4 + f * 9) / 10,
+    kcal: kcalTenths(grams, per100, c, p, f) / 10,
   };
 }
 
-export interface DailyTotals extends MacroTotals {
-  /** g 이 없어 합계에서 빠진 항목 수 */
-  items_missing_grams: number;
-  item_count: number;
-}
-
-/** 일일 합계: g 미입력 항목은 빼고, 몇 개가 빠졌는지 함께 돌려준다 */
-export function sumItems(items: Array<{ grams: number | null; per100: Per100g }>): DailyTotals {
-  let c = 0;
-  let p = 0;
-  let f = 0;
-  let missing = 0;
-  for (const it of items) {
-    if (it.grams === null) {
-      missing += 1;
-      continue;
-    }
-    c += macroTenths(it.grams, it.per100.carbs);
-    p += macroTenths(it.grams, it.per100.protein);
-    f += macroTenths(it.grams, it.per100.fat);
-  }
-  return {
-    carbs_g: c / 10,
-    protein_g: p / 10,
-    fat_g: f / 10,
-    kcal: (c * 4 + p * 4 + f * 9) / 10,
-    items_missing_grams: missing,
-    item_count: items.length,
-  };
+/** 음식 1개의 kcal (0.1 단위 정수). 100g당 열량을 따로 알면 그 값으로, 아니면 4·4·9 */
+function kcalTenths(grams: number, per100: Per100g, c: number, p: number, f: number): number {
+  return per100.kcal === null || per100.kcal === undefined ? c * 4 + p * 4 + f * 9 : macroTenths(grams, per100.kcal);
 }
 
 /**
- * 100g당 값 정규화: 0.1 단위 반올림, 음수 금지, 합계 ≤ 100 보장
- * (반올림으로 100.1 이 되는 경우 가장 큰 값에서 초과분을 뺀다)
+ * 100g당 탄수화물 + 단백질 + 지방 합계의 상한.
+ * 물리적으로는 100g 을 넘을 수 없지만, 영양성분표는 값을 반올림해 적기 때문에 표의 숫자를 그대로 옮기면
+ * 조금 넘는 일이 있다 (예: 1봉지 18.5g 에 탄 14 + 단 2 + 지 2.6 = 18.6g → 100g당 100.6g).
+ * 표에 적힌 값을 고치지 않고 담을 수 있게 5g 의 여유를 둔다. (DB 의 meal_items_macro_sum 과 같은 값)
+ * AI 가 음식을 보고 추정한 값에는 이 여유를 주지 않는다 (foodAnalysis: 100 초과면 다시 시킨다).
  */
+export const MAX_MACRO_SUM_PER_100 = 105;
+
+/** 100g당 값 정규화: 0.1 단위 반올림, 음수 금지. 따로 아는 열량(kcal)이 있으면 그것도 함께 */
 export function normalizePer100(v: Per100g): Per100g {
-  const t = {
-    carbs: Math.max(0, toTenths(v.carbs)),
-    protein: Math.max(0, toTenths(v.protein)),
-    fat: Math.max(0, toTenths(v.fat)),
+  return {
+    carbs: Math.max(0, toTenths(v.carbs)) / 10,
+    protein: Math.max(0, toTenths(v.protein)) / 10,
+    fat: Math.max(0, toTenths(v.fat)) / 10,
+    ...(v.kcal === null || v.kcal === undefined ? {} : { kcal: Math.max(0, toTenths(v.kcal)) / 10 }),
   };
-  const excess = t.carbs + t.protein + t.fat - 1000;
-  if (excess > 0 && excess <= 3) {
-    const key = (Object.keys(t) as Array<keyof Per100g>).reduce((a, b) => (t[a] >= t[b] ? a : b));
-    t[key] -= excess;
-  }
-  return { carbs: t.carbs / 10, protein: t.protein / 10, fat: t.fat / 10 };
 }
 
 export function isValidPer100(v: Per100g): boolean {
   const vals = [v.carbs, v.protein, v.fat];
   if (vals.some((x) => !Number.isFinite(x) || x < 0)) return false;
-  return toTenths(v.carbs) + toTenths(v.protein) + toTenths(v.fat) <= 1000;
+  if (v.kcal !== null && v.kcal !== undefined && (!Number.isFinite(v.kcal) || v.kcal < 0 || v.kcal > MAX_KCAL_PER_100)) return false;
+  return toTenths(v.carbs) + toTenths(v.protein) + toTenths(v.fat) <= MAX_MACRO_SUM_PER_100 * 10;
 }
 
 // -----------------------------------------------------------------------------

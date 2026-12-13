@@ -184,6 +184,18 @@ video {
   letter-spacing: -0.02em;
 }
 
+/* 아이콘이 어디로 가는지 알려 주는 말. 지금 대시보드에 있으면 공간 색으로 강조한다 */
+.topbar__home-label {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--color-text-sub);
+}
+
+.topbar__home[aria-current='page'] .topbar__home-label {
+  color: var(--color-text);
+}
+
 .page {
   flex: 1;
   display: flex;

@@ -28,6 +28,7 @@ export interface MealItemRow {
   carbs_per_100g: number;
   protein_per_100g: number;
   fat_per_100g: number;
+  kcal_per_100g: number | null;
   note: string | null;
   carbs_g: number | null;
   protein_g: number | null;
@@ -48,7 +49,7 @@ export interface NewItem {
 }
 
 const ITEM_COLUMNS = `id, meal_id, position, name, category, grams, grams_source, grams_confidence,
-  carbs_per_100g, protein_per_100g, fat_per_100g, note, carbs_g, protein_g, fat_g, kcal, created_at`;
+  carbs_per_100g, protein_per_100g, fat_per_100g, kcal_per_100g, note, carbs_g, protein_g, fat_g, kcal, created_at`;
 
 export function serializeItem(r: MealItemRow) {
   return {
@@ -61,7 +62,8 @@ export function serializeItem(r: MealItemRow) {
     grams_confidence: r.grams_confidence,
     /** g 미입력 → "g 입력 필요" 배지, 일일 합계에서 제외 */
     needs_grams: r.grams === null,
-    per_100g: { carbs: r.carbs_per_100g, protein: r.protein_per_100g, fat: r.fat_per_100g },
+    /** kcal: 100g당 열량을 따로 아는 경우(표기 열량, 술). null 이면 탄·단·지로 계산한 값을 쓴다 */
+    per_100g: { carbs: r.carbs_per_100g, protein: r.protein_per_100g, fat: r.fat_per_100g, kcal: r.kcal_per_100g },
     carbs_g: r.carbs_g,
     protein_g: r.protein_g,
     fat_g: r.fat_g,
@@ -128,7 +130,7 @@ export async function findOwnItem(db: Db, userId: string, itemId: string) {
   return queryOne<MealItemRow & { local_date: string; user_id: string }>(
     db,
     `SELECT mi.id, mi.meal_id, mi.position, mi.name, mi.category, mi.grams, mi.grams_source, mi.grams_confidence,
-            mi.carbs_per_100g, mi.protein_per_100g, mi.fat_per_100g, mi.note,
+            mi.carbs_per_100g, mi.protein_per_100g, mi.fat_per_100g, mi.kcal_per_100g, mi.note,
             mi.carbs_g, mi.protein_g, mi.fat_g, mi.kcal, mi.created_at, m.local_date, m.user_id
        FROM meal_items mi JOIN meals m ON m.id = mi.meal_id
       WHERE mi.id = $1 AND m.user_id = $2
@@ -140,13 +142,13 @@ export async function findOwnItem(db: Db, userId: string, itemId: string) {
 export function preparePer100(v: Per100g): Per100g {
   const n = normalizePer100(v);
   if (!isValidPer100(n)) {
-    throw badRequest('100g당 탄수화물·단백질·지방의 합은 100g 을 넘을 수 없습니다.', 'INVALID_MACROS');
+    throw badRequest('100g당 영양값이 맞지 않습니다 (탄수화물·단백질·지방의 합은 100g, 열량은 950kcal 을 넘을 수 없습니다).', 'INVALID_MACROS');
   }
   return n;
 }
 
-export async function insertItems(db: Db, mealId: string, items: NewItem[], mealSource: 'ai' | 'manual', startPosition = 0) {
-  let pos = startPosition;
+export async function insertItems(db: Db, mealId: string, items: NewItem[], mealSource: 'ai' | 'manual') {
+  let pos = 0;
   for (const it of items) {
     const per = preparePer100(it.per_100g);
     const grams = it.grams === null ? null : Math.round(it.grams * 10) / 10;
@@ -154,8 +156,8 @@ export async function insertItems(db: Db, mealId: string, items: NewItem[], meal
     await query(
       db,
       `INSERT INTO meal_items (meal_id, position, name, category, grams, grams_source, grams_confidence,
-                               carbs_per_100g, protein_per_100g, fat_per_100g, note, ai_raw)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+                               carbs_per_100g, protein_per_100g, fat_per_100g, note, ai_raw, kcal_per_100g)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
       [
         mealId,
         pos++,
@@ -169,6 +171,7 @@ export async function insertItems(db: Db, mealId: string, items: NewItem[], meal
         per.fat,
         it.note?.trim() || null,
         it.ai_raw ? JSON.stringify(it.ai_raw) : null,
+        per.kcal ?? null,
       ],
     );
   }
