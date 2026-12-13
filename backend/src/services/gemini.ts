@@ -8,8 +8,8 @@ import { GeminiKeyPool, type KeyLease, type Priority, type QuotaKind } from './g
  * Gemini 호출 계층 (키 풀 + 스트리밍 + failover + hedging)
  *
  *  1) 키 풀에서 가장 여유 있는 키를 빌린다 (RPM/RPD/동시요청/쿨다운/소진 고려).
- *  2) streamGenerateContent(SSE)로 받는다. includeThoughts 로 추론 요약도 흘려받아
- *     "추론 중"에도 데이터가 오는지 감시한다 → stallTimeoutMs 동안 아무것도 안 오면 정체로 판단.
+ *  2) streamGenerateContent(SSE)로 받는다. 첫 데이터는 firstByteTimeoutMs 까지 기다리고,
+ *     데이터가 오기 시작한 뒤에는 stallTimeoutMs 동안 아무것도 안 오면 정체로 판단한다.
  *  3) 끊김/정체/잘림(MAX_TOKENS)/429/5xx/잘못된 키 → 즉시 다른 키로 처음부터 다시 요청(failover).
  *     (Gemini 는 이어받기(resume)를 지원하지 않으므로, 깨진 JSON 을 이어 붙이지 않고 새로 받는다)
  *     잘림이면 다음 시도는 thinking 을 낮추고 출력 한도를 늘린다.
@@ -86,7 +86,11 @@ export type GeminiPart =
 
 export interface GeminiRequest {
   /** 토큰 추정 보정용 요청 종류 */
-  kind?: 'analyze' | 'weekly';
+  kind?: 'analyze' | 'weekly' | 'coach';
+  /** 이 요청에만 쓸 모델 / 추론 수준 / 출력 한도 (없으면 사진 분석용 기본 설정) */
+  model?: string;
+  thinkingLevel?: string;
+  maxOutputTokens?: number;
   systemPrompt: string;
   parts: GeminiPart[];
   responseSchema: Record<string, unknown>;
@@ -114,6 +118,7 @@ export interface GeminiTuning {
   stream: boolean;
   streamThoughts: boolean;
   stallTimeoutMs: number;
+  firstByteTimeoutMs: number;
   hedgeAfterMs: number;
   hedgeMinBudgetRatio: number;
   maxLaunches: number;
@@ -199,12 +204,37 @@ export function getKeyPool(): GeminiKeyPool {
   return sharedPool;
 }
 
+let sharedCoachPool: GeminiKeyPool | null = null;
+
+/** 코치 전용 키 풀. GEMINI_COACH_API_KEYS 가 비어 있으면 사진 분석용 키 풀을 같이 쓴다. */
+export function getCoachKeyPool(): GeminiKeyPool {
+  const g = config.gemini;
+  if (g.coach.apiKeys.length === 0) return getKeyPool();
+  if (!sharedCoachPool) {
+    sharedCoachPool = new GeminiKeyPool(
+      g.coach.apiKeys,
+      {
+        rpmPerKey: g.rpmPerKey,
+        tpmPerKey: g.tpmPerKey,
+        rpdPerKey: g.rpdPerKey,
+        maxConcurrentPerKey: g.maxConcurrencyPerKey,
+        batchReserveRatio: g.batchReserveRatio,
+        quotaTimeZone: g.quotaTimeZone,
+        maxQueue: g.maxQueue,
+      },
+      config.isTest ? undefined : pgKeyUsageStore(),
+    );
+  }
+  return sharedCoachPool;
+}
+
 function defaultTuning(pool: GeminiKeyPool): GeminiTuning {
   const g = config.gemini;
   return {
     stream: g.stream,
     streamThoughts: g.streamThoughts,
     stallTimeoutMs: g.stallTimeoutMs,
+    firstByteTimeoutMs: g.firstByteTimeoutMs,
     hedgeAfterMs: g.hedgeAfterMs,
     hedgeMinBudgetRatio: g.hedgeMinBudgetRatio,
     maxLaunches: Math.min(6, Math.max(2, pool.size + 2)),
@@ -378,8 +408,9 @@ async function runOnce(
 
   const deadlineTimer = setTimeout(() => abort('timeout'), Math.max(1, deadlineAt - Date.now()));
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
-  // 추론 요약을 받지 않으면 첫 데이터까지 오래 걸릴 수 있으므로 첫 대기만 길게 잡는다
-  let firstWait = t.stream && t.streamThoughts ? t.stallTimeoutMs : Math.max(t.stallTimeoutMs, 25_000);
+  // 첫 데이터까지는 길게 기다린다: 응답 헤더조차 답이 다 만들어진 뒤에 오는 경우가 많다 (추론 요약을 켜도 같다).
+  // 여기서 stallTimeoutMs 로 끊으면 20초 걸리는 정상 요청을 15초에 버리고 다시 20초를 기다리게 된다.
+  let firstWait = Math.max(t.stallTimeoutMs, t.firstByteTimeoutMs);
   const bump = () => {
     clearTimeout(stallTimer);
     stallTimer = setTimeout(() => abort('stalled'), firstWait);
@@ -391,7 +422,8 @@ async function runOnce(
     onProgress();
   };
 
-  const { apiBase, model } = config.gemini;
+  const { apiBase } = config.gemini;
+  const model = req.model ?? config.gemini.model;
   const url = t.stream
     ? `${apiBase}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`
     : `${apiBase}/models/${encodeURIComponent(model)}:generateContent`;
@@ -444,7 +476,7 @@ async function runOnce(
     }
     return acc.finish();
   } catch (err) {
-    if (reason === 'stalled') throw new GeminiError('stalled', `no data for ${t.stallTimeoutMs}ms`);
+    if (reason === 'stalled') throw new GeminiError('stalled', 'no data (stalled)');
     if (reason === 'timeout') throw new GeminiError('timeout', 'deadline exceeded');
     if (reason === 'aborted') throw new GeminiError('aborted', 'aborted');
     if (err instanceof GeminiError) throw err;
@@ -485,7 +517,7 @@ function startAttempt(
       lease.release({ kind: 'success', latencyMs, tokensIn: r.tokensIn, tokensOut: r.tokensOut });
       return {
         ok: true,
-        result: { text: r.text, model: config.gemini.model, tokensIn: r.tokensIn, tokensOut: r.tokensOut, latencyMs, keyId: lease.keyId },
+        result: { text: r.text, model: req.model ?? config.gemini.model, tokensIn: r.tokensIn, tokensOut: r.tokensOut, latencyMs, keyId: lease.keyId },
       };
     },
     (e: unknown): AttemptOutcome => {
@@ -522,7 +554,10 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
   const onCallerAbort = () => parent.abort();
   if (deps.signal?.aborted) throw new GeminiError('aborted', 'aborted by caller');
   deps.signal?.addEventListener('abort', onCallerAbort, { once: true });
-  let mode: AttemptMode = { thinkingLevel: t.thinkingLevel, maxOutputTokens: t.maxOutputTokens };
+  let mode: AttemptMode = {
+    thinkingLevel: req.thinkingLevel ?? t.thinkingLevel,
+    maxOutputTokens: req.maxOutputTokens ?? t.maxOutputTokens,
+  };
   let launches = 0;
   let hedged = false;
   let lastError: GeminiError | null = null;
@@ -639,12 +674,22 @@ export function __resetGeminiStateForTests() {
   tokenRatio.clear();
   mediaResolutionDisabled = false;
   sharedPool = null;
+  sharedCoachPool = null;
 }
 
 const promptCache = new Map<string, string>();
 
+export type PromptName = 'food_analysis' | 'weekly_adjustment' | 'coach_persona' | 'coach_target' | 'coach_meal';
+
+/** 코치의 시스템 프롬프트 = 전담 코치의 성격·원칙(coach_persona) + 그때 할 일 */
+export function coachSystemPrompt(task: 'coach_target' | 'coach_meal' | 'weekly_adjustment'): string {
+  return `${loadPrompt('coach_persona')}
+
+${loadPrompt(task)}`;
+}
+
 /** prompts/<name>.md 를 읽는다 (시스템 프롬프트는 용도별로 파일을 분리) */
-export function loadPrompt(name: 'food_analysis' | 'weekly_adjustment'): string {
+export function loadPrompt(name: PromptName): string {
   let p = promptCache.get(name);
   if (!p) {
     p = fs.readFileSync(path.join(config.promptsDir, `${name}.md`), 'utf8');

@@ -24,6 +24,7 @@ import {
   listCategoryTree,
   loadSessionsForDate,
   MAX_SETS,
+  unmarkExercisedIfEmpty,
   updateCategory,
   updateExercise,
   updateSession,
@@ -190,14 +191,20 @@ workoutsRouter.patch('/sessions/:id', async (req, res) => {
   res.json({ session: result.session, moved_from: result.movedFrom });
 });
 
-/** DELETE /api/workouts/sessions/:id — 세션을 지워도 그날의 운동 여부는 자동으로 꺼지지 않는다. */
+/**
+ * DELETE /api/workouts/sessions/:id
+ * 그날 남은 세션이 없으면 운동 여부(daily_logs.exercised)도 끈다.
+ */
 workoutsRouter.delete('/sessions/:id', async (req, res) => {
   const { userId } = getAuth(req);
   const id = parseIdParam(req.params.id);
   const current = await findOwnSession(pool, userId, id);
   if (!current) throw notFound('운동 기록을 찾을 수 없습니다.');
   assertNotFuture(current.local_date);
-  await query(pool, `DELETE FROM workout_sessions WHERE id = $1 AND user_id = $2`, [id, userId]);
+  await withTransaction(async (db) => {
+    await query(db, `DELETE FROM workout_sessions WHERE id = $1 AND user_id = $2`, [id, userId]);
+    await unmarkExercisedIfEmpty(db, userId, current.local_date);
+  });
   res.json({ deleted: true });
 });
 

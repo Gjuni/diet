@@ -2,11 +2,11 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { config } from '../config.js';
 import { pool, query, queryOne, type Db } from '../db.js';
-import { bmrMifflin, round1, tdee, type MacroRatio } from '../lib/nutrition.js';
+import { minTargetKcal, round1, type MacroRatio } from '../lib/nutrition.js';
 import { addDays, ageOn, clock, kstStartOfDay, todayKst, weekStartOf } from '../lib/time.js';
 import { applyAdjustmentGuards, guardNotesText, type GuardNote } from './adjustmentGuard.js';
-import { GeminiError, generateJson, getKeyPool, loadPrompt, type GeminiDeps } from './gemini.js';
-import { ratioOf, type ProfileRow } from './profileService.js';
+import { coachSystemPrompt, GeminiError, generateJson, getCoachKeyPool, type GeminiDeps } from './gemini.js';
+import { energyOf, ratioOf, type ProfileRow } from './profileService.js';
 import { mean } from './statsCalc.js';
 import { workoutDailySums } from './workoutService.js';
 
@@ -28,8 +28,16 @@ export interface WeeklyInput {
   };
   current_target_kcal: number;
   current_macro_ratio: MacroRatio;
+  /** 사용자의 계획: 매주 하루 목표에서 줄일 폭 (0 = 줄이지 않음). 이번 주에 실제로 줄일지는 코치가 이 폭 안에서 정한다 */
+  plan: { weekly_reduction_kcal: number };
+  /** 이 아래로는 내리지 않는 최소 목표 */
+  min_target_kcal: number;
   bmr_kcal: number;
   tdee_estimate_kcal: number;
+  /** input = 사용자가 측정해 입력한 값, formula = 공식 추정치 */
+  energy_source: { bmr: 'input' | 'formula'; tdee: 'input' | 'formula' };
+  /** 최근 조정 이력 (오래된 주 → 지난주). 몇 주 연속으로 내렸는지 본다 */
+  recent_adjustments: Array<{ week_start: string; adjustment_kcal: number; status: string }>;
   last_week: WeekSummary;
   weekly_summary: WeekSummary[];
   missing_days_last_week: number;
@@ -164,7 +172,13 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
   );
   const currentWeight = latestWeight ?? fallbackWeight?.weight_kg ?? profile.start_weight_kg;
   const age = ageOn(profile.birth_date, today);
-  const bmr = bmrMifflin({ sex: profile.sex, weightKg: currentWeight, heightCm: profile.height_cm, age });
+  const energy = energyOf(profile, currentWeight, today);
+  const recentAdjustments = await query<{ week_start: string; adjustment_kcal: number; status: string }>(
+    db,
+    `SELECT week_start, adjustment_kcal, status FROM weekly_calorie_adjustments
+      WHERE user_id = $1 AND week_start < $2 ORDER BY week_start DESC LIMIT 6`,
+    [userId, weekStart],
+  );
 
   return {
     week_start: weekStart,
@@ -181,8 +195,12 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
     },
     current_target_kcal: profile.target_kcal,
     current_macro_ratio: ratioOf(profile),
-    bmr_kcal: Math.round(bmr),
-    tdee_estimate_kcal: Math.round(tdee(bmr, profile.activity_level)),
+    plan: { weekly_reduction_kcal: profile.weekly_reduction_kcal },
+    min_target_kcal: minTargetKcal(profile.sex, energy.bmr),
+    bmr_kcal: Math.round(energy.bmr),
+    tdee_estimate_kcal: Math.round(energy.tdee),
+    energy_source: { bmr: energy.bmrSource, tdee: energy.tdeeSource },
+    recent_adjustments: recentAdjustments.reverse(),
     last_week: weeks[3]!,
     weekly_summary: weeks,
     missing_days_last_week: weeks[3]!.missing_days,
@@ -256,8 +274,10 @@ export async function processUserWeekly(
   const input = await buildWeeklyInput(client, userId, weekStart);
   if (!input) return 'skipped';
 
-  const { mock, model } = config.gemini;
-  const pool_ = opts.deps?.pool ?? getKeyPool();
+  const { mock } = config.gemini;
+  // 주간 조정은 코치의 일이다: 코치용 키 풀과 모델(추론 수준 high), 코치의 원칙 위에서 판단한다
+  const coach = config.gemini.coach;
+  const pool_ = opts.deps?.pool ?? getCoachKeyPool();
   let ai: AiWeekly | null = null;
   let errorCode: string | null = null;
   let attempts = 0;
@@ -277,7 +297,7 @@ export async function processUserWeekly(
   } else if (pool_.size === 0) {
     errorCode = 'not_configured';
   } else {
-    const systemPrompt = loadPrompt('weekly_adjustment');
+    const systemPrompt = coachSystemPrompt('weekly_adjustment');
     const started = Date.now();
     // 1회 + 응답 검증 실패 시 1회 재시도 (키 문제/끊김은 generateJson 이 다른 키로 처리)
     for (let i = 0; i < 2 && !ai; i++) {
@@ -286,17 +306,20 @@ export async function processUserWeekly(
           {
             kind: 'weekly',
             priority: 'batch',
+            model: coach.model,
+            thinkingLevel: coach.thinkingLevel,
+            maxOutputTokens: coach.maxOutputTokens,
             systemPrompt,
             parts: [
               {
-                text: `다음은 사용자의 최근 4주 기록입니다. 규칙에 따라 이번 주 목표 칼로리를 정하세요.
+                text: `다음은 사용자의 최근 4주 기록과 사용자가 정해 둔 계획입니다. 규칙에 따라 이번 주 목표 칼로리를 정하세요.
 
 ${JSON.stringify(input)}`,
               },
             ],
             responseSchema: WEEKLY_RESPONSE_SCHEMA as unknown as Record<string, unknown>,
           },
-          opts.deps,
+          { ...opts.deps, pool: pool_ },
         );
         attempts += r.attempts;
         tokensIn = (tokensIn ?? 0) + (r.tokensIn ?? 0);
@@ -325,12 +348,7 @@ ${JSON.stringify(input)}`,
     const p = await queryOne<ProfileRow>(client, `SELECT * FROM user_profiles WHERE user_id = $1 FOR UPDATE`, [userId]);
     if (!p) return 'skipped' as const;
     const prevRatio = ratioOf(p);
-    const bmr = bmrMifflin({
-      sex: p.sex,
-      weightKg: input.profile.current_weight_kg,
-      heightCm: p.height_cm,
-      age: ageOn(p.birth_date, todayKst(now)),
-    });
+    const bmr = energyOf(p, input.profile.current_weight_kg, todayKst(now)).bmr;
 
     let status: 'applied' | 'failed';
     let reason: string;
@@ -348,6 +366,8 @@ ${JSON.stringify(input)}`,
         missingDaysLastWeek: input.missing_days_last_week,
         prevMacroRatio: prevRatio,
         aiMacroRatio: ai.macro_ratio,
+        // 사용자가 정한 주간 감량 폭보다 많이 줄이지 않는다 (입력을 만든 뒤 바꿨을 수 있으니 최신 값으로)
+        maxReductionKcal: p.weekly_reduction_kcal,
       });
       status = 'applied';
       adjustment = g.adjustmentKcal;
@@ -403,7 +423,7 @@ ${JSON.stringify(input)}`,
       client,
       `INSERT INTO ai_usage_logs (user_id, kind, model, api_key_id, local_date, tokens_in, tokens_out, latency_ms, attempts, success, error_code)
        VALUES ($1, 'weekly', $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [userId, mock ? 'mock' : model, keyId, todayKst(now), tokensIn, tokensOut, latencyMs, Math.min(10, attempts), ai !== null, errorCode],
+      [userId, mock ? 'mock' : coach.model, keyId, todayKst(now), tokensIn, tokensOut, latencyMs, Math.min(10, attempts), ai !== null, errorCode],
     ).catch((err: Error) => console.error('[weekly] usage log 실패:', err.message));
   }
   return outcome;
@@ -439,7 +459,7 @@ export async function runWeeklyAdjustments(
 ): Promise<WeeklyRunSummary> {
   const now = opts.now ?? clock.now();
   const weekStart = weekStartOf(todayKst(now));
-  const keyPool = opts.deps?.pool ?? getKeyPool();
+  const keyPool = opts.deps?.pool ?? getCoachKeyPool();
   const summary: WeeklyRunSummary = {
     week_start: weekStart,
     locked: false,

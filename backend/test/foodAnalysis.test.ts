@@ -122,3 +122,41 @@ describe('runFoodAnalysis: 검증 재시도 / 키 풀 연동', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('영양성분표 사진 (from_label)', () => {
+  const LABEL = {
+    is_food: true,
+    items: [
+      {
+        from_label: true,
+        name: '영양성분표 식품',
+        category: '디저트/간식',
+        estimated_grams: 120,
+        grams_confidence: 'high',
+        per_100g: { carbs: 56.7, protein: 6.7, fat: 20 },
+        note: '총 120g, 표기 520kcal',
+      },
+    ],
+  };
+
+  it('표에서 읽은 항목은 from_label 이 true 이고, 총 내용량 기준 섭취량이 계산된다', () => {
+    const r = validateFoodAnalysis(LABEL);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.items[0]).toMatchObject({
+      from_label: true,
+      estimated_grams: 120,
+      grams_confidence: 'high',
+      nutrition: { carbs_g: 68, protein_g: 8, fat_g: 24, kcal: 520 },
+    });
+  });
+
+  it('from_label 이 없거나 null 이면 false (음식 사진 추정)', () => {
+    const r = validateFoodAnalysis(VALID);
+    expect(r.ok && r.value.items.every((it) => it.from_label === false)).toBe(true);
+    const withNull = structuredClone(LABEL);
+    (withNull.items[0] as { from_label: boolean | null }).from_label = null;
+    const n = validateFoodAnalysis(withNull);
+    expect(n.ok && n.value.items[0]!.from_label).toBe(false);
+  });
+});

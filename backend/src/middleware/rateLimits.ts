@@ -18,5 +18,6 @@ export const forgotLimiter = make(60 * 60_000, 10, '요청이 너무 많습니�
 export const refreshLimiter = make(15 * 60_000, 120, '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');
 export const passwordChangeLimiter = make(15 * 60_000, 10, '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');
 export const analyzeLimiter = make(60_000, 10, '분석 요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.');
+export const coachLimiter = make(60_000, 20, '추천 요청이 너무 잦습니다. 잠시 후 다시 시도해 주세요.');
 export const importLimiter = make(60 * 60_000, 20, '가져오기 요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');
 export const apiLimiter = make(60_000, 300, '요청이 너무 많습니다. 잠시 후 다시 시도해 주세요.');

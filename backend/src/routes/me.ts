@@ -13,6 +13,7 @@ import {
   getLatestWeight,
   getProfile,
   ratioOf,
+  saveTarget,
   serializeProfile,
   upsertProfile,
 } from '../services/profileService.js';
@@ -41,6 +42,26 @@ const profileSchema = z.object({
   macro_ratio: macroRatio.optional(),
   recalculate_target: z.boolean().optional(),
 });
+
+const kcalInt = (min: number, max: number, label: string) =>
+  z
+    .number({ message: `${label}을(를) 숫자로 입력해 주세요.` })
+    .int({ message: `${label}은(는) 정수로 입력해 주세요.` })
+    .min(min, { message: `${label}은(는) ${min.toLocaleString('ko-KR')} 이상이어야 합니다.` })
+    .max(max, { message: `${label}은(는) ${max.toLocaleString('ko-KR')} 이하여야 합니다.` });
+
+/** 목표 칼로리: 사용자가 정한 값. 기초대사량 / 활동대사량은 선택(없으면 null → 공식으로 계산) */
+export const targetSchema = z
+  .object({
+    target_kcal: kcalInt(800, 6000, '하루 목표 칼로리'),
+    weekly_reduction_kcal: kcalInt(0, 250, '주간 감량 칼로리'),
+    bmr_kcal: kcalInt(500, 5000, '기초대사량').nullable(),
+    tdee_kcal: kcalInt(500, 9000, '활동대사량').nullable(),
+  })
+  .refine((v) => v.bmr_kcal === null || v.tdee_kcal === null || v.tdee_kcal >= v.bmr_kcal, {
+    message: '활동대사량(하루 총 소비 칼로리)은 기초대사량보다 작을 수 없습니다.',
+    path: ['tdee_kcal'],
+  });
 
 const settingsSchema = z.object({ money_enabled: z.boolean({ message: 'money_enabled 는 true/false 여야 합니다.' }) });
 
@@ -83,6 +104,18 @@ meRouter.put('/profile', async (req, res) => {
   await withTransaction((db) =>
     upsertProfile(db, userId, body, { recalculateTarget: body.recalculate_target === true, today }),
   );
+  res.json(await buildMe(userId));
+});
+
+/**
+ * PUT /api/me/target — 하루 목표 칼로리 / 주간 감량 칼로리 / (선택) 기초대사량·활동대사량.
+ * 사용자가 정한 값을 그대로 저장한다. 권장 범위를 벗어났는지는 코치 추천(POST /api/coach/target-advice)이 알려 준다.
+ */
+meRouter.put('/target', async (req, res) => {
+  const { userId } = getAuth(req);
+  const body = parse(targetSchema, req.body);
+  const row = await saveTarget(pool, userId, body);
+  if (!row) throw badRequest('먼저 프로필을 입력해 주세요.', 'PROFILE_REQUIRED');
   res.json(await buildMe(userId));
 });
 

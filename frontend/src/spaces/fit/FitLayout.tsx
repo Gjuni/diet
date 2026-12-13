@@ -16,7 +16,7 @@ export function useFit(): FitCtx {
   return c;
 }
 
-/** 핏 공간의 틀: 하단 탭바(달력 / 운동 / 식단 촬영 / 통계). 입력 버튼은 짠 공간과 같은 자리에 둔다. */
+/** 핏 공간의 틀: 하단 탭바(달력 / 운동 / 식단 / 통계). 식단 버튼은 짠 공간의 입력 버튼과 같은 자리에 둔다. */
 export function FitLayout() {
   const { pathname } = useLocation();
   const [revision, setRevision] = useState(0);
@@ -35,7 +35,7 @@ export function FitLayout() {
           { to: '/fit/stats', label: '통계', icon: <IconChart /> },
         ]}
         action={
-          <Link to="/fit/meal/new" className="tabbar__action" aria-label="식단 기록 (사진 촬영)" aria-current={pathname === '/fit/meal/new' ? 'page' : undefined}>
+          <Link to="/fit/meal/new" className="tabbar__action" aria-label="식단 (오늘 섭취 보기, 사진으로 기록)" aria-current={pathname === '/fit/meal/new' ? 'page' : undefined}>
             <IconCamera size={28} />
           </Link>
         }

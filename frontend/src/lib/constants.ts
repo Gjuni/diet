@@ -38,7 +38,7 @@ export const GOAL_LABEL: Record<GoalType, string> = {
 
 export const CONFIDENCE_LABEL = { high: '정확도 높음', medium: '정확도 보통', low: '정확도 낮음' } as const;
 
-/** 클라이언트 리사이즈: 긴 변 1024px, JPEG 품질 0.8 (업로드 용량/지연 최소화) */
-export const IMAGE_MAX_EDGE = 1024;
+/** 클라이언트 리사이즈: 긴 변 1280px, JPEG 품질 0.8 (업로드 용량/지연 최소화. 영양성분표의 작은 글자가 읽힐 만큼은 남긴다) */
+export const IMAGE_MAX_EDGE = 1280;
 export const IMAGE_QUALITY = 0.8;
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;

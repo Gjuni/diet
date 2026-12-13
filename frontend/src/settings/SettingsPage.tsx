@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage, put } from '../api/client';
 import type { MacroRatio, MeResponse, Settings } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
@@ -9,15 +9,24 @@ import { useTheme, type ThemeChoice } from '../design/theme';
 import { ACTIVITY_LABEL, GOAL_LABEL } from '../lib/constants';
 import { n0, n1 } from '../lib/format';
 import { ImportSection } from './ImportSection';
+import { TargetSheet } from './TargetSheet';
 
-/** 설정: 프로필, 가계부 공간 켜기/끄기, 테마, 데이터 가져오기, 로그아웃, 탈퇴 */
+/** 설정: 프로필, 목표 칼로리, 가계부 공간 켜기/끄기, 테마, 데이터 가져오기, 로그아웃, 탈퇴 */
 export function SettingsPage() {
   const { me, setMe, reloadMe, logout, logoutAll, clearSession } = useAuth();
   const { choice, setChoice } = useTheme();
   const toast = useToast();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const [editing, setEditing] = useState(false);
+  // 가입 직후에는 ?edit=target 으로 들어와 목표 칼로리부터 정한다
+  const firstTarget = params.get('edit') === 'target';
+  const [editingTarget, setEditingTarget] = useState(firstTarget);
   const [deleting, setDeleting] = useState(false);
+  const closeTarget = () => {
+    setEditingTarget(false);
+    if (firstTarget) setParams({}, { replace: true });
+  };
   if (!me?.profile || !me.metrics) return null;
   const p = me.profile;
   const m = me.metrics;
@@ -54,12 +63,16 @@ export function SettingsPage() {
       >
         <Rows>
           <Row label="하루 목표 칼로리" value={`${n0(p.target_kcal)} kcal`} />
+          <Row label="주간 감량 칼로리" text={p.weekly_reduction_kcal === 0} value={p.weekly_reduction_kcal === 0 ? '줄이지 않음' : `${n0(p.weekly_reduction_kcal)} kcal`} />
           <Row label="현재 체중" value={`${n1(m.current_weight_kg)}kg`} />
           <Row label="목표 체중" value={`${n1(p.goal_weight_kg)}kg`} />
           <Row label="BMI" value={n1(m.bmi)} />
-          <Row label="기초대사량" value={`${n0(m.bmr)} kcal`} />
-          <Row label="활동대사량" value={`${n0(m.tdee)} kcal`} />
+          <Row label={m.bmr_source === 'input' ? '기초대사량 (직접 입력)' : '기초대사량'} value={`${n0(m.bmr)} kcal`} />
+          <Row label={m.tdee_source === 'input' ? '활동대사량 (직접 입력)' : '활동대사량'} value={`${n0(m.tdee)} kcal`} />
         </Rows>
+        <Button block onClick={() => setEditingTarget(true)}>
+          목표 칼로리 바꾸기
+        </Button>
         <p className="small sub">
           {p.sex === 'male' ? '남성' : '여성'}, 만 {m.age}세, {n1(p.height_cm)}cm, 활동 수준 {ACTIVITY_LABEL[p.activity_level].split(' (')[0]}, 목표 {GOAL_LABEL[p.goal_type]}
         </p>
@@ -140,13 +153,26 @@ export function SettingsPage() {
                 const r = await api<MeResponse>('/me/profile', { method: 'PUT', body: v });
                 setMe(r);
                 setEditing(false);
-                toast(v.recalculate_target ? `저장했어요. 하루 목표는 ${n0(r.profile!.target_kcal)} kcal 이에요` : '프로필을 저장했어요');
+                toast(v.recalculate_target ? `저장했어요. 하루 목표를 ${n0(r.profile!.target_kcal)} kcal 로 다시 계산했어요` : '프로필을 저장했어요');
               } catch (e) {
                 throw new Error(errorMessage(e));
               }
             }}
           />
         </BottomSheet>
+      )}
+      {editingTarget && (
+        <TargetSheet
+          profile={p}
+          metrics={m}
+          intro={firstTarget ? '입력해 주신 정보로 계산한 값을 넣어 두었어요. 그대로 저장하거나 원하는 값으로 바꿔 주세요.' : undefined}
+          onClose={closeTarget}
+          onSaved={(r) => {
+            setMe(r);
+            closeTarget();
+            toast(`하루 목표를 ${n0(r.profile!.target_kcal)} kcal 로 저장했어요`);
+          }}
+        />
       )}
       {deleting && (
         <DeleteAccountSheet

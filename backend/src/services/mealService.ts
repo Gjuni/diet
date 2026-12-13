@@ -2,8 +2,9 @@ import { query, queryOne, type Db } from '../db.js';
 import { badRequest } from '../lib/errors.js';
 import { isValidPer100, normalizePer100, type Category, type Per100g } from '../lib/nutrition.js';
 import { toKstIso, toKstTime, type MealSlot } from '../lib/time.js';
+import { COACH_COLUMNS, mealCoachView, type CoachColumns } from './mealCoachView.js';
 
-export interface MealRow {
+export interface MealRow extends CoachColumns {
   id: string;
   user_id: string;
   eaten_at: Date;
@@ -12,6 +13,8 @@ export interface MealRow {
   source: 'ai' | 'manual';
   created_at: Date;
 }
+
+const MEAL_COLUMNS = `id, user_id, eaten_at, local_date, meal_slot, source, created_at, ${COACH_COLUMNS}`;
 
 export interface MealItemRow {
   id: string;
@@ -77,6 +80,8 @@ export function serializeMeal(m: MealRow, items: MealItemRow[]) {
     local_date: m.local_date,
     meal_slot: m.meal_slot,
     source: m.source,
+    /** 코치의 한마디 (없으면 null). status 가 pending 이면 만드는 중이다 */
+    coach: mealCoachView(m),
     items: sorted.map(serializeItem),
   };
 }
@@ -89,7 +94,7 @@ async function itemsFor(db: Db, mealIds: string[]): Promise<MealItemRow[]> {
 export async function loadMealsForDate(db: Db, userId: string, date: string) {
   const meals = await query<MealRow>(
     db,
-    `SELECT id, user_id, eaten_at, local_date, meal_slot, source, created_at FROM meals
+    `SELECT ${MEAL_COLUMNS} FROM meals
       WHERE user_id = $1 AND local_date = $2 ORDER BY eaten_at, created_at`,
     [userId, date],
   );
@@ -109,7 +114,7 @@ export async function loadMealsForDate(db: Db, userId: string, date: string) {
 export async function findOwnMeal(db: Db, userId: string, mealId: string, forUpdate = false): Promise<MealRow | null> {
   return queryOne<MealRow>(
     db,
-    `SELECT id, user_id, eaten_at, local_date, meal_slot, source, created_at FROM meals
+    `SELECT ${MEAL_COLUMNS} FROM meals
       WHERE id = $1 AND user_id = $2 ${forUpdate ? 'FOR UPDATE' : ''}`,
     [mealId, userId],
   );

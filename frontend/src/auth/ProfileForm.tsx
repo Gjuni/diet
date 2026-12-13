@@ -35,18 +35,9 @@ export function ProfileForm({
   const [goalW, setGoalW] = useState(initial ? String(initial.goal_weight_kg) : '');
   const [activity, setActivity] = useState<ActivityLevel>(initial?.activity_level ?? 'light');
   const [goal, setGoal] = useState<GoalType>(initial?.goal_type ?? 'lose');
-  const [recalc, setRecalc] = useState(!initial);
+  const [recalc, setRecalc] = useState(false);
   const [errors, setErrors] = useState<{ birth?: string; height?: string; start?: string; goalW?: string; form?: string }>({});
   const [busy, setBusy] = useState(false);
-
-  const changedCalc =
-    !!initial &&
-    (sex !== initial.sex ||
-      birth !== initial.birth_date ||
-      num(height) !== initial.height_cm ||
-      num(start) !== initial.start_weight_kg ||
-      activity !== initial.activity_level ||
-      goal !== initial.goal_type);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -70,7 +61,8 @@ export function ProfileForm({
         goal_weight_kg: g,
         activity_level: activity,
         goal_type: goal,
-        recalculate_target: initial ? recalc || changedCalc : true,
+        // 목표 칼로리는 사용자가 정한 값이다. 고르지 않으면 몸 정보가 바뀌어도 그대로 둔다.
+        recalculate_target: initial ? recalc : true,
       });
     } catch (x) {
       setErrors({ form: (x as Error).message });
@@ -129,10 +121,10 @@ export function ProfileForm({
       </div>
       {showRecalc && initial && (
         <label className="check">
-          <input type="checkbox" checked={recalc || changedCalc} onChange={(e) => setRecalc(e.target.checked)} disabled={changedCalc} />
+          <input type="checkbox" checked={recalc} onChange={(e) => setRecalc(e.target.checked)} />
           <span>
-            바뀐 정보로 목표 칼로리 다시 계산하기
-            {changedCalc && <span className="sub small"> (계산에 쓰는 항목이 바뀌어 자동으로 다시 계산해요)</span>}
+            바뀐 정보로 목표 칼로리를 공식으로 다시 계산하기
+            <span className="sub small"> (고르지 않으면 정해 둔 목표를 그대로 둬요)</span>
           </span>
         </label>
       )}

@@ -1,32 +1,46 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../../api/client';
-import type { AnalysisJob, MealSlot } from '../../api/types';
-import { Button, Field, IconCamera, IconChevronLeft, IconEdit, IconImage, IconPlus, useToast } from '../../design';
+import { useApi } from '../../api/hooks';
+import type { AnalysisJob, DayResponse, MealItem, MealSlot } from '../../api/types';
+import { Button, Card, EmptyState, ErrorNotice, Field, IconButton, IconCamera, IconChevronLeft, IconEdit, IconImage, IconPlus, Loading, useToast } from '../../design';
 import { MAX_UPLOAD_BYTES, SLOT_LABEL, SLOTS } from '../../lib/constants';
 import { formatDateLong, isValidDate, isValidTime, kstIso, mealSlotForHour } from '../../lib/date';
 import { resizeFile } from '../../lib/image';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
 import { InAppCamera } from './InAppCamera';
+import { IntakeCard } from './IntakeCard';
 import { draftFromAnalysis, draftToPayload, emptyDraft, evaluateDraft, ItemEditor, type DraftItem } from './ItemEditor';
+import { EditItemSheet, MealCard } from './MealCard';
 
 type Stage = 'choose' | 'camera' | 'analyzing' | 'review';
 const FINAL = new Set(['succeeded', 'failed', 'canceled', 'expired']);
+/** 이보다 작은 JPEG 는 그대로 보낸다. 그 밖에는 올리기 전에 줄여서 업로드 시간을 아낀다. */
+const SEND_AS_IS_BYTES = 400_000;
+
+/** 앱 안 카메라(getUserMedia)는 HTTPS(또는 localhost)에서만 쓸 수 있다 */
+const inAppCameraSupported = () => window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
 
 /**
- * 식사 기록: [무음 카메라 | 앨범 | 직접 입력] → (사진이면) 서버 분석 작업 → 결과 확인·수정 → 저장
+ * 식단: 그날 먹은 것(섭취 합계)을 먼저 보여 주고, 바로 아래에서 사진 찍기 / 앨범 / 직접 입력으로 기록한다.
+ *  기록 흐름: (사진이면) 서버 분석 작업 → 결과 확인·수정 → 저장. 음식 사진과 영양성분표 사진을 모두 읽는다.
  *  - 사진은 메모리에서만 다루고 기기에 저장하지 않는다. 화면을 떠나면 참조를 버린다.
  *  - 분석 중에 떠나면 서버에 취소를 보내 임시 이미지를 즉시 파기하게 한다.
  */
 export function MealNewPage() {
   const { today, nowKst } = useServerTime();
-  const { changed } = useFit();
+  const { revision, changed } = useFit();
   const toast = useToast();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const paramDate = params.get('date') ?? undefined;
   const date = isValidDate(paramDate) && paramDate <= today ? paramDate : today;
+  /** 그날 기록 화면의 "식사 추가"로 들어온 경우: 저장하면 그 화면으로 돌아간다 */
+  const fromDayPage = isValidDate(paramDate) && paramDate <= today;
+
+  const day = useApi<DayResponse>(`/days/${date}`, [revision]);
+  const [editing, setEditing] = useState<MealItem | null>(null);
 
   const [stage, setStage] = useState<Stage>('choose');
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -68,10 +82,41 @@ export function MealNewPage() {
     if (!slotTouched && isValidTime(v)) setSlot(mealSlotForHour(Number(v.slice(0, 2))));
   };
 
+  /** 새 기록을 시작할 때: 먹은 시각과 끼니를 지금 기준으로 다시 맞춘다 */
+  const resetEntry = () => {
+    const now = date === today ? nowKst() : null;
+    setTime(now ? now.time : '12:00');
+    setSlot(mealSlotForHour(now ? now.hour : 12));
+    setSlotTouched(false);
+    setTried(false);
+    setSaveError(null);
+    setAnalysisError(null);
+    setJob(null);
+  };
+
+  const backToChoose = () => {
+    imageRef.current = null;
+    setPreviewUrl(null);
+    setDrafts([]);
+    setStage('choose');
+  };
+
   const startManual = () => {
+    resetEntry();
     setSource('manual');
     setDrafts([emptyDraft()]);
     setStage('review');
+  };
+
+  /**
+   * 사진 찍기: 앱 안 카메라를 쓸 수 있으면 그 화면으로, 아니면 바로 기기의 기본 카메라 앱을 연다.
+   * 기본 카메라는 누른 그 순간(사용자 동작 안)에 열어야 브라우저가 막지 않는다.
+   */
+  const nativeCameraOnly = cameraFailed || !inAppCameraSupported();
+  const openCamera = () => {
+    if (nativeCameraOnly) return nativeCamInput.current?.click();
+    resetEntry();
+    setStage('camera');
   };
 
   const runAnalysis = useCallback(async (blob: Blob) => {
@@ -83,7 +128,8 @@ export function MealNewPage() {
     try {
       const form = new FormData();
       form.append('image', blob, 'meal.jpg');
-      let { job: j } = await api<{ job: AnalysisJob }>('/meals/analyze', { method: 'POST', form, signal: ctrl.signal });
+      // wait: 분석이 그 안에 끝나면 결과가 이 응답에 바로 담겨 온다 (상태 조회 왕복을 줄인다)
+      let { job: j } = await api<{ job: AnalysisJob }>('/meals/analyze?wait=10', { method: 'POST', form, signal: ctrl.signal });
       jobIdRef.current = j.id;
       setJob(j);
       while (!FINAL.has(j.status)) {
@@ -93,7 +139,7 @@ export function MealNewPage() {
       jobIdRef.current = null; // 끝난 작업은 취소할 필요 없음
       if (j.status === 'succeeded' && j.result) {
         if (!j.result.is_food || j.result.items.length === 0) {
-          setAnalysisError('사진에서 음식을 찾지 못했어요. 다른 사진을 쓰거나 직접 입력해 주세요.');
+          setAnalysisError('사진에서 음식이나 영양성분표를 찾지 못했어요. 다른 사진을 쓰거나 직접 입력해 주세요.');
           return;
         }
         setSource('ai');
@@ -112,7 +158,7 @@ export function MealNewPage() {
   const acceptImage = useCallback(
     async (raw: Blob) => {
       try {
-        const jpeg = raw.type === 'image/jpeg' && raw.size < 1_500_000 ? raw : await resizeFile(raw);
+        const jpeg = raw.type === 'image/jpeg' && raw.size < SEND_AS_IS_BYTES ? raw : await resizeFile(raw);
         if (jpeg.size > MAX_UPLOAD_BYTES) {
           setAnalysisError('사진 용량이 10MB 를 넘어요. 더 작은 사진을 골라 주세요.');
           setStage('analyzing');
@@ -132,19 +178,25 @@ export function MealNewPage() {
   const onFileChosen = (ev: ChangeEvent<HTMLInputElement>) => {
     const file = ev.target.files?.[0];
     ev.target.value = ''; // 같은 파일 다시 선택 가능 + 참조 해제
-    if (file) void acceptImage(file);
+    if (!file) return;
+    resetEntry();
+    void acceptImage(file);
   };
 
   const onCameraFallback = useCallback(() => setCameraFailed(true), []);
-  const onCaptured = useCallback((jpeg: Blob) => void acceptImage(jpeg), [acceptImage]);
+  const onCaptured = useCallback(
+    (jpeg: Blob) => {
+      void acceptImage(jpeg);
+    },
+    [acceptImage],
+  );
 
   const cancelAnalysis = async () => {
     pollAbort.current?.abort();
     const id = jobIdRef.current;
     jobIdRef.current = null;
     if (id) await api(`/meals/analyze/${id}`, { method: 'DELETE' }).catch(() => undefined);
-    imageRef.current = null;
-    setStage('choose');
+    backToChoose();
   };
 
   const save = async () => {
@@ -167,7 +219,8 @@ export function MealNewPage() {
       });
       changed();
       toast('식사를 저장했어요');
-      navigate(`/fit/day/${date}`, { replace: true });
+      if (fromDayPage) navigate(`/fit/day/${date}`, { replace: true });
+      else backToChoose(); // 방금 저장한 것이 섭취 합계와 목록에 바로 보인다
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : errorMessage(err));
     } finally {
@@ -175,46 +228,74 @@ export function MealNewPage() {
     }
   };
 
+  const fromLabel = source === 'ai' && drafts.some((d) => d.fromLabel);
+  const dateLabel = date === today ? '오늘' : formatDateLong(date);
+
   return (
     <>
       <div className="page__head">
-        <Link to={`/fit/day/${date}`} className="icon-btn" aria-label="그날 기록으로 돌아가기">
-          <IconChevronLeft />
-        </Link>
+        {stage !== 'choose' ? (
+          <IconButton label="식단으로 돌아가기" onClick={() => (stage === 'analyzing' ? void cancelAnalysis() : backToChoose())}>
+            <IconChevronLeft />
+          </IconButton>
+        ) : fromDayPage ? (
+          <Link to={`/fit/day/${date}`} className="icon-btn" aria-label="그날 기록으로 돌아가기">
+            <IconChevronLeft />
+          </Link>
+        ) : null}
         <div className="grow">
-          <h1>식사 기록</h1>
-          <p className="small sub">{date === today ? '오늘' : formatDateLong(date)}</p>
+          <h1>{stage === 'choose' ? '식단' : '식사 기록'}</h1>
+          <p className="small sub">{dateLabel}</p>
         </div>
       </div>
 
       {/* 앨범 선택 (capture 없음 → 카메라 앱을 열지 않음) */}
       <input ref={albumInput} type="file" accept="image/*" hidden onChange={onFileChosen} />
-      {/* 앱 내 카메라를 못 쓸 때만: 기기 카메라 앱 */}
+      {/* 기기의 기본 카메라 앱 */}
       <input ref={nativeCamInput} type="file" accept="image/*" capture="environment" hidden onChange={onFileChosen} />
 
       {stage === 'choose' && (
         <div className="stack">
-          <button type="button" className="choice" onClick={() => setStage('camera')}>
-            <IconCamera size={28} />
-            <span>
-              <strong>사진 찍기</strong>
-              <span className="small sub">셔터음 없이 찍고, 갤러리에 남기지 않아요</span>
-            </span>
-          </button>
-          <button type="button" className="choice" onClick={() => albumInput.current?.click()}>
-            <IconImage size={28} />
-            <span>
-              <strong>앨범에서 고르기</strong>
-              <span className="small sub">이미 찍어 둔 음식 사진</span>
-            </span>
-          </button>
-          <button type="button" className="choice" onClick={startManual}>
-            <IconEdit size={28} />
-            <span>
-              <strong>직접 입력</strong>
-              <span className="small sub">사진 없이 이름과 영양값을 적어요</span>
-            </span>
-          </button>
+          {day.error && <ErrorNotice message={day.error} onRetry={day.reload} />}
+          {day.loading && <Loading />}
+          {day.data && (
+            <div className={day.stale ? 'is-stale' : undefined}>
+              <IntakeCard totals={day.data.totals} targets={day.data.targets} title={date === today ? '오늘 섭취' : '섭취'} />
+            </div>
+          )}
+
+          <div className="capture" aria-label="식사 기록하기">
+            <button type="button" className="capture__main" onClick={openCamera}>
+              <IconCamera size={32} />
+              <span>
+                <strong>사진 찍기</strong>
+                <span className="capture__desc">음식이나 영양성분표를 찍으면 칼로리와 탄단지를 적어 드려요</span>
+              </span>
+            </button>
+            <div className="grid-2">
+              <button type="button" className="capture__sub" onClick={() => albumInput.current?.click()}>
+                <IconImage size={22} />
+                앨범에서 고르기
+              </button>
+              <button type="button" className="capture__sub" onClick={startManual}>
+                <IconEdit size={22} />
+                직접 입력
+              </button>
+            </div>
+          </div>
+
+          {day.data && (
+            <section className="stack stack--tight" aria-label="먹은 것">
+              <h2>{date === today ? '오늘 먹은 것' : '먹은 것'}</h2>
+              {day.data.meals.length === 0 ? (
+                <Card>
+                  <EmptyState title="아직 기록한 식사가 없어요">위의 사진 찍기로 첫 끼니를 기록해 보세요.</EmptyState>
+                </Card>
+              ) : (
+                day.data.meals.map((m) => <MealCard key={m.id} meal={m} date={date} onEditItem={setEditing} />)
+              )}
+            </section>
+          )}
         </div>
       )}
 
@@ -223,24 +304,21 @@ export function MealNewPage() {
           <InAppCamera onCapture={onCaptured} onFallback={onCameraFallback} />
           {cameraFailed && (
             <div className="stack">
+              <Button variant="primary" block onClick={() => nativeCamInput.current?.click()}>
+                기본 카메라로 찍기
+              </Button>
               <Button block onClick={() => albumInput.current?.click()}>
                 앨범에서 고르기
-              </Button>
-              <Button block onClick={() => nativeCamInput.current?.click()}>
-                기본 카메라 앱 쓰기
               </Button>
               <p className="small sub">기본 카메라 앱은 기기 설정에 따라 셔터음이 나거나 사진이 갤러리에 남을 수 있어요.</p>
             </div>
           )}
-          <Button variant="ghost" onClick={() => setStage('choose')}>
-            다른 방법 고르기
-          </Button>
         </div>
       )}
 
       {stage === 'analyzing' && (
         <div className="stack">
-          {previewUrl && <img className="preview" src={previewUrl} alt="분석할 음식 사진" />}
+          {previewUrl && <img className="preview" src={previewUrl} alt="분석할 사진" />}
           {!analysisError ? (
             <div className="card">
               <div className="split">
@@ -264,7 +342,7 @@ export function MealNewPage() {
                 {analysisError}
               </p>
               <div className="grid-2">
-                <Button onClick={() => (imageRef.current ? void runAnalysis(imageRef.current) : setStage('choose'))}>다시 분석</Button>
+                <Button onClick={() => (imageRef.current ? void runAnalysis(imageRef.current) : backToChoose())}>다시 분석</Button>
                 <Button variant="primary" onClick={startManual}>
                   직접 입력
                 </Button>
@@ -276,7 +354,13 @@ export function MealNewPage() {
 
       {stage === 'review' && (
         <div className="stack">
-          {source === 'ai' && <p className="notice">AI 가 사진을 보고 추정한 값이에요. 이름, 먹은 양, 영양값을 확인하고 다르면 고쳐 주세요.</p>}
+          {source === 'ai' && (
+            <p className="notice">
+              {fromLabel
+                ? '영양성분표에서 읽은 값이에요. 먹은 양은 총 내용량으로 넣어 두었으니, 실제로 먹은 양(g)으로 고쳐 주세요.'
+                : 'AI 가 사진을 보고 추정한 값이에요. 이름, 먹은 양, 영양값을 확인하고 다르면 고쳐 주세요.'}
+            </p>
+          )}
           <div className="grid-2">
             <Field label="먹은 시각">
               <input className="input" type="time" value={time} onChange={(e) => onTimeChange(e.target.value)} />
@@ -323,6 +407,8 @@ export function MealNewPage() {
           </Button>
         </div>
       )}
+
+      {editing && <EditItemSheet item={editing} onClose={() => setEditing(null)} />}
     </>
   );
 }

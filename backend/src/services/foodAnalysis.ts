@@ -40,9 +40,10 @@ export const FOOD_RESPONSE_SCHEMA = {
             propertyOrdering: ['carbs', 'protein', 'fat'],
           },
           note: { type: 'STRING', nullable: true, description: '짧은 메모 (예: 밥 별도)' },
+          from_label: { type: 'BOOLEAN', description: '영양성분표에 인쇄된 숫자를 읽은 항목이면 true, 음식을 보고 추정했으면 false' },
         },
-        required: ['name', 'category', 'estimated_grams', 'grams_confidence', 'per_100g'],
-        propertyOrdering: ['name', 'category', 'estimated_grams', 'grams_confidence', 'per_100g', 'note'],
+        required: ['name', 'category', 'estimated_grams', 'grams_confidence', 'per_100g', 'from_label'],
+        propertyOrdering: ['from_label', 'name', 'category', 'estimated_grams', 'grams_confidence', 'per_100g', 'note'],
       },
     },
   },
@@ -50,7 +51,7 @@ export const FOOD_RESPONSE_SCHEMA = {
   propertyOrdering: ['is_food', 'items'],
 } as const;
 
-const USER_INSTRUCTION = '첨부한 사진 속 음식을 분석해, 지정된 JSON 형식으로만 답하세요.';
+const USER_INSTRUCTION = '첨부한 사진 속 음식(또는 영양성분표)을 분석해, 지정된 JSON 형식으로만 답하세요.';
 export const MAX_ITEMS = 10;
 const NAME_MAX = 15;
 
@@ -64,6 +65,7 @@ const rawItemSchema = z.object({
   grams_confidence: z.enum(['high', 'medium', 'low']),
   per_100g: z.object({ carbs: z.number(), protein: z.number(), fat: z.number() }),
   note: z.string().nullable().optional(),
+  from_label: z.boolean().nullable().optional(),
 });
 const rawResponseSchema = z.object({ is_food: z.boolean(), items: z.array(rawItemSchema) });
 
@@ -74,6 +76,8 @@ export interface AnalyzedItem {
   grams_confidence: 'high' | 'medium' | 'low';
   per_100g: Per100g;
   note: string | null;
+  /** 영양성분표(제품 뒷면 표)의 숫자를 읽은 항목. false 면 음식 사진을 보고 추정한 값 */
+  from_label: boolean;
   /** estimated_grams 기준 섭취량 (g 이 null 이면 null) */
   nutrition: MacroTotals | null;
   /** 저장 시 meal_items.ai_raw 로 보관할 AI 원본 항목 */
@@ -124,6 +128,7 @@ export function validateFoodAnalysis(raw: unknown): ValidationResult {
       grams_confidence: grams === null ? 'low' : it.grams_confidence,
       per_100g: per100,
       note: it.note?.trim().slice(0, 200) || null,
+      from_label: it.from_label === true,
       nutrition: itemNutrition(grams, per100),
       ai_raw: it as unknown as Record<string, unknown>,
     });
@@ -210,7 +215,7 @@ export interface FoodAnalysisRun {
 }
 
 /**
- * 음식 사진 1장 분석 (DB 와 무관한 순수 실행부).
+ * 음식 사진(또는 영양성분표 사진) 1장 분석 (DB 와 무관한 순수 실행부).
  *  - 키 풀 / 스트리밍 / failover / hedging 은 generateJson 이 담당
  *  - 응답 JSON 이 스키마·값 범위 검증에 실패하면 1회 더 요청 (그래도 실패하면 수동 입력 안내)
  */

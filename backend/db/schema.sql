@@ -94,6 +94,23 @@ CREATE TABLE IF NOT EXISTS user_profiles (
 CREATE OR REPLACE TRIGGER trg_user_profiles_updated_at
   BEFORE UPDATE ON user_profiles FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- 목표 칼로리는 사용자가 직접 정한다. 아래 값은 그 계획과, 공식 대신 쓸 사용자 측정값이다.
+--   weekly_reduction_kcal : 매주 월요일 하루 목표에서 줄일 폭 (0 = 줄이지 않음). 실제 적용 폭은 코치(AI)가 이 값 이내에서 정한다.
+--   bmr_kcal_input        : 사용자가 입력한 기초대사량 (NULL = Mifflin-St Jeor 공식)
+--   tdee_kcal_input       : 사용자가 입력한 활동대사량 = 하루 총 소비 칼로리 (NULL = 기초대사량 × 활동 계수)
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS weekly_reduction_kcal integer NOT NULL DEFAULT 0;
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS bmr_kcal_input integer;
+ALTER TABLE user_profiles ADD COLUMN IF NOT EXISTS tdee_kcal_input integer;
+ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS user_profiles_weekly_reduction;
+ALTER TABLE user_profiles ADD CONSTRAINT user_profiles_weekly_reduction CHECK (weekly_reduction_kcal BETWEEN 0 AND 250);
+ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS user_profiles_bmr_input;
+ALTER TABLE user_profiles ADD CONSTRAINT user_profiles_bmr_input CHECK (bmr_kcal_input IS NULL OR bmr_kcal_input BETWEEN 500 AND 5000);
+ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS user_profiles_tdee_input;
+ALTER TABLE user_profiles ADD CONSTRAINT user_profiles_tdee_input CHECK (tdee_kcal_input IS NULL OR tdee_kcal_input BETWEEN 500 AND 9000);
+ALTER TABLE user_profiles DROP CONSTRAINT IF EXISTS user_profiles_tdee_ge_bmr;
+ALTER TABLE user_profiles ADD CONSTRAINT user_profiles_tdee_ge_bmr
+  CHECK (bmr_kcal_input IS NULL OR tdee_kcal_input IS NULL OR tdee_kcal_input >= bmr_kcal_input);
+
 -- -----------------------------------------------------------------------------
 -- refresh_tokens: 불투명 refresh token (원문 X, SHA-256 hex 해시만 저장)
 --   family_id = 하나의 로그인 세션(기기). rotation 시 같은 family 로 이어진다.
@@ -231,6 +248,20 @@ CREATE INDEX IF NOT EXISTS meals_user_local_date_idx ON meals (user_id, local_da
 CREATE OR REPLACE TRIGGER trg_meals_updated_at
   BEFORE UPDATE ON meals FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- 코치(AI)의 식단 피드백: 저장한 끼니를 보고 다음 끼니에 조절할 점을 한두 문장으로 남긴다.
+--   coach_status : NULL = 요청 없음, pending = 만드는 중, done = 끝남, failed = 실패
+--   coach_level  : ok = 따로 조절할 것 없음(문구를 보여 주지 않는다), adjust = 조절할 점 있음
+--   coach_flags  : 무엇 때문인지 (carbs_high, protein_low, fiber_low ... 의 배열)
+ALTER TABLE meals ADD COLUMN IF NOT EXISTS coach_status text;
+ALTER TABLE meals ADD COLUMN IF NOT EXISTS coach_level text;
+ALTER TABLE meals ADD COLUMN IF NOT EXISTS coach_note text;
+ALTER TABLE meals ADD COLUMN IF NOT EXISTS coach_flags jsonb;
+ALTER TABLE meals ADD COLUMN IF NOT EXISTS coach_at timestamptz;
+ALTER TABLE meals DROP CONSTRAINT IF EXISTS meals_coach_status;
+ALTER TABLE meals ADD CONSTRAINT meals_coach_status CHECK (coach_status IS NULL OR coach_status IN ('pending', 'done', 'failed'));
+ALTER TABLE meals DROP CONSTRAINT IF EXISTS meals_coach_level;
+ALTER TABLE meals ADD CONSTRAINT meals_coach_level CHECK (coach_level IS NULL OR coach_level IN ('ok', 'adjust'));
+
 -- -----------------------------------------------------------------------------
 -- meal_items: 음식 1개. 100g당 매크로 + 섭취 g 저장, 실제 섭취량은 GENERATED 컬럼.
 --   섭취 매크로 = round(g / 100 × 100g당 값, 1)
@@ -363,6 +394,10 @@ CREATE INDEX IF NOT EXISTS ai_usage_logs_user_kind_date_idx ON ai_usage_logs (us
 
 CREATE OR REPLACE TRIGGER trg_ai_usage_logs_updated_at
   BEFORE UPDATE ON ai_usage_logs FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 코치 호출도 같은 표에 남긴다 (coach_target = 목표 칼로리 추천, coach_meal = 식단 피드백)
+ALTER TABLE ai_usage_logs DROP CONSTRAINT IF EXISTS ai_usage_logs_kind;
+ALTER TABLE ai_usage_logs ADD CONSTRAINT ai_usage_logs_kind CHECK (kind IN ('analyze', 'weekly', 'coach_target', 'coach_meal'));
 
 -- -----------------------------------------------------------------------------
 -- gemini_key_usage: Gemini API 키별 일일 사용량 (키 풀 rotation 용)

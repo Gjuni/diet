@@ -129,10 +129,19 @@ describe('세션 기록', () => {
 
     expect((await a.del(`/workouts/sessions/${created.body.session.id}`)).body).toEqual({ deleted: true });
     expect((await a.get('/workouts/days/2026-11-19')).body.sessions).toEqual([]);
-    expect(await exercisedOn(alice, '2026-11-19')).toBe(true);
-    // 사용자가 직접 끌 수 있다
-    await a.put('/days/2026-11-19/exercise', { exercised: false });
+    // 그날 남은 세션이 없으면 운동 여부도 꺼진다 (화면에 직접 끄는 스위치가 없다)
     expect(await exercisedOn(alice, '2026-11-19')).toBe(false);
+  });
+
+  it('세션이 하나라도 남아 있으면 운동 여부는 켜진 채로 둔다', async () => {
+    const a = app.as(alice);
+    const body = { exercise_id: exercise('스쿼트').id, date: '2026-11-17', sets: [{ weight_kg: 40, reps: 10 }] };
+    const first = await a.post('/workouts/sessions', body);
+    const second = await a.post('/workouts/sessions', body);
+    await a.del(`/workouts/sessions/${first.body.session.id}`);
+    expect(await exercisedOn(alice, '2026-11-17')).toBe(true);
+    await a.del(`/workouts/sessions/${second.body.session.id}`);
+    expect(await exercisedOn(alice, '2026-11-17')).toBe(false);
   });
 
   it('이미 입력한 체중은 운동 자동 체크로 지워지지 않는다', async () => {

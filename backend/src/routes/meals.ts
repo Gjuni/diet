@@ -11,6 +11,7 @@ import { assertNotFuture, isoInstant, parse, parseUuidParam, uuid } from '../lib
 import { getAuth, requireAuth } from '../middleware/auth.js';
 import { analyzeLimiter } from '../middleware/rateLimits.js';
 import { assertOwnSucceededJob, getAnalysisJobs } from '../services/analysisJobs.js';
+import { getMealCoach } from '../services/coach.js';
 import {
   dayTotals,
   findOwnItem,
@@ -28,6 +29,7 @@ mealsRouter.use(requireAuth);
 mealItemsRouter.use(requireAuth);
 
 const SLOTS = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
+const FINAL_JOB_STATUS = new Set(['succeeded', 'failed', 'canceled', 'expired']);
 
 // -----------------------------------------------------------------------------
 // 업로드: 메모리 저장소만 사용 (디스크/스토리지에 쓰지 않음), 최대 10MB, 파일 1개
@@ -104,6 +106,7 @@ const patchItemSchema = z
 // POST /api/meals/analyze — 사진 분석 작업 접수 (202)
 //   이미지는 작업별 키로 암호화해 서버에 임시 저장 → 분석이 끝나면 즉시 파기, 결과만 남는다.
 //   식사로 저장하지는 않는다 (사용자가 확인/수정 후 POST /api/meals).
+//   ?wait=초 (최대 25): 그 시간 안에 분석이 끝나면 결과를 이 응답에 바로 담는다 → 상태 조회 왕복 1번을 줄인다.
 // -----------------------------------------------------------------------------
 mealsRouter.post('/analyze', analyzeLimiter, upload.single('image'), async (req, res) => {
   const { userId } = getAuth(req);
@@ -112,8 +115,13 @@ mealsRouter.post('/analyze', analyzeLimiter, upload.single('image'), async (req,
   try {
     const mimeType = detectImageMime(file.buffer);
     if (!mimeType) throw badRequest('JPEG, PNG, WEBP, HEIC 이미지만 분석할 수 있습니다.', 'UNSUPPORTED_IMAGE');
-    const job = await getAnalysisJobs().submit(userId, file.buffer, mimeType);
-    res.status(job.status === 'succeeded' ? 200 : 202).json({ job, poll_after_ms: 800 });
+    const jobs = getAnalysisJobs();
+    let job = await jobs.submit(userId, file.buffer, mimeType);
+    const wait = Math.min(25, Math.max(0, Number(req.query.wait) || 0));
+    if (wait > 0 && !FINAL_JOB_STATUS.has(job.status)) {
+      job = { ...(await jobs.waitFor(userId, job.id, wait * 1000)), deduplicated: job.deduplicated };
+    }
+    res.status(FINAL_JOB_STATUS.has(job.status) ? 200 : 202).json({ job, poll_after_ms: 800 });
   } finally {
     // 업로드 원본 버퍼는 암호화 저장 직후 메모리에서 지운다
     file.buffer.fill(0);
@@ -163,7 +171,19 @@ mealsRouter.post('/', async (req, res) => {
     const row = await findOwnMeal(db, userId, m!.id);
     return loadMeal(db, row!);
   });
-  res.status(201).json({ meal, day_totals: await dayTotals(pool, userId, localDate) });
+  // 코치가 뒤에서 이 끼니를 살펴본다 (응답은 기다리지 않는다 → GET /api/meals/:id/coach?wait= 로 받는다)
+  const coach = await getMealCoach().request(userId, meal.id);
+  res.status(201).json({ meal: { ...meal, coach }, day_totals: await dayTotals(pool, userId, localDate) });
+});
+
+/** GET /api/meals/:id/coach?wait=초 — 코치의 한마디 (long-poll, 최대 25초). 만드는 중이면 끝날 때까지 기다린다 */
+mealsRouter.get('/:id/coach', async (req, res) => {
+  const { userId } = getAuth(req);
+  const id = parseUuidParam(req.params.id);
+  const wait = Math.min(25, Math.max(0, Number(req.query.wait) || 0));
+  const coach = await getMealCoach().waitFor(userId, id, wait * 1000);
+  if (coach === undefined) throw notFound('식사 기록을 찾을 수 없습니다.');
+  res.json({ coach });
 });
 
 // -----------------------------------------------------------------------------
@@ -232,7 +252,8 @@ mealsRouter.post('/:id/items', async (req, res) => {
     await insertItems(db, id, [{ ...item, grams_source: item.grams === null ? null : 'user', grams_confidence: null, ai_raw: null }], 'manual', pos?.next ?? 0);
     return loadMeal(db, m);
   });
-  res.status(201).json({ meal, day_totals: await dayTotals(pool, userId, meal.local_date) });
+  const coach = await getMealCoach().request(userId, meal.id); // 음식이 바뀌었으니 다시 살펴본다
+  res.status(201).json({ meal: { ...meal, coach }, day_totals: await dayTotals(pool, userId, meal.local_date) });
 });
 
 // -----------------------------------------------------------------------------
@@ -282,7 +303,8 @@ mealItemsRouter.patch('/:id', async (req, res) => {
     return { item: row!, localDate: current.local_date };
   });
 
-  res.json({ item: serializeItem(item), day_totals: await dayTotals(pool, userId, localDate) });
+  const coach = await getMealCoach().request(userId, item.meal_id); // 음식이 바뀌었으니 다시 살펴본다
+  res.json({ item: serializeItem(item), meal_coach: coach, day_totals: await dayTotals(pool, userId, localDate) });
 });
 
 // -----------------------------------------------------------------------------
@@ -291,7 +313,7 @@ mealItemsRouter.patch('/:id', async (req, res) => {
 mealItemsRouter.delete('/:id', async (req, res) => {
   const { userId } = getAuth(req);
   const id = parseUuidParam(req.params.id);
-  const { localDate, mealDeleted } = await withTransaction(async (db) => {
+  const { localDate, mealDeleted, mealId } = await withTransaction(async (db) => {
     const current = await findOwnItem(db, userId, id);
     if (!current) throw notFound('음식 항목을 찾을 수 없습니다.');
     assertNotFuture(current.local_date);
@@ -304,7 +326,8 @@ mealItemsRouter.delete('/:id', async (req, res) => {
       await query(db, `DELETE FROM meals WHERE id = $1 AND user_id = $2`, [current.meal_id, userId]);
       deleted = true;
     }
-    return { localDate: current.local_date, mealDeleted: deleted };
+    return { localDate: current.local_date, mealDeleted: deleted, mealId: current.meal_id };
   });
-  res.json({ deleted: true, meal_deleted: mealDeleted, day_totals: await dayTotals(pool, userId, localDate) });
+  const coach = mealDeleted ? null : await getMealCoach().request(userId, mealId);
+  res.json({ deleted: true, meal_deleted: mealDeleted, meal_coach: coach, day_totals: await dayTotals(pool, userId, localDate) });
 });

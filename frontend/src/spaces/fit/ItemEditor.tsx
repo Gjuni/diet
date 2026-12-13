@@ -13,6 +13,8 @@ export interface DraftItem {
   /** AI 가 추정한 원래 g (사용자가 바꿨는지 판단용) */
   aiGrams: number | null;
   confidence: Confidence | null;
+  /** 영양성분표에서 읽은 값인지 (먹은 양 = 총 내용량으로 들어와 있다) */
+  fromLabel: boolean;
   mode: 'per100' | 'total';
   per100: { carbs: string; protein: string; fat: string };
   total: { carbs: string; protein: string; fat: string };
@@ -32,6 +34,7 @@ export function emptyDraft(): DraftItem {
     grams: '',
     aiGrams: null,
     confidence: null,
+    fromLabel: false,
     mode: 'total',
     per100: { carbs: '', protein: '', fat: '' },
     total: { carbs: '', protein: '', fat: '' },
@@ -48,6 +51,7 @@ export function draftFromAnalysis(it: AnalyzedItem): DraftItem {
     grams: s(it.estimated_grams),
     aiGrams: it.estimated_grams,
     confidence: it.grams_confidence,
+    fromLabel: it.from_label === true,
     mode: 'per100',
     per100: { carbs: s(it.per_100g.carbs), protein: s(it.per_100g.protein), fat: s(it.per_100g.fat) },
     total: { carbs: '', protein: '', fat: '' },
@@ -64,6 +68,7 @@ export function draftFromMealItem(it: MealItem): DraftItem {
     grams: s(it.grams),
     aiGrams: it.grams_source === 'ai' ? it.grams : null,
     confidence: it.grams_confidence,
+    fromLabel: false,
     mode: 'per100',
     per100: { carbs: s(it.per_100g.carbs), protein: s(it.per_100g.protein), fat: s(it.per_100g.fat) },
     total: { carbs: '', protein: '', fat: '' },
@@ -152,6 +157,8 @@ export function ItemEditor({
 }) {
   const e = evaluateDraft(draft);
   const nutrition = e.per100 ? itemNutrition(e.grams, e.per100) : null;
+  /** 100g 을 먹었을 때의 값 = 100g당 영양값과 열량 */
+  const per100g = e.per100 ? itemNutrition(100, e.per100) : null;
   const set = (patch: Partial<DraftItem>) => onChange({ ...draft, ...patch });
   const label = index !== undefined ? `음식 ${index + 1}` : '음식';
 
@@ -195,7 +202,15 @@ export function ItemEditor({
         <Field
           label="먹은 양"
           unit="g"
-          hint={draft.confidence && draft.aiGrams !== null ? `AI 추정, ${CONFIDENCE_LABEL[draft.confidence]}` : undefined}
+          hint={
+            draft.aiGrams === null
+              ? undefined
+              : draft.fromLabel
+                ? '영양성분표의 총 내용량'
+                : draft.confidence
+                  ? `AI 추정, ${CONFIDENCE_LABEL[draft.confidence]}`
+                  : undefined
+          }
         >
           <input className="input" inputMode="decimal" value={draft.grams} onChange={(ev) => set({ grams: ev.target.value })} />
         </Field>
@@ -222,6 +237,18 @@ export function ItemEditor({
         ))}
       </div>
 
+      <p className="per100" aria-live="polite">
+        <span>
+          100g당 <b>{n1(per100g?.kcal)}</b> kcal
+        </span>
+        {draft.mode === 'total' && per100g && (
+          <span>
+            탄 {n1(per100g.carbs_g)} · 단 {n1(per100g.protein_g)} · 지 {n1(per100g.fat_g)}
+          </span>
+        )}
+      </p>
+
+      <p className="computed__title">먹은 양 기준 합계</p>
       <div className="computed" aria-live="polite">
         <div>
           탄수화물 <b>{n1(nutrition?.carbs_g)}</b>

@@ -7,6 +7,7 @@ import { pool } from './db.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { apiLimiter } from './middleware/rateLimits.js';
 import { adjustmentsRouter } from './routes/adjustments.js';
+import { coachRouter } from './routes/coach.js';
 import { authRouter } from './routes/auth.js';
 import { calendarRouter } from './routes/calendar.js';
 import { daysRouter } from './routes/days.js';
@@ -65,6 +66,7 @@ export function createApp() {
   api.use('/meal-items', mealItemsRouter);
   api.use('/stats', statsRouter);
   api.use('/adjustments', adjustmentsRouter);
+  api.use('/coach', coachRouter);
   api.use('/workouts', workoutsRouter);
   api.use('/money', moneyRouter);
   api.use('/home', homeRouter);

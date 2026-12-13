@@ -42,7 +42,13 @@ export interface Profile {
   goal_weight_kg: number;
   activity_level: ActivityLevel;
   goal_type: GoalType;
+  /** 하루 목표 칼로리 (사용자가 정한 값) */
   target_kcal: number;
+  /** 매주 월요일 하루 목표에서 줄일 폭. 0 이면 줄이지 않는다. 실제로 줄일지는 코치가 이 폭 안에서 정한다 */
+  weekly_reduction_kcal: number;
+  /** 사용자가 직접 입력한 기초대사량 / 활동대사량 (없으면 공식으로 계산) */
+  bmr_kcal_input: number | null;
+  tdee_kcal_input: number | null;
   macro_ratio: MacroRatio;
   target_macros_g: { carbs_g: number; protein_g: number; fat_g: number };
 }
@@ -51,9 +57,35 @@ export interface Metrics {
   age: number;
   current_weight_kg: number;
   bmi: number;
+  /** 실제로 쓰는 값: 직접 입력했으면 그 값, 아니면 공식 */
   bmr: number;
   tdee: number;
+  bmr_source: 'input' | 'formula';
+  tdee_source: 'input' | 'formula';
+  /** 공식으로 계산한 값 (입력 칸의 참고값) */
+  bmr_formula: number;
+  tdee_formula: number;
   min_target_kcal: number;
+}
+
+/** 목표 칼로리 화면 아래에 보여 주는 코치의 추천 */
+export interface TargetAdvice {
+  recommended_kcal: number;
+  recommended_weekly_reduction_kcal: number;
+  /** 사용자가 적은 값에 대한 평가 */
+  level: 'ok' | 'caution' | 'danger';
+  message: string;
+  /** ai = 코치가 쓴 추천, rule = 코치를 부를 수 없어 공식으로 계산한 추천 */
+  source: 'ai' | 'rule';
+  basis: { bmr_kcal: number; tdee_kcal: number; bmr_source: 'input' | 'formula'; tdee_source: 'input' | 'formula'; min_target_kcal: number };
+}
+
+/** 코치가 끼니에 남긴 한마디. status 가 pending 이면 만드는 중 */
+export interface MealCoach {
+  status: 'pending' | 'done' | 'failed';
+  level: 'ok' | 'adjust' | null;
+  note: string | null;
+  flags: string[];
 }
 
 export interface Settings {
@@ -132,6 +164,7 @@ export interface Meal {
   local_date: string;
   meal_slot: MealSlot;
   source: 'ai' | 'manual';
+  coach: MealCoach | null;
   items: MealItem[];
 }
 
@@ -162,6 +195,8 @@ export interface AnalyzedItem {
   grams_confidence: Confidence;
   per_100g: Per100g;
   note: string | null;
+  /** 영양성분표의 숫자를 읽은 항목 (false 면 음식 사진을 보고 추정한 값) */
+  from_label?: boolean;
   nutrition: { carbs_g: number; protein_g: number; fat_g: number; kcal: number } | null;
   ai_raw: Record<string, unknown>;
 }

@@ -28,7 +28,7 @@
 │     ├─ api/ auth/ time/   API 클라이언트·인증·서버 시각 보정
 │     ├─ home/              통합 요약
 │     ├─ spaces/money/      짠: 달력·내역·통계·카테고리
-│     ├─ spaces/fit/        핏: 달력·일별·식단 촬영·운동·통계
+│     ├─ spaces/fit/        핏: 식단(오늘 섭취·사진 기록)·달력·일별·운동·통계
 │     └─ settings/          프로필·공간 켜기/끄기·테마·데이터 가져오기
 ├─ deploy/                  Nginx, systemd, PostgreSQL 설정(메모리 1GB 용), 백업 스크립트, 검증 도구
 └─ docs/
@@ -197,7 +197,10 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 > - 무료 티어 한도는 **API 키가 아니라 Google Cloud 프로젝트 단위**다. 같은 프로젝트의 키를 여러 개 넣어도 한도는 늘지 않는다.
 > - 여러 프로젝트/계정으로 무료 한도를 넘겨 쓰는 것은 Google API 약관의 사용량 제한 우회 금지 조항에 걸릴 수 있다.
 > - **무료 티어로 보낸 이미지·프롬프트는 Google 의 제품 개선에 쓰일 수 있다. 실제 사용자 사진을 다루는 서비스라면 유료 티어 키 사용을 검토한다.**
-> - 기본 모델은 `gemini-3.8-flash` 다. 다른 모델은 `GEMINI_MODEL` 로 바꾼다.
+> - **코치(목표 칼로리 추천, 끼니 피드백, 주간 조정)는 키를 따로 쓴다**: `GEMINI_COACH_API_KEYS`. 같은 모델을 추론 수준 `high` 로 부른다
+>   (`GEMINI_COACH_MODEL`, `GEMINI_COACH_THINKING_LEVEL`). 프롬프트는 `backend/prompts/coach_persona.md` + 일별 파일(`coach_target`, `coach_meal`, `weekly_adjustment`)이다.
+> - 기본 모델은 `gemini-3.5-flash-lite`, 추론 수준은 `low` 다. 다른 모델은 `GEMINI_MODEL` 로 바꾼다.
+>   무료 키로 재 보면(2026-12) flash-lite 는 1.4~3.8초, flash 계열(3.5~3.8)은 21~48초에 503 이 섞여 30초 제한을 넘겼다.
 
 ### 주간 칼로리 조정 안전장치 (AI 결과보다 우선)
 매주 월요일 00:05 KST 에 지난 4주 데이터를 보고 이번 주 목표를 정한다(`ENABLE_SCHEDULER=true` 면 서버가 직접 실행).

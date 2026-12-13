@@ -223,7 +223,7 @@ function AdjustmentSection() {
   const items = res.data?.items ?? [];
   return (
     <Card title="주간 목표 칼로리 조정">
-      <p className="small sub">매주 월요일, 지난 4주의 식사·체중·운동 기록을 보고 AI 가 하루 목표 칼로리를 다시 정해요. 이번 주 조정은 되돌릴 수 있어요.</p>
+      <p className="small sub">매주 월요일, 정해 둔 주간 감량 칼로리 안에서 코치(AI)가 지난 4주의 식사·체중·운동 기록을 보고 이번 주에 줄일지 정해요. 감량이 순조로우면 줄이지 않고, 너무 빠르면 오히려 늘려요. 이번 주 조정은 되돌릴 수 있어요.</p>
       {res.error && <ErrorNotice message={res.error} onRetry={res.reload} />}
       {res.loading && <Loading />}
       {res.data && items.length === 0 && <EmptyState title="아직 조정 내역이 없어요">가입한 다음 주 월요일부터 조정이 시작돼요.</EmptyState>}

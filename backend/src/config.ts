@@ -53,10 +53,11 @@ function float(name: string, fallback: number): number {
   return n;
 }
 
+const splitKeys = (raw: string): string[] => [...new Set(raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))];
+
 /** GEMINI_API_KEYS(쉼표/줄바꿈 구분) + GEMINI_API_KEY(단일, 하위 호환) → 중복 제거 */
 function geminiKeys(): string[] {
-  const raw = [str('GEMINI_API_KEYS'), str('GEMINI_API_KEY')].join(',');
-  return [...new Set(raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean))];
+  return splitKeys([str('GEMINI_API_KEYS'), str('GEMINI_API_KEY')].join(','));
 }
 
 function trustProxy(): boolean | number | string {
@@ -93,8 +94,12 @@ export const config = {
   gemini: {
     /** 키 풀 (여러 개면 rotation / failover). 로그에는 키 원문 대신 지문만 남긴다. */
     apiKeys: geminiKeys(),
-    model: str('GEMINI_MODEL', 'gemini-3.8-flash'),
-    thinkingLevel: str('GEMINI_THINKING_LEVEL', 'medium'),
+    /**
+     * 사진 1장을 몇 초 안에 읽어야 하므로 가벼운 모델 + 낮은 추론이 기본값이다.
+     * (2026-12 측정: flash-lite 1.4~3.8초, flash 계열 21~48초에 503 이 섞여 30초 제한을 넘겼다)
+     */
+    model: str('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
+    thinkingLevel: str('GEMINI_THINKING_LEVEL', 'low'),
     /** 사진 분석 1건의 전체 제한 시간 (failover/hedging 포함) */
     timeoutMs: int('GEMINI_TIMEOUT_MS', 30_000),
     /** 주간 조정(배치) 1명당 제한 시간 */
@@ -113,8 +118,13 @@ export const config = {
     streamThoughts: bool('GEMINI_STREAM_THOUGHTS', true),
     /** 이 시간 동안 스트림에 아무 데이터가 없으면 정체로 보고 다른 키로 재시도 */
     stallTimeoutMs: int('GEMINI_STALL_TIMEOUT_MS', 15_000),
+    /**
+     * 첫 데이터가 올 때까지 기다리는 시간. Gemini 는 답을 다 만든 뒤에야 첫 바이트를 보내는 일이 많아서,
+     * 여기서 일찍 끊으면 느리지만 멀쩡한 요청을 버리고 처음부터 다시 기다리게 된다. 느린 첫 응답은 hedging 으로 대비한다.
+     */
+    firstByteTimeoutMs: int('GEMINI_FIRST_BYTE_TIMEOUT_MS', 25_000),
     /** 첫 응답이 이 시간 안에 없으면 다른 키로 병렬 요청(hedging). 0 = 끔 */
-    hedgeAfterMs: int('GEMINI_HEDGE_AFTER_MS', 8_000),
+    hedgeAfterMs: int('GEMINI_HEDGE_AFTER_MS', 5_000),
     /** 키 풀 전체의 남은 일일 예산이 이 비율 이상일 때만 hedging (RPD 를 알 때) */
     hedgeMinBudgetRatio: float('GEMINI_HEDGE_MIN_BUDGET_RATIO', 0.5),
     /**
@@ -136,6 +146,26 @@ export const config = {
 
     /** 개발용: Gemini 키 없이 고정 응답으로 화면 흐름을 확인. production 에서는 무시된다. */
     mock: bool('AI_MOCK', false) && !isProduction,
+
+    /**
+     * 코치: 목표 칼로리 추천, 식단 피드백, 주간 조정. 사진 분석과 키를 따로 쓴다
+     * (코치가 한도를 다 써도 사진 분석은 멈추지 않고, 그 반대도 같다). 키가 없으면 사진 분석용 키 풀을 같이 쓴다.
+     */
+    coach: {
+      apiKeys: splitKeys(str('GEMINI_COACH_API_KEYS')),
+      /** 2026-12 측정(추론 high): flash-lite 약 4초 / 3.8-flash 42초 / 3.5·3.6-flash 2분 넘게 무응답 / pro 는 무료 한도 없음 */
+      model: str('GEMINI_COACH_MODEL', 'gemini-3.5-flash-lite'),
+      thinkingLevel: str('GEMINI_COACH_THINKING_LEVEL', 'high'),
+      maxOutputTokens: int('GEMINI_COACH_MAX_OUTPUT_TOKENS', 8192),
+      /** 화면에서 기다리는 요청(목표 추천)의 제한 시간 */
+      timeoutMs: int('GEMINI_COACH_TIMEOUT_MS', 25_000),
+      /** 저장 뒤에 따로 도는 요청(식단 피드백)의 제한 시간 */
+      backgroundTimeoutMs: int('GEMINI_COACH_BACKGROUND_TIMEOUT_MS', 45_000),
+      /** 사용자당 하루 목표 추천 횟수 (넘으면 공식으로 계산한 추천만 보여 준다) */
+      targetAdviceDailyLimit: int('COACH_TARGET_ADVICE_DAILY_LIMIT', 30),
+      /** 사용자당 하루 식단 피드백 횟수 */
+      mealFeedbackDailyLimit: int('COACH_MEAL_FEEDBACK_DAILY_LIMIT', 40),
+    },
   },
   analyzeDailyLimit: int('ANALYZE_DAILY_LIMIT', 50),
   maxUploadBytes: 10 * 1024 * 1024,

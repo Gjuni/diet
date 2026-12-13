@@ -7,7 +7,7 @@ import type { Measure } from './defaults.js';
  * 운동 기록
  *  - 카테고리 > 종목 > 세션(종목 1회 수행) > 세트
  *  - 종목의 measure 가 세트에 적는 값을 정한다: weight_reps(무게×횟수) / reps(횟수) / duration(초)
- *  - 세션이 생긴 날은 하루 단위 운동 여부(daily_logs.exercised)를 자동으로 켠다.
+ *  - 세션이 생긴 날은 하루 단위 운동 여부(daily_logs.exercised)를 자동으로 켜고, 마지막 세션이 사라지면 끈다.
  *    세션을 지워도 자동으로 끄지는 않는다 (사용자가 직접 끈다).
  */
 
@@ -381,6 +381,20 @@ export async function markExercised(db: Db, userId: string, date: string): Promi
   );
 }
 
+/**
+ * 그날 남은 운동 세션이 없으면 운동 여부를 끈다 (세션을 지우거나 다른 날로 옮긴 뒤에 부른다).
+ * 화면에 운동 여부를 직접 켜고 끄는 스위치가 없으므로, 운동 여부는 운동 기록을 그대로 따라간다.
+ */
+export async function unmarkExercisedIfEmpty(db: Db, userId: string, date: string): Promise<void> {
+  await query(
+    db,
+    `UPDATE daily_logs SET exercised = false
+      WHERE user_id = $1 AND local_date = $2 AND exercised = true
+        AND NOT EXISTS (SELECT 1 FROM workout_sessions WHERE user_id = $1 AND local_date = $2)`,
+    [userId, date],
+  );
+}
+
 export async function createSession(
   db: Db,
   userId: string,
@@ -421,7 +435,10 @@ export async function updateSession(
     await query(db, `DELETE FROM workout_sets WHERE session_id = $1`, [current.id]);
     await insertSets(db, current.id, sets);
   }
-  if (next.localDate !== current.local_date) await markExercised(db, userId, next.localDate);
+  if (next.localDate !== current.local_date) {
+    await markExercised(db, userId, next.localDate);
+    await unmarkExercisedIfEmpty(db, userId, current.local_date);
+  }
   return (await loadSession(db, userId, current.id))!;
 }
 

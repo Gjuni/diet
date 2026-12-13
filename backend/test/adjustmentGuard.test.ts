@@ -55,9 +55,42 @@ describe('칼로리 조정 안전장치: 최소 목표 칼로리', () => {
     expect(r).toMatchObject({ newTargetKcal: 1351, adjustmentKcal: -149, minTargetKcal: 1351 });
   });
 
-  it('최소값이 조정 폭 제한보다 우선한다 (현재 목표가 최소값보다 낮던 경우)', () => {
-    const r = applyAdjustmentGuards(base({ sex: 'male', bmr: 1450, prevTargetKcal: 1200, aiAdjustmentKcal: 0 }));
-    expect(r).toMatchObject({ newTargetKcal: 1500, adjustmentKcal: 300 });
+  it('사용자가 최소값보다 낮은 목표를 직접 정해 두었으면 끌어올리지 않고, 더 내리지만 않는다', () => {
+    // 목표 칼로리는 사용자가 정한 값을 그대로 쓴다. 주간 조정이 그 값을 몰래 바꾸지 않는다.
+    const keep = applyAdjustmentGuards(base({ sex: 'male', bmr: 1450, prevTargetKcal: 1200, aiAdjustmentKcal: 0 }));
+    expect(keep).toMatchObject({ newTargetKcal: 1200, adjustmentKcal: 0, minTargetKcal: 1500, notes: [] });
+    const noLower = applyAdjustmentGuards(base({ sex: 'male', bmr: 1450, prevTargetKcal: 1200, aiAdjustmentKcal: -100 }));
+    expect(noLower).toMatchObject({ newTargetKcal: 1200, adjustmentKcal: 0, notes: ['raised_to_minimum'] });
+    // 코치가 올리자고 하면 올린다
+    const raise = applyAdjustmentGuards(base({ sex: 'male', bmr: 1450, prevTargetKcal: 1200, aiAdjustmentKcal: 150 }));
+    expect(raise).toMatchObject({ newTargetKcal: 1350, adjustmentKcal: 150 });
+  });
+});
+
+describe('칼로리 조정 안전장치: 사용자가 정한 주간 감량 칼로리', () => {
+  it('정한 폭보다 많이 줄이지 않는다', () => {
+    const r = applyAdjustmentGuards(base({ aiAdjustmentKcal: -150, maxReductionKcal: 50 }));
+    expect(r).toMatchObject({ adjustmentKcal: -50, newTargetKcal: 1950, notes: ['capped_user_plan'] });
+    expect(guardNotesText(r.notes, r.minTargetKcal)[0]).toContain('주간 감량 칼로리');
+  });
+
+  it('정한 폭 안에서는 코치가 정한 대로 (덜 줄이거나 유지)', () => {
+    expect(applyAdjustmentGuards(base({ aiAdjustmentKcal: -50, maxReductionKcal: 100 }))).toMatchObject({ adjustmentKcal: -50, notes: [] });
+    expect(applyAdjustmentGuards(base({ aiAdjustmentKcal: 0, maxReductionKcal: 100 }))).toMatchObject({ adjustmentKcal: 0, notes: [] });
+  });
+
+  it('주간 감량이 0 이면 줄이지 않는다. 너무 빠른 감량이라 늘리는 것은 된다', () => {
+    expect(applyAdjustmentGuards(base({ aiAdjustmentKcal: -100, maxReductionKcal: 0 }))).toMatchObject({
+      adjustmentKcal: 0,
+      newTargetKcal: 2000,
+      notes: ['capped_user_plan'],
+    });
+    expect(applyAdjustmentGuards(base({ aiAdjustmentKcal: 150, maxReductionKcal: 0 }))).toMatchObject({ adjustmentKcal: 150, newTargetKcal: 2150 });
+  });
+
+  it('최소 목표는 정한 폭보다 우선한다', () => {
+    const r = applyAdjustmentGuards(base({ sex: 'male', bmr: 1700, prevTargetKcal: 1730, aiAdjustmentKcal: -100, maxReductionKcal: 100 }));
+    expect(r).toMatchObject({ newTargetKcal: 1700, adjustmentKcal: -30, notes: ['raised_to_minimum'] });
   });
 });
 

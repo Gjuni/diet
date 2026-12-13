@@ -1,7 +1,7 @@
 import { IMAGE_MAX_EDGE, IMAGE_QUALITY } from './constants';
 
 /**
- * 이미지 리사이즈 (전송 전 클라이언트에서): 긴 변 1024px, JPEG 0.8
+ * 이미지 리사이즈 (전송 전 클라이언트에서): 긴 변 1280px, JPEG 0.8
  *  - 결과 Blob 은 메모리에만 있다. 기기 저장소(갤러리/다운로드/IndexedDB)에 쓰지 않는다.
  */
 function drawToJpeg(src: CanvasImageSource, width: number, height: number): Promise<Blob> {

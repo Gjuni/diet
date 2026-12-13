@@ -129,6 +129,7 @@ COOKIE_SECURE=true
 TRUST_PROXY=1
 ENABLE_SCHEDULER=true
 GEMINI_API_KEYS=<키1,키2>
+GEMINI_COACH_API_KEYS=<코치용 키1,키2>   # 목표 추천·끼니 피드백·주간 조정. 비우면 위의 키를 같이 쓴다
 MAIL_TRANSPORT=smtp
 SMTP_HOST=...    # 외부 SMTP 서비스. 서버에 자체 메일 서버를 띄우지 않는다.
 APP_BASE_URL=https://<도메인>
