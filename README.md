@@ -143,7 +143,7 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 - 이번 달을 볼 때의 "전월 대비"는 전월 같은 일자까지와 비교한다.
 
 ### 관리자 화면과 가입 승인
-- 관리자 화면은 `/admin`. 관리자 계정은 `backend/.env` 의 `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` 로만 정한다(비밀번호 자체는 적지 않는다).
+- 관리자 로그인은 `/adminLogin`, 관리자 화면은 `/admin` (로그인하지 않고 `/admin` 에 오면 `/adminLogin` 으로 간다). 일반 로그인(`/login`)과 주소도 API 도 다르다. 관리자 계정은 `backend/.env` 의 `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` 로만 정한다(비밀번호 자체는 적지 않는다).
   해시 만들기: `cd backend && npm run admin:hash` (운영 서버: `npm run -s admin:hash:prod`) → 나온 한 줄을 `ADMIN_PASSWORD_HASH=` 뒤에 넣고 백엔드를 다시 시작한다.
 - 가입한 계정(상태·추천 코드), 서버의 저장 공간·메모리, DB 크기, AI 사용량을 보고, 계정 삭제·기록만 지우기·가입 승인을 한다.
 - 가입 승인(`SIGNUP_REQUIRES_APPROVAL`, 기본 `true`): 새로 가입한 계정은 "승인 대기"가 되고, 관리자 화면에 보이는 6자 추천 코드를 로그인할 때 넣어야 쓸 수 있다.

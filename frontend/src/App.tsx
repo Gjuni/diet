@@ -25,6 +25,7 @@ const MoneyStatsPage = lazy(() => import('./spaces/money/MoneyStatsPage').then((
 const FitStatsPage = lazy(() => import('./spaces/fit/FitStatsPage').then((m) => ({ default: m.FitStatsPage })));
 // 관리자 화면은 관리자만 쓴다 → 따로 받는다.
 const AdminPage = lazy(() => import('./admin/AdminPage').then((m) => ({ default: m.AdminPage })));
+const AdminLoginPage = lazy(() => import('./admin/AdminPage').then((m) => ({ default: m.AdminLoginPage })));
 
 /** 현재 공간을 뿌리에 표시한다 → --color-accent 가 공간 색으로 바뀌고, 시트(포털)도 같은 색을 따른다. */
 function AppRoot() {
@@ -36,6 +37,8 @@ function AppRoot() {
         <Route path="/login" element={<GuestOnly><LoginPage /></GuestOnly>} />
         <Route path="/signup" element={<GuestOnly><SignupPage /></GuestOnly>} />
         <Route path="/approval" element={<GuestOnly><ApprovalPage /></GuestOnly>} />
+        {/* 관리자: 일반 로그인(/login)과 주소가 다르다. 일반 계정의 로그인 여부와 상관없이 열린다 */}
+        <Route path="/adminLogin" element={<Suspense fallback={<Loading />}><AdminLoginPage /></Suspense>} />
         <Route path="/admin" element={<Suspense fallback={<Loading />}><AdminPage /></Suspense>} />
         <Route path="/password/forgot" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />
         <Route path="/password/reset" element={<ForcedPasswordChangePage />} />

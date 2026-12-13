@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Link, Navigate } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import { Button, Card, ConfirmButton, ErrorNotice, Field, Loading, Row, Rows, useToast } from '../design';
 import { n0, n1 } from '../lib/format';
+import { adminSession, useAdminToken } from './adminSession';
 
 /**
- * 관리자 화면 (/admin)
- *  - 일반 계정과 별개의 로그인이다. 이메일·비밀번호는 서버의 환경변수에만 있다.
- *  - 관리자 토큰은 이 화면의 메모리에만 둔다 → 새로 고치면 다시 로그인한다.
+ * 관리자 로그인 (/adminLogin) 과 관리자 화면 (/admin)
+ *  - 일반 계정과 별개의 로그인이다. 주소도, 부르는 API(/api/admin/login)도 일반 로그인(/login, /api/auth/login)과 다르다.
+ *    이메일·비밀번호는 서버의 환경변수에만 있다.
+ *  - 관리자 토큰은 메모리에만 둔다 → 새로 고치면 다시 로그인한다. 로그인하지 않고 /admin 에 오면 /adminLogin 으로 보낸다.
  *  - 보는 것: 가입한 계정(상태·추천 코드), 서버 여유 공간·메모리·DB 크기, AI 사용량.
  *  - 하는 것: 가입 승인, 기록만 지우기, 계정 삭제(기록까지 모두).
  */
@@ -129,8 +132,8 @@ function LoginForm({ onLogin }: { onLogin: (token: string) => void }) {
   return (
     <main className="solo">
       <div className="stack stack--tight">
-        <h1>관리자</h1>
-        <p className="sub">관리자 계정으로 로그인해 주세요.</p>
+        <h1>관리자 로그인</h1>
+        <p className="sub">관리자 계정으로 로그인해 주세요. 짠핏을 쓰는 일반 계정과는 다른 로그인이에요.</p>
       </div>
       <form className="stack" onSubmit={submit}>
         <Field label="이메일">
@@ -145,8 +148,11 @@ function LoginForm({ onLogin }: { onLogin: (token: string) => void }) {
           </p>
         )}
         <Button type="submit" variant="primary" block disabled={busy}>
-          {busy ? '로그인하는 중' : '로그인'}
+          {busy ? '로그인하는 중' : '관리자로 로그인'}
         </Button>
+        <Link className="link small" to="/login">
+          짠핏 로그인으로 (일반 계정)
+        </Link>
       </form>
     </main>
   );
@@ -370,8 +376,17 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
   );
 }
 
+/** /adminLogin — 관리자 로그인. 이미 로그인했으면 관리자 화면으로 */
+export function AdminLoginPage() {
+  const token = useAdminToken();
+  if (token) return <Navigate to="/admin" replace />;
+  return <LoginForm onLogin={(t) => adminSession.set(t)} />;
+}
+
+/** /admin — 관리자 화면. 관리자로 로그인하지 않았으면 관리자 로그인으로 (일반 로그인 화면으로 보내지 않는다) */
 export function AdminPage() {
-  const [token, setToken] = useState<string | null>(null);
-  const logout = useCallback(() => setToken(null), []);
-  return token ? <Dashboard token={token} onLogout={logout} /> : <LoginForm onLogin={setToken} />;
+  const token = useAdminToken();
+  const logout = useCallback(() => adminSession.set(null), []);
+  if (!token) return <Navigate to="/adminLogin" replace />;
+  return <Dashboard token={token} onLogout={logout} />;
 }
