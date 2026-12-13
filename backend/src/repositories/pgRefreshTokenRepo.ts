@@ -14,10 +14,11 @@ interface Row {
   ip: string | null;
   last_used_at: Date | null;
   created_at: Date;
+  family_started_at: Date | null;
 }
 
 const COLUMNS = `id, user_id, token_hash, family_id, expires_at, revoked_at, revoked_reason, replaced_by,
-                 user_agent, host(ip) AS ip, last_used_at, created_at`;
+                 user_agent, host(ip) AS ip, last_used_at, created_at, family_started_at`;
 
 function map(r: Row): RefreshTokenRecord {
   return {
@@ -33,6 +34,8 @@ function map(r: Row): RefreshTokenRecord {
     ip: r.ip,
     lastUsedAt: r.last_used_at,
     createdAt: r.created_at,
+    // 이 컬럼이 생기기 전에 만들어진 토큰은 값이 없다 → 그 토큰이 만들어진 때를 시작으로 본다
+    familyStartedAt: r.family_started_at ?? r.created_at,
   };
 }
 
@@ -42,10 +45,10 @@ export function pgRefreshTokenRepo(db: Db): RefreshTokenRepo {
     async insert(t: NewRefreshToken) {
       const row = await queryOne<Row>(
         db,
-        `INSERT INTO refresh_tokens (user_id, token_hash, family_id, expires_at, user_agent, ip, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6::inet, $7)
+        `INSERT INTO refresh_tokens (user_id, token_hash, family_id, expires_at, user_agent, ip, created_at, family_started_at)
+         VALUES ($1, $2, $3, $4, $5, $6::inet, $7, $8)
          RETURNING ${COLUMNS}`,
-        [t.userId, t.tokenHash, t.familyId, t.expiresAt, t.userAgent, t.ip, t.createdAt],
+        [t.userId, t.tokenHash, t.familyId, t.expiresAt, t.userAgent, t.ip, t.createdAt, t.familyStartedAt],
       );
       return map(row!);
     },

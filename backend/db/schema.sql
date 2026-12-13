@@ -146,6 +146,10 @@ CREATE INDEX IF NOT EXISTS refresh_tokens_expires_idx     ON refresh_tokens (exp
 CREATE OR REPLACE TRIGGER trg_refresh_tokens_updated_at
   BEFORE UPDATE ON refresh_tokens FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- 세션(family)이 처음 로그인한 시각. rotation 을 거쳐도 그대로 이어받아, 세션 수명 상한(REFRESH_SESSION_MAX_DAYS)을 계산한다.
+-- NULL 은 이 컬럼이 생기기 전의 토큰이다 (그 토큰의 created_at 을 시작으로 본다).
+ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS family_started_at timestamptz;
+
 -- -----------------------------------------------------------------------------
 -- password_resets: 이메일 임시 비밀번호 (비밀번호와 같은 방식으로 해시)
 --   30분 유효, 1회용. 새로 발급하면 이전 것은 invalidated_at 으로 무효화.

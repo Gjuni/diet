@@ -26,6 +26,8 @@ async function createPool(): Promise<pg.Pool> {
     connectionString: config.databaseUrl,
     max: config.pgPoolMax,
     idleTimeoutMillis: 30_000,
+    // 연결이 모두 쓰이고 있을 때 무한정 줄 세우지 않는다 → 밀려 있는 요청은 10초 뒤 오류로 끝난다
+    connectionTimeoutMillis: 10_000,
   });
   p.on('error', (err) => {
     console.error('[db] idle client error:', err.message);

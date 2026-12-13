@@ -37,6 +37,10 @@ const isProduction = nodeEnv === 'production';
 
 function jwtSecret(): string {
   const v = str('JWT_SECRET');
+  // 예시 파일(.env.example)의 값은 저장소에 공개돼 있다 → 그대로 쓰면 누구나 로그인 토큰을 만들 수 있다
+  if (isProduction && /change-me/i.test(v)) {
+    throw new Error('JWT_SECRET 이 예시 값 그대로입니다. 무작위 값으로 바꿔 주세요 (production).');
+  }
   if (v.length >= 32) return v;
   if (isProduction) {
     throw new Error('JWT_SECRET 은 32자 이상이어야 합니다 (production).');
@@ -73,6 +77,12 @@ export const config = {
   isProduction,
   isTest: nodeEnv === 'test',
   port: int('PORT', 4000),
+  /**
+   * 서버가 듣는 주소. 운영에서는 같은 서버의 Nginx 만 접속하므로 127.0.0.1 이 기본이다
+   * (방화벽이 잘못 열려도 4000 번으로 직접 들어와 X-Forwarded-For 를 속여 요청 제한을 피하지 못한다).
+   * 개발에서는 비워 두어 모든 주소에서 듣는다.
+   */
+  listenHost: str('LISTEN_HOST', isProduction ? '127.0.0.1' : ''),
 
   databaseUrl: str('DATABASE_URL', 'postgres://jjanfit_app:jjanfit@127.0.0.1:5432/jjanfit'),
   pgPoolMax: int('PG_POOL_MAX', 10),
@@ -80,6 +90,8 @@ export const config = {
   jwtSecret: jwtSecret(),
   accessTokenTtlSec: int('ACCESS_TOKEN_TTL_SEC', 15 * 60),
   refreshTokenTtlDays: int('REFRESH_TOKEN_TTL_DAYS', 30),
+  /** 한 번 로그인한 세션(기기)을 갱신으로 이어 갈 수 있는 최대 기간. 지나면 다시 로그인해야 한다 */
+  refreshSessionMaxDays: int('REFRESH_SESSION_MAX_DAYS', 90),
   passwordChangeTokenTtlSec: int('PASSWORD_CHANGE_TOKEN_TTL_SEC', 10 * 60),
   /** PBKDF2 반복 횟수. 600,000 미만으로는 내려가지 않는다. 올리면 다음 로그인 때 자동 재해시. */
   passwordIterations: Math.max(600_000, int('PASSWORD_ITERATIONS', 600_000)),

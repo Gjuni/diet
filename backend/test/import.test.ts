@@ -228,6 +228,8 @@ describe('가져오기 입력 검증과 본문 크기', () => {
     }));
     const big = { ...SAMPLE, records, weights: {} };
     expect(JSON.stringify(big).length).toBeGreaterThan(300_000);
+    // 큰 본문은 로그인한 요청만 읽는다: 로그인하지 않은 요청은 본문을 읽기 전에 401
+    expect((await app.call('POST', '/import/jjanfit', { body: big })).status).toBe(401);
     const ok = await d.post('/import/jjanfit', big);
     expect(ok.status).toBe(200);
     expect(ok.body.imported.records).toBe(4000);

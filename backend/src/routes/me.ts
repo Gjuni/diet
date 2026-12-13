@@ -7,6 +7,7 @@ import { macroTargetGrams } from '../lib/nutrition.js';
 import { ageOn, clock, todayKst } from '../lib/time.js';
 import { dateString, decimal1, parse } from '../lib/validate.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
+import { passwordChangeLimiter } from '../middleware/rateLimits.js';
 import { deleteAccount } from '../services/authService.js';
 import {
   computeMetrics,
@@ -147,7 +148,8 @@ meRouter.put('/macro-ratio', async (req, res) => {
 });
 
 /** 회원 탈퇴 (데이터 삭제) */
-meRouter.delete('/', async (req, res) => {
+// 비밀번호를 확인하는 요청이다 → 훔친 access token 으로 비밀번호를 무한히 넣어 보거나, 비싼 해시 계산을 몰아 서버를 느리게 하지 못하게 횟수를 제한한다
+meRouter.delete('/', passwordChangeLimiter, async (req, res) => {
   const { userId } = getAuth(req);
   const body = parse(deleteSchema, req.body);
   await deleteAccount(userId, body.password);

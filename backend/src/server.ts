@@ -21,7 +21,7 @@ const jobs = getAnalysisJobs();
 
 await jobs.start();
 
-const server = app.listen(config.port, () => {
+const onListening = () => {
   console.info(`[server] http://localhost:${config.port} (env=${config.nodeEnv}, model=${config.gemini.model})`);
   if (config.gemini.mock) {
     console.warn('[server] AI_MOCK=true: Gemini 대신 고정 응답을 사용합니다 (개발용).');
@@ -31,7 +31,8 @@ const server = app.listen(config.port, () => {
     console.info(`[server] Gemini 키 ${keyPool.size}개: ${keyPool.status().map((s) => s.label).join(', ')}`);
   }
   console.info(`[server] 분석 임시 저장소: ${jobs.store.directory} (TTL ${config.analysis.imageTtlSec}초, 암호화)`);
-});
+};
+const server = config.listenHost ? app.listen(config.port, config.listenHost, onListening) : app.listen(config.port, onListening);
 
 if (config.enableScheduler) startScheduler();
 

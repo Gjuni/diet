@@ -34,11 +34,21 @@ export function parseUuidParam(value: unknown): string {
   return value.toLowerCase();
 }
 
+/**
+ * 이메일: 먼저 저장할 때와 같은 방식(NFKC, 소문자)으로 정규화한 뒤에 형식을 검사한다.
+ * 검사를 먼저 하면 전각 문자(＠ ，)가 검사를 통과한 뒤 @ , 로 바뀌어 "a@x.com,b@y.com" 같은 값이 저장되고,
+ * 메일을 보낼 때 받는 사람 여러 명으로 해석된다. 쉼표·세미콜론·괄호·따옴표·꺾쇠는 주소에 받지 않는다.
+ */
 export const email = z
   .string({ message: '이메일을 입력해 주세요.' })
-  .trim()
   .max(254, { message: '이메일이 너무 깁니다.' })
-  .regex(/^[^\s@]+@[^\s@]+\.[^\s@]+$/, { message: '이메일 형식이 올바르지 않습니다.' });
+  .transform((v) => v.normalize('NFKC').trim().toLowerCase())
+  .pipe(
+    z
+      .string()
+      .max(254, { message: '이메일이 너무 깁니다.' })
+      .regex(/^[^\s@,;:<>()"'\\]+@[^\s@,;:<>()"'\\]+\.[^\s@,;:<>()"'\\]+$/, { message: '이메일 형식이 올바르지 않습니다.' }),
+  );
 
 /** ISO 8601 (오프셋 포함) 시각 문자열 → Date */
 export const isoInstant = z

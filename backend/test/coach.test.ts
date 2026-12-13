@@ -297,3 +297,14 @@ describe('끼니 피드백', () => {
     expect((await app.as(bob).get(`/meals/${mine.body.meal.id}/coach`)).status).toBe(404);
   });
 });
+
+describe('입력 검증: 예상하지 못한 값은 400', () => {
+  it('통계 범위에 객체의 상속 키(constructor 등)를 넣어도 서버 오류가 나지 않는다', async () => {
+    const a = app.as(alice);
+    for (const range of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      const r = await a.get(`/stats/weight?range=${range}`);
+      expect(r.status, range).toBe(400);
+    }
+    expect((await a.get('/stats/weight?range=1w')).status).toBe(200);
+  });
+});

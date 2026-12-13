@@ -102,6 +102,8 @@ async function createSession(db: Db, user: UserRow, client: ClientInfo): Promise
     client,
     clock.now(),
     config.refreshTokenTtlDays,
+    undefined,
+    { maxFamilyDays: config.refreshSessionMaxDays },
   );
   return {
     accessToken: signAccessToken({ userId: user.id, tokenVersion: user.token_version }),
@@ -109,6 +111,9 @@ async function createSession(db: Db, user: UserRow, client: ClientInfo): Promise
     user: toPublic(user),
   };
 }
+
+/** 로그에 남길 오류 문구에서 이메일 주소를 가린다 (메일 서버의 오류 문구에는 받는 사람 주소가 들어 있곤 한다) */
+const maskEmails = (message: string) => message.replace(/[^\s@<>"']+@[^\s@<>"']+/g, '<email>');
 
 // -----------------------------------------------------------------------------
 // 회원가입
@@ -158,17 +163,49 @@ export async function login(input: { email: string; password: string }, client: 
       RETURNING failed_login_count`,
     [user.id, now],
   );
-  if (!attempt) throw accountLocked(user.locked_until ?? now, now);
+  const clearFailures = (db: Db) =>
+    query(db, `UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = $1`, [user.id]);
+
+  /**
+   * 메일로 받은 임시 비밀번호(30분, 1회용)가 맞으면 비밀번호 변경 전용 토큰을 준다.
+   * 계정이 잠겨 있어도 받는다: 남이 틀린 비밀번호를 계속 넣어 잠가 두더라도, 주인은 메일로 받은 임시 비밀번호로
+   * 들어와 잠금을 풀 수 있어야 한다. 임시 비밀번호는 무작위 14자라 잠금 없이도 맞힐 수 없다.
+   */
+  const tryTempPassword = async (): Promise<LoginResult | null> => {
+    const reset = await queryOne<ResetRow>(
+      pool,
+      `SELECT id, temp_password_hash, salt, algo, iterations FROM password_resets
+        WHERE user_id = $1 AND used_at IS NULL AND invalidated_at IS NULL AND expires_at > $2
+        ORDER BY created_at DESC LIMIT 1`,
+      [user.id, now],
+    );
+    if (!reset) return null;
+    const ok = await verifyPassword(input.password, { hash: reset.temp_password_hash, salt: reset.salt, algo: reset.algo, iterations: reset.iterations });
+    if (!ok) return null;
+    await clearFailures(pool);
+    return {
+      kind: 'password_change_required',
+      passwordChangeToken: signPasswordChangeToken({ userId: user.id, tokenVersion: user.token_version, resetId: reset.id }),
+      user: toPublic(user),
+    };
+  };
+
+  if (!attempt) {
+    const viaTemp = await tryTempPassword();
+    if (viaTemp) return viaTemp;
+    throw accountLocked(user.locked_until ?? now, now);
+  }
 
   const lockAccount = async () => {
     const until = new Date(now.getTime() + config.login.lockMinutes * 60_000);
     await query(pool, `UPDATE users SET failed_login_count = 0, locked_until = $2 WHERE id = $1`, [user.id, until]);
     return accountLocked(until, now);
   };
-  if (attempt.failed_login_count > config.login.maxFailures) throw await lockAccount();
-
-  const clearFailures = (db: Db) =>
-    query(db, `UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = $1`, [user.id]);
+  if (attempt.failed_login_count > config.login.maxFailures) {
+    const viaTemp = await tryTempPassword();
+    if (viaTemp) return viaTemp;
+    throw await lockAccount();
+  }
 
   // 1) 기존 비밀번호
   if (await verifyPassword(input.password, storedOf(user))) {
@@ -196,33 +233,8 @@ export async function login(input: { email: string; password: string }, client: 
   }
 
   // 2) 임시 비밀번호 (기존 비밀번호와 별개로 유효, 30분, 1회용)
-  const reset = await queryOne<ResetRow>(
-    pool,
-    `SELECT id, temp_password_hash, salt, algo, iterations FROM password_resets
-      WHERE user_id = $1 AND used_at IS NULL AND invalidated_at IS NULL AND expires_at > $2
-      ORDER BY created_at DESC LIMIT 1`,
-    [user.id, now],
-  );
-  if (
-    reset &&
-    (await verifyPassword(input.password, {
-      hash: reset.temp_password_hash,
-      salt: reset.salt,
-      algo: reset.algo,
-      iterations: reset.iterations,
-    }))
-  ) {
-    await clearFailures(pool);
-    return {
-      kind: 'password_change_required',
-      passwordChangeToken: signPasswordChangeToken({
-        userId: user.id,
-        tokenVersion: user.token_version,
-        resetId: reset.id,
-      }),
-      user: toPublic(user),
-    };
-  }
+  const viaTemp = await tryTempPassword();
+  if (viaTemp) return viaTemp;
 
   if (attempt.failed_login_count >= config.login.maxFailures) throw await lockAccount();
   throw invalidCredentials();
@@ -237,7 +249,7 @@ export async function refreshSession(presented: string | undefined, client: Clie
   const now = clock.now();
 
   const outcome = await withTransaction(async (db) => {
-    const result = await rotateRefreshToken(pgRefreshTokenRepo(db), presented, client, now, config.refreshTokenTtlDays);
+    const result = await rotateRefreshToken(pgRefreshTokenRepo(db), presented, client, now, config.refreshTokenTtlDays, config.refreshSessionMaxDays);
     if (result.status !== 'rotated') return { result, session: null };
     const user = await queryOne<UserRow>(db, `SELECT * FROM users WHERE id = $1`, [result.record.userId]);
     // 탈퇴한 계정: 트랜잭션을 롤백하고 거부
@@ -254,6 +266,9 @@ export async function refreshSession(presented: string | undefined, client: Clie
     console.warn(
       `[auth] refresh token 재사용 탐지 → family 폐기 user=${outcome.result.userId} family=${outcome.result.familyId} revoked=${outcome.result.revokedCount}`,
     );
+    // 훔친 쪽이 이미 받아 둔 access token(15분)도 바로 못 쓰게 한다.
+    // 다른 기기는 영향이 없다: refresh 는 tokenVersion 과 무관하게 새 access token 을 받는다.
+    await query(pool, `UPDATE users SET token_version = token_version + 1 WHERE id = $1`, [outcome.result.userId]);
     throw unauthorized('보안을 위해 로그인이 해제되었습니다. 다시 로그인해 주세요.', 'REFRESH_REUSED');
   }
   if (!outcome.session) throw expired();
@@ -293,7 +308,7 @@ export async function logoutAll(userId: string): Promise<void> {
 export function requestPasswordReset(rawEmail: string, ip: string | null): void {
   const email = normalizeEmail(rawEmail);
   void processPasswordReset(email, ip).catch((err: Error) => {
-    console.error('[auth] 임시 비밀번호 처리 실패:', err.message);
+    console.error('[auth] 임시 비밀번호 처리 실패:', maskEmails(err.message));
   });
 }
 
@@ -306,6 +321,13 @@ export async function processPasswordReset(email: string, ip: string | null): Pr
   if (!user) return 'no_user';
 
   const now = clock.now();
+  const hourAgo = new Date(now.getTime() - 60 * 60_000);
+  // 한도를 넘은 요청은 비싼 해시 계산 전에 걸러 낸다 (아래 트랜잭션 안에서 한 번 더 확인한다)
+  const already = await queryOne<{ n: number }>(pool, `SELECT count(*) AS n FROM password_resets WHERE user_id = $1 AND created_at > $2`, [user.id, hourAgo]);
+  if ((already?.n ?? 0) >= config.passwordReset.maxPerHour) {
+    console.info('[auth] 임시 비밀번호 요청 한도 초과 (이메일당 1시간 3회)');
+    return 'rate_limited';
+  }
   const tempPassword = generateTempPassword(14);
   const pw = await hashPassword(tempPassword, config.passwordIterations);
 
@@ -315,7 +337,7 @@ export async function processPasswordReset(email: string, ip: string | null): Pr
     const recent = await queryOne<{ n: number }>(
       db,
       `SELECT count(*) AS n FROM password_resets WHERE user_id = $1 AND created_at > $2`,
-      [user.id, new Date(now.getTime() - 60 * 60_000)],
+      [user.id, hourAgo],
     );
     if ((recent?.n ?? 0) >= config.passwordReset.maxPerHour) return false;
 
@@ -411,7 +433,7 @@ export async function changePassword(
   });
 
   void sendPasswordChangedMail(user.email, user.nickname).catch((err: Error) => {
-    console.error('[auth] 비밀번호 변경 알림 메일 실패:', err.message);
+    console.error('[auth] 비밀번호 변경 알림 메일 실패:', maskEmails(err.message));
   });
   return session;
 }
@@ -434,6 +456,8 @@ export async function deleteAccount(userId: string, password: string): Promise<v
     await query(db, `DELETE FROM money.records WHERE user_id = $1`, [userId]);
     await query(db, `DELETE FROM money.categories WHERE user_id = $1`, [userId]);
     await query(db, `DELETE FROM workout_sessions WHERE user_id = $1`, [userId]);
+    await query(db, `DELETE FROM workout_timers WHERE user_id = $1`, [userId]);
+    await query(db, `DELETE FROM workout_summaries WHERE user_id = $1`, [userId]);
     await query(db, `DELETE FROM exercises WHERE user_id = $1`, [userId]);
     await query(db, `DELETE FROM workout_categories WHERE user_id = $1`, [userId]);
     await query(db, `DELETE FROM legacy_imports WHERE user_id = $1`, [userId]);

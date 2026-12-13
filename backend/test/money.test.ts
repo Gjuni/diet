@@ -321,11 +321,18 @@ describe('회원 탈퇴', () => {
     await c.post('/money/records', { kind: 'expense', category_id: cats.find((x) => x.name === '식비')!.id, amount: 1000, occurred_at: kst('2026-11-20') });
     const tree = (await c.get('/workouts/categories')).body.categories;
     await c.post('/workouts/sessions', { exercise_id: tree[0].exercises[0].id, date: '2026-11-20', sets: [{ weight_kg: 40, reps: 10 }] });
+    // 운동 타이머와 운동 정리도 개인 기록이다
+    await c.post('/workouts/timer/start');
+    expect((await c.post('/workouts/timer/stop')).status).toBe(400); // 잰 시간이 0초라 정리는 만들지 않는다 (타이머 행은 남는다)
+    await query(db, `INSERT INTO workout_summaries (user_id, local_date, duration_sec, total_sets, volume_kg, kcal, kcal_rule, source) VALUES ($1, '2026-11-20', 600, 1, 400, 50, 50, 'rule')`, [carol.id]);
+    const owned = async (table: string) => (await queryOne<{ n: number }>(db, `SELECT count(*) AS n FROM ${table} WHERE user_id = $1`, [carol.id]))?.n;
+    expect(await owned('workout_timers')).toBe(1);
+    expect(await owned('workout_summaries')).toBe(1);
 
     expect((await c.del('/me', { password: 'wrong-password1' })).status).toBe(400);
     expect((await c.del('/me', { password: 'password1234' })).status).toBe(204);
 
-    for (const table of ['money.records', 'money.categories', 'workout_sessions', 'exercises', 'workout_categories', 'daily_logs', 'legacy_imports']) {
+    for (const table of ['money.records', 'money.categories', 'workout_sessions', 'workout_timers', 'workout_summaries', 'exercises', 'workout_categories', 'daily_logs', 'legacy_imports']) {
       const row = await queryOne<{ n: number }>(db, `SELECT count(*) AS n FROM ${table} WHERE user_id = $1`, [carol.id]);
       expect(row?.n, table).toBe(0);
     }

@@ -3,8 +3,8 @@ import { query, queryOne, type Db } from '../db.js';
 import { badRequest } from '../lib/errors.js';
 import { isValidDateString, isValidTimeString, kstDateTime } from '../lib/time.js';
 import { nextCategoryColor, type MoneyKind } from './defaults.js';
-import { MAX_AMOUNT } from './moneyService.js';
-import { MAX_SETS } from './workoutService.js';
+import { MAX_AMOUNT, MAX_CATEGORIES_PER_KIND } from './moneyService.js';
+import { MAX_EXERCISES_PER_CATEGORY, MAX_SETS, MAX_WORKOUT_CATEGORIES } from './workoutService.js';
 
 /**
  * 이전 짠핏(브라우저 localStorage 의 `jjanfit.v2`) 가져오기
@@ -106,6 +106,18 @@ export async function importJjanfit(db: Db, userId: string, payload: unknown, to
   const legacyWeights = isObj(payload.weights) ? Object.entries(payload.weights) : [];
   if (legacyRecords.length + legacyWeights.length > MAX_ITEMS) {
     throw badRequest(`한 번에 ${MAX_ITEMS.toLocaleString('ko-KR')}건까지 가져올 수 있습니다.`, 'IMPORT_TOO_LARGE');
+  }
+
+  // 카테고리·종목 개수도 평소 화면에서 만들 수 있는 만큼만 받는다.
+  // (이름마다 INSERT 한 번이라, 한도가 없으면 2MB 본문 하나로 수만 건을 만들며 DB 연결을 오래 붙잡을 수 있다)
+  const legacyWorkoutCats = arr(payload.workoutCats);
+  if (
+    arr(payload.incomeTypes).length > MAX_CATEGORIES_PER_KIND ||
+    arr(payload.expenseTypes).length > MAX_CATEGORIES_PER_KIND ||
+    legacyWorkoutCats.length > MAX_WORKOUT_CATEGORIES ||
+    legacyWorkoutCats.some((c) => isObj(c) && arr(c.exercises).length > MAX_EXERCISES_PER_CATEGORY)
+  ) {
+    throw badRequest('카테고리나 종목이 너무 많아 가져올 수 없습니다.', 'IMPORT_TOO_LARGE');
   }
 
   // 같은 사용자의 가져오기를 직렬화한다 (동시에 두 번 눌러도 한 번만 반영)

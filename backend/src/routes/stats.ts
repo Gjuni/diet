@@ -20,7 +20,8 @@ const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토'];
 statsRouter.get('/weight', async (req, res) => {
   const { userId } = getAuth(req);
   const range = typeof req.query.range === 'string' ? req.query.range : '1m';
-  if (!(range in WEIGHT_RANGES)) throw badRequest('range 는 1w, 1m, 3m, all 중 하나입니다.');
+  // `in` 은 constructor 같은 상속 키도 통과시킨다 → 자기 키만 인정한다 (잘못된 값은 500 이 아니라 400)
+  if (!Object.hasOwn(WEIGHT_RANGES, range)) throw badRequest('range 는 1w, 1m, 3m, all 중 하나입니다.');
   const today = todayKst(clock.now());
   const days = WEIGHT_RANGES[range]!;
   const from = days === null ? null : addDays(today, -(days - 1));

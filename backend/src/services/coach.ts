@@ -494,13 +494,15 @@ export class MealCoachService {
     }
   }
 
-  private async finish(mealId: string, n: number, status: 'done' | 'failed' | null, fb: MealFeedback | null) {
+  private async finish(userId: string, mealId: string, n: number, status: 'done' | 'failed' | null, fb: MealFeedback | null) {
     // 그 사이에 끼니가 또 바뀌었으면(새 요청이 있으면) 이 결과는 버린다
     if (this.seq.get(mealId) === n) {
+      // 소유자 조건을 쿼리에도 둔다: 앞에서 확인했더라도, 이 함수만 따로 불려도 남의 끼니를 건드리지 못하게
       await query(
         pool,
-        `UPDATE meals SET coach_status = $2, coach_level = $3, coach_note = $4, coach_flags = $5, coach_at = $6 WHERE id = $1`,
-        [mealId, status, fb?.level ?? null, fb?.note ?? null, fb ? JSON.stringify(fb.flags) : null, status ? clock.now() : null],
+        `UPDATE meals SET coach_status = $2, coach_level = $3, coach_note = $4, coach_flags = $5, coach_at = $6
+          WHERE id = $1 AND user_id = $7`,
+        [mealId, status, fb?.level ?? null, fb?.note ?? null, fb ? JSON.stringify(fb.flags) : null, status ? clock.now() : null, userId],
       );
       this.seq.delete(mealId);
     }
@@ -517,15 +519,15 @@ export class MealCoachService {
           [mealId, userId],
         );
         const profile = meal ? await getProfile(pool, userId) : null;
-        if (!meal || !profile) return await this.finish(mealId, n, null, null);
+        if (!meal || !profile) return await this.finish(userId, mealId, n, null, null);
 
         const meals = await loadMealsForDate(pool, userId, meal.local_date);
         const mine = meals.find((m) => m.id === mealId);
         const counted = mine?.items.filter((it) => it.grams !== null) ?? [];
         // 먹은 양을 아는 음식이 하나도 없으면 살펴볼 것이 없다
-        if (!mine || counted.length === 0) return await this.finish(mealId, n, null, null);
+        if (!mine || counted.length === 0) return await this.finish(userId, mealId, n, null, null);
         if ((await usedToday(userId, 'coach_meal')) >= config.gemini.coach.mealFeedbackDailyLimit) {
-          return await this.finish(mealId, n, null, null);
+          return await this.finish(userId, mealId, n, null, null);
         }
 
         const sum = (items: typeof counted) =>
@@ -606,9 +608,9 @@ export class MealCoachService {
           });
           fb = ai ? sanitizeMealFeedback(ai) : null;
         }
-        await this.finish(mealId, n, fb ? 'done' : 'failed', fb);
+        await this.finish(userId, mealId, n, fb ? 'done' : 'failed', fb);
       } catch (err) {
-        await this.finish(mealId, n, 'failed', null).catch(() => undefined);
+        await this.finish(userId, mealId, n, 'failed', null).catch(() => undefined);
         throw err;
       }
     });
