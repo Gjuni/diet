@@ -142,6 +142,11 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 - 카테고리 삭제는 soft delete 다. 지난 기록에는 이름과 색이 그대로 보인다.
 - 이번 달을 볼 때의 "전월 대비"는 전월 같은 일자까지와 비교한다.
 
+### 서버 업데이트 (pm2 로 띄운 서버)
+- 새 버전을 올릴 때: `cd ~/diet && git pull --ff-only origin main && bash deploy/update.sh`
+- 스크립트가 DB 백업 → 백엔드 빌드·DB 구조 반영·재시작 → 화면 빌드·복사 → Nginx 설정 → 확인까지 한다. 실패하면 그 자리에서 멈추고, 여러 번 실행해도 된다.
+- 긴 명령을 터미널에 붙여 넣지 않는다 (붙여 넣은 글이 중간에 끊겨 일부만 실행된 일이 있었다).
+
 ### 관리자 화면과 가입 승인
 - 관리자 로그인은 `/adminLogin`, 관리자 화면은 `/admin` (로그인하지 않고 `/admin` 에 오면 `/adminLogin` 으로 간다). 일반 로그인(`/login`)과 주소도 API 도 다르다. 관리자 계정은 `backend/.env` 의 `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` 로만 정한다(비밀번호 자체는 적지 않는다).
   해시 만들기: `cd backend && npm run admin:hash` (운영 서버: `npm run -s admin:hash:prod`) → 나온 한 줄을 `ADMIN_PASSWORD_HASH=` 뒤에 넣고 백엔드를 다시 시작한다.
