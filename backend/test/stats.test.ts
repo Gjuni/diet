@@ -14,7 +14,7 @@ describe('7일 이동평균', () => {
   });
 });
 
-describe('최근 4주 추세 (주당 kg)', () => {
+describe('최근 2주 추세 (주당 kg)', () => {
   it('하루 0.1kg 씩 감소 → 주당 -0.7kg', () => {
     const pts = Array.from({ length: 28 }, (_, i) => ({
       date: `2026-10-${String(i + 1).padStart(2, '0')}`,

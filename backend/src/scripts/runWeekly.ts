@@ -3,7 +3,7 @@
  *   개발:  npm run job:weekly             (미룰 수 있는 사용자는 미룸)
  *          npm run job:weekly -- --final  (마지막 실행: 실패하면 조정 0 으로 기록)
  *   운영:  npm run job:weekly:prod [-- --final]
- * 실행 시점의 KST 날짜가 속한 주(월요일)를 대상으로, 그 직전 4주 데이터를 사용한다.
+ * 실행 시점의 KST 날짜가 속한 주(월요일)를 대상으로, 그 직전 2주 데이터를 사용한다.
  * 같은 주에 여러 번 실행해도 UNIQUE(user_id, week_start) 로 사용자당 1회만 반영된다.
  */
 import { pool } from '../db.js';

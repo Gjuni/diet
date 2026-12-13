@@ -146,6 +146,7 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 - 새 버전을 올릴 때: `cd ~/diet && git pull --ff-only origin main && bash deploy/update.sh`
 - 스크립트가 DB 백업 → 백엔드 빌드·DB 구조 반영·재시작 → 화면 빌드·복사 → Nginx 설정 → 확인까지 한다. 실패하면 그 자리에서 멈추고, 여러 번 실행해도 된다.
 - 긴 명령을 터미널에 붙여 넣지 않는다 (붙여 넣은 글이 중간에 끊겨 일부만 실행된 일이 있었다).
+- DB 백업은 서버 홈의 `jjanfit-backup.sql` 파일 하나다. 업데이트할 때마다 새 백업으로 바꾼다(쌓이지 않는다). 백업에 실패하면 이전 파일을 그대로 두고 멈춘다.
 
 ### 관리자 화면과 가입 승인
 - 관리자 로그인은 `/adminLogin`, 관리자 화면은 `/admin` (로그인하지 않고 `/admin` 에 오면 `/adminLogin` 으로 간다). 일반 로그인(`/login`)과 주소도 API 도 다르다. 관리자 계정은 `backend/.env` 의 `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` 로만 정한다(비밀번호 자체는 적지 않는다).
@@ -220,7 +221,7 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 >   무료 키로 재 보면(2026-12) flash-lite 는 1.4~3.8초, flash 계열(3.5~3.8)은 21~48초에 503 이 섞여 30초 제한을 넘겼다.
 
 ### 주간 칼로리 조정 안전장치 (AI 결과보다 우선)
-매주 월요일 00:05 KST 에 지난 4주 데이터를 보고 이번 주 목표를 정한다(`ENABLE_SCHEDULER=true` 면 서버가 직접 실행).
+매주 월요일 00:05 KST 에 지난 2주 데이터를 보고 이번 주 목표를 정한다(`ENABLE_SCHEDULER=true` 면 서버가 직접 실행).
 1. 1회 조정 폭 ±250kcal 로 자름
 2. 최소 목표: 여성 1,200 / 남성 1,500kcal 이상, 그리고 BMR 이상 (최소값이 폭 제한보다 우선)
 3. 지난주 기록 누락 3일 이상 → ±100kcal 이내

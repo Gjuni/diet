@@ -13,9 +13,12 @@ statsRouter.use(requireAuth);
 const WEIGHT_RANGES: Record<string, number | null> = { '1w': 7, '1m': 30, '3m': 90, all: null };
 const WEEKDAY_KO = ['일', '월', '화', '수', '목', '금', '토'];
 
+/** 체중 추세를 보는 기간(일). 오늘을 포함한 최근 2주 */
+const TREND_DAYS = 14;
+
 /**
  * GET /api/stats/weight?range=1w|1m|3m|all
- * 체중 꺾은선 + 7일 이동평균 + 목표 체중 + 시작 대비 변화 + 최근 4주 추세(주당 kg)
+ * 체중 꺾은선 + 7일 이동평균 + 목표 체중 + 시작 대비 변화 + 최근 2주 추세(주당 kg)
  */
 statsRouter.get('/weight', async (req, res) => {
   const { userId } = getAuth(req);
@@ -37,12 +40,13 @@ statsRouter.get('/weight', async (req, res) => {
   );
   const points = movingAverage7(rows).filter((p) => from === null || p.date >= from);
 
-  const last4w = await query<WeightPoint>(
+  // 추세는 최근 2주(오늘 포함 14일)의 기록으로 본다
+  const recent = await query<WeightPoint>(
     pool,
     `SELECT local_date AS date, weight_kg FROM daily_logs
       WHERE user_id = $1 AND weight_kg IS NOT NULL AND local_date BETWEEN $2 AND $3
       ORDER BY local_date`,
-    [userId, addDays(today, -27), today],
+    [userId, addDays(today, -(TREND_DAYS - 1)), today],
   );
 
   const profile = await getProfile(pool, userId);
@@ -56,8 +60,8 @@ statsRouter.get('/weight', async (req, res) => {
     goal_weight_kg: profile?.goal_weight_kg ?? null,
     latest_weight_kg: latest,
     change_from_start_kg: profile && latest !== null ? round1(latest - profile.start_weight_kg) : null,
-    trend_kg_per_week: trendKgPerWeek(last4w),
-    trend_sample_size: last4w.length,
+    trend_kg_per_week: trendKgPerWeek(recent),
+    trend_sample_size: recent.length,
   });
 });
 

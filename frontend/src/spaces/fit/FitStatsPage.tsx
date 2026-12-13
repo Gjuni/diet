@@ -84,9 +84,9 @@ function WeightSection() {
             <Rows>
               {w.goal_weight_kg !== null && <Row label="목표 체중" value={kg(w.goal_weight_kg)} />}
               <Row label="시작 체중 대비" text={w.change_from_start_kg === null} value={w.change_from_start_kg === null ? '기록 없음' : `${signed(w.change_from_start_kg)}kg`} />
-              <Row label="최근 4주 추세" text={w.trend_kg_per_week === null} value={w.trend_kg_per_week === null ? '아직 계산할 수 없어요' : `주당 ${signed(w.trend_kg_per_week, 2)}kg`} />
+              <Row label="최근 2주 추세" text={w.trend_kg_per_week === null} value={w.trend_kg_per_week === null ? '아직 계산할 수 없어요' : `주당 ${signed(w.trend_kg_per_week, 2)}kg`} />
             </Rows>
-            {w.trend_kg_per_week === null && <p className="small sub">추세는 최근 4주 안에 7일 이상 떨어진 체중 기록이 2개 이상 있어야 계산돼요.</p>}
+            {w.trend_kg_per_week === null && <p className="small sub">추세는 최근 2주 안에 7일 이상 떨어진 체중 기록이 2개 이상 있어야 계산돼요.</p>}
           </div>
         )}
       </ChartFrame>
@@ -223,7 +223,7 @@ function AdjustmentSection() {
   const items = res.data?.items ?? [];
   return (
     <Card title="주간 목표 칼로리 조정">
-      <p className="small sub">매주 월요일, 정해 둔 주간 감량 칼로리 안에서 코치(AI)가 지난 4주의 식사·체중·운동 기록을 보고 이번 주에 줄일지 정해요. 감량이 순조로우면 줄이지 않고, 너무 빠르면 오히려 늘려요. 이번 주 조정은 되돌릴 수 있어요.</p>
+      <p className="small sub">매주 월요일, 정해 둔 주간 감량 칼로리 안에서 코치(AI)가 지난 2주의 식사·체중·운동 기록을 보고 이번 주에 줄일지 정해요. 감량이 순조로우면 줄이지 않고, 너무 빠르면 오히려 늘려요. 이번 주 조정은 되돌릴 수 있어요.</p>
       {res.error && <ErrorNotice message={res.error} onRetry={res.reload} />}
       {res.loading && <Loading />}
       {res.data && items.length === 0 && <EmptyState title="아직 조정 내역이 없어요">가입한 다음 주 월요일부터 조정이 시작돼요.</EmptyState>}

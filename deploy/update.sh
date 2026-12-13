@@ -4,7 +4,7 @@
 #
 #   cd ~/diet && git pull --ff-only origin main && bash deploy/update.sh
 #
-# 하는 일: DB 백업 → 백엔드 빌드 · DB 구조 반영 · 재시작 → 화면 빌드 · 복사 → Nginx 설정 → 확인
+# 하는 일: DB 백업(파일 하나를 매번 교체) → 백엔드 빌드 · DB 구조 반영 · 재시작 → 화면 빌드 · 복사 → Nginx 설정 → 확인
 # 실패하면 그 자리에서 멈춘다. 여러 번 실행해도 된다.
 #
 # 긴 명령을 터미널에 붙여 넣는 대신 이 파일을 실행한다: 붙여 넣은 글이 중간에 잘리거나,
@@ -23,13 +23,20 @@ PORT="${PORT:-4000}"
 step() { printf '\n== %s\n' "$1"; }
 
 step "1. DB 백업"
+# 백업은 파일 하나만 둔다: 업데이트할 때마다 같은 파일을 새 백업으로 바꾼다 (쌓이지 않는다).
+# 새 백업을 임시 파일에 다 쓴 뒤에 바꿔치기하므로, 백업 도중 실패해도 이전 백업은 그대로 남는다.
 DBURL="$(grep -E '^DATABASE_URL=' "$ROOT/backend/.env" | head -n1 | cut -d= -f2- | tr -d '\r' | tr -d '"' | tr -d "'")"
+BACKUP="$HOME/jjanfit-backup.sql"
 if command -v pg_dump >/dev/null && [ -n "$DBURL" ]; then
-  BACKUP="$HOME/jjanfit-backup-$(date +%Y%m%d-%H%M%S).sql"
-  pg_dump "$DBURL" > "$BACKUP"
-  echo "백업 파일: $BACKUP ($(du -h "$BACKUP" | cut -f1))"
-  # 오래된 백업은 최근 5개만 남긴다
-  ls -1t "$HOME"/jjanfit-backup-*.sql 2>/dev/null | tail -n +6 | xargs -r rm -f
+  if ! pg_dump "$DBURL" > "$BACKUP.tmp"; then
+    rm -f "$BACKUP.tmp"
+    echo "DB 백업에 실패했습니다. 멈춥니다. (이전 백업은 그대로 있습니다)"
+    exit 1
+  fi
+  mv -f "$BACKUP.tmp" "$BACKUP"
+  # 예전 방식으로 날짜별로 쌓인 백업은 지운다
+  rm -f "$HOME"/jjanfit-backup-[0-9]*.sql
+  echo "백업 파일: $BACKUP ($(du -h "$BACKUP" | cut -f1)) — 매번 이 파일 하나를 새로 씁니다"
 else
   echo "pg_dump 나 DATABASE_URL 이 없어 백업하지 못했습니다. 멈춥니다."
   exit 1

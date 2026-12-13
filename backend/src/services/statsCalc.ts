@@ -25,8 +25,8 @@ export function movingAverage7(points: WeightPoint[]): Array<WeightPoint & { ma7
 }
 
 /**
- * 최근 추세(주당 kg): 최소제곱 직선의 기울기(kg/일) × 7.
- * 기록이 2개 미만이거나 기간이 7일 미만이면 신뢰할 수 없으므로 null.
+ * 최근 추세(주당 kg): 최소제곱 직선의 기울기(kg/일) × 7. 통계 화면은 최근 2주의 기록을 넘긴다.
+ * 기록이 2개 미만이거나 첫 기록과 마지막 기록 사이가 7일 미만이면 신뢰할 수 없으므로 null.
  */
 export function trendKgPerWeek(points: WeightPoint[]): number | null {
   if (points.length < 2) return null;

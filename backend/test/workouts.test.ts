@@ -261,15 +261,14 @@ describe('운동 통계와 연동', () => {
     );
     // 다음 주 월요일(11/23) 배치가 보는 "지난주" = 11/16 ~ 11/22
     const input = await buildWeeklyInput(pool, alice.id, '2026-11-23');
-    expect(input!.window).toEqual({ from: '2026-10-26', to: '2026-11-22' });
+    // 보는 기간은 직전 2주
+    expect(input!.window).toEqual({ from: '2026-11-09', to: '2026-11-22' });
+    expect(input!.daily).toHaveLength(14);
+    expect(input!.weekly_summary.map((w) => w.week_start)).toEqual(['2026-11-09', '2026-11-16']);
     expect(input!.last_week).toMatchObject({ week_start: '2026-11-16', workout_days: 4, workout_sets: 6 });
     // 운동 여부(체크)는 11/19 에 직접 껐으므로 세션이 있는 4일만 남는다
     expect(input!.last_week.exercise_count).toBe(4);
-    expect(input!.weekly_summary.slice(0, 3).map((w) => [w.workout_days, w.workout_sets])).toEqual([
-      [0, 0],
-      [0, 0],
-      [0, 0],
-    ]);
+    expect([input!.weekly_summary[0]!.workout_days, input!.weekly_summary[0]!.workout_sets]).toEqual([0, 0]);
     expect(input!.daily.find((d) => d.date === '2026-11-20')).toMatchObject({ workout_sets: 3, exercised: true });
     expect(input!.daily.find((d) => d.date === '2026-11-19')).toMatchObject({ workout_sets: 0, exercised: false });
   });

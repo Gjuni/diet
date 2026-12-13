@@ -369,7 +369,7 @@ async function targetPayload(
   base: ReturnType<typeof baselineTarget>,
   today: string,
 ) {
-  // 최근 4주 요약 (이번 주 월요일 직전 28일). 기록이 없으면 값이 null 로 온다.
+  // 최근 2주 요약 (이번 주 월요일 직전 14일, 주간 조정과 같은 기간). 기록이 없으면 값이 null 로 온다.
   const recent = await buildWeeklyInput(pool, userId, weekStartOf(today));
   return {
     profile: {

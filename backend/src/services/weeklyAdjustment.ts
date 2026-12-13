@@ -42,8 +42,9 @@ export interface WeeklyInput {
   last_week: WeekSummary;
   weekly_summary: WeekSummary[];
   missing_days_last_week: number;
-  missing_days_4w: number;
-  /** 최근 연속으로 의미 있는 감량(주당 -0.25% 이상)이 없었던 주 수 (감량 목표일 때만) */
+  /** 보는 기간(최근 2주) 전체의 기록 누락 일수 */
+  missing_days_total: number;
+  /** 최근 연속으로 의미 있는 감량(주당 -0.25% 이상)이 없었던 주 수 (감량 목표일 때만). 최근 2주를 보므로 0~2 */
   stalled_weeks: number;
   daily: Array<{
     date: string;
@@ -79,10 +80,13 @@ export interface WeekSummary {
 
 const r1 = (v: number | null) => (v === null ? null : round1(v));
 
+/** 주간 조정이 보는 기록의 길이: 이번 주 월요일 직전 2주 */
+export const RECORD_WEEKS = 2;
+
 export async function buildWeeklyInput(db: Db, userId: string, weekStart: string): Promise<WeeklyInput | null> {
   const profile = await queryOne<ProfileRow>(db, `SELECT * FROM user_profiles WHERE user_id = $1`, [userId]);
   if (!profile) return null;
-  const from = addDays(weekStart, -28);
+  const from = addDays(weekStart, -7 * RECORD_WEEKS);
   const to = addDays(weekStart, -1);
 
   // 같은 커넥션(트랜잭션 클라이언트)일 수 있으므로 순차 실행
@@ -110,7 +114,7 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
   const lByDate = new Map(logs.map((l) => [l.local_date, l]));
   const wByDate = new Map(workouts.map((w) => [w.date, w]));
 
-  const daily: WeeklyInput['daily'] = Array.from({ length: 28 }, (_, i) => {
+  const daily: WeeklyInput['daily'] = Array.from({ length: 7 * RECORD_WEEKS }, (_, i) => {
     const date = addDays(from, i);
     const n = nByDate.get(date);
     const l = lByDate.get(date);
@@ -128,14 +132,23 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
     };
   });
 
+  // 첫 주의 "전주 대비 체중 변화"를 내려면 그 앞 주의 평균 체중이 필요하다 → 그 한 주는 체중 평균만 읽는다
+  // (식사·운동 기록은 보지 않는다. 이것이 없으면 2주 연속 정체인지 알 수 없다)
+  const before = await queryOne<{ avg: number | null }>(
+    db,
+    `SELECT avg(weight_kg)::float8 AS avg FROM daily_logs
+      WHERE user_id = $1 AND weight_kg IS NOT NULL AND local_date BETWEEN $2 AND $3`,
+    [userId, addDays(from, -7), addDays(from, -1)],
+  );
+
   const weeks: WeekSummary[] = [];
-  for (let w = 0; w < 4; w++) {
+  for (let w = 0; w < RECORD_WEEKS; w++) {
     const days = daily.slice(w * 7, w * 7 + 7);
     const logged = days.filter((d) => d.kcal !== null);
     const weights = days.map((d) => d.weight_kg).filter((v): v is number => v !== null);
     const avgWeight = mean(weights);
-    const prev = weeks[w - 1];
-    const change = avgWeight !== null && prev?.avg_weight_kg != null ? avgWeight - prev.avg_weight_kg : null;
+    const prevAvg = w === 0 ? (before?.avg ?? null) : (weeks[w - 1]!.avg_weight_kg ?? null);
+    const change = avgWeight !== null && prevAvg !== null ? avgWeight - prevAvg : null;
     weeks.push({
       week_start: days[0]!.date,
       logged_days: logged.length,
@@ -150,13 +163,13 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
       weigh_in_days: weights.length,
       avg_weight_kg: r1(avgWeight),
       weight_change_kg: change === null ? null : Math.round(change * 100) / 100,
-      weight_change_pct: change === null || !prev?.avg_weight_kg ? null : Math.round((change / prev.avg_weight_kg) * 10000) / 100,
+      weight_change_pct: change === null || !prevAvg ? null : Math.round((change / prevAvg) * 10000) / 100,
     });
   }
 
   let stalled = 0;
   if (profile.goal_type === 'lose') {
-    for (let w = 3; w >= 1; w--) {
+    for (let w = RECORD_WEEKS - 1; w >= 0; w--) {
       const pct = weeks[w]!.weight_change_pct;
       if (pct === null || pct > -0.25) stalled += 1;
       else break;
@@ -202,10 +215,10 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
     tdee_estimate_kcal: Math.round(energy.tdee),
     energy_source: { bmr: energy.bmrSource, tdee: energy.tdeeSource },
     recent_adjustments: recentAdjustments.reverse(),
-    last_week: weeks[3]!,
+    last_week: weeks[RECORD_WEEKS - 1]!,
     weekly_summary: weeks,
-    missing_days_last_week: weeks[3]!.missing_days,
-    missing_days_4w: weeks.reduce((a, w) => a + w.missing_days, 0),
+    missing_days_last_week: weeks[RECORD_WEEKS - 1]!.missing_days,
+    missing_days_total: weeks.reduce((a, w) => a + w.missing_days, 0),
     stalled_weeks: stalled,
     daily,
   };
@@ -306,7 +319,7 @@ export async function processUserWeekly(
             systemPrompt,
             parts: [
               {
-                text: `다음은 사용자의 최근 4주 기록과 사용자가 정해 둔 계획입니다. 규칙에 따라 이번 주 목표 칼로리를 정하세요.
+                text: `다음은 사용자의 최근 2주 기록과 사용자가 정해 둔 계획입니다. 규칙에 따라 이번 주 목표 칼로리를 정하세요.
 
 ${JSON.stringify(input)}`,
               },
