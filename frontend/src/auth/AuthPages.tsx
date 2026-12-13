@@ -12,15 +12,9 @@ export function passwordPolicyError(pw: string): string | null {
   return null;
 }
 
-/** 짠핏 표식: 두 공간(짠 = 가계부, 핏 = 운동·식단)을 나란히 붙인 이름표 */
-/** 로그인·가입 화면 맨 위의 표식: 앱 아이콘과 이름 */
+/** 로그인·가입 화면 맨 위의 표식: 앱 아이콘 (이름 글자는 쓰지 않는다) */
 export function Wordmark() {
-  return (
-    <span className="brand">
-      <img className="brand__icon" src="/icons/icon-192.png" width={72} height={72} alt="" />
-      <span className="brand__name">짠핏</span>
-    </span>
-  );
+  return <img className="brand" src="/icons/icon-192.png" width={96} height={96} alt="짠핏" />;
 }
 
 function AuthShell({ title, lead, children }: { title: string; lead?: ReactNode; children: ReactNode }) {

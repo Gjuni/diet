@@ -11,7 +11,7 @@ export function spaceOf(pathname: string): Space {
 }
 
 /**
- * 상단 바: [짠핏 = 홈] ............ [짠 | 핏 공간 전환] [설정]
+ * 상단 바: [앱 아이콘 = 홈] ............ [짠 | 핏 공간 전환] [설정]
  * 공간 전환은 화면 이동이므로 링크다. 고른 공간은 그 공간의 대표색으로 채워진다.
  * 가계부 공간을 끄면 '짠' 진입점은 보이지 않는다.
  */
@@ -25,8 +25,7 @@ export function AppShell() {
     <div className={`shell${space === 'none' ? '' : ' shell--tabbed'}`}>
       <header className="topbar">
         <Link to="/" className="topbar__home" aria-label="짠핏 홈" aria-current={pathname === '/' ? 'page' : undefined}>
-          <img src="/icons/icon-192.png" width={30} height={30} alt="" />
-          짠핏
+          <img src="/icons/icon-192.png" width={36} height={36} alt="" />
         </Link>
         <nav className="seg seg--space" aria-label="공간 전환">
           {moneyEnabled && (
