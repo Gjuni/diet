@@ -1,20 +1,32 @@
+import { useEffect, useState } from 'react';
 import { useApi } from '../api/hooks';
 import type { HomeToday } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
-import { ButtonLink, Card, ErrorNotice, IconCoin, IconDumbbell, Loading, Row, Rows } from '../design';
+import { ButtonLink, Card, ErrorNotice, IconCoin, IconDumbbell, Row, Rows } from '../design';
 import { formatDateKo, formatDateLong } from '../lib/date';
 import { fmtKRW, fmtSigned, n0, n1 } from '../lib/format';
 import { useServerTime } from '../time/ServerTime';
+import { HomeLoading } from './HomeLoading';
+
+/** 대시보드로 들어올 때 로딩 화면을 보여 주는 가장 짧은 시간 (그림이 번쩍하고 사라지지 않게) */
+const LOADING_MIN_MS = 500;
 
 /**
- * 홈: 오늘 하루를 두 장으로 요약한다 (짠 = 쓴 돈, 핏 = 먹고 움직인 것).
+ * 홈(대시보드): 오늘 하루를 두 장으로 요약한다 (짠 = 쓴 돈, 핏 = 먹고 움직인 것).
  * 숫자는 각 공간 화면과 같은 집계에서 나온다 (GET /api/home/today).
+ * 들어올 때 공책과 덤벨의 짧은 로딩 화면이 먼저 보이고, 자료가 오면 두 장이 나온다.
  */
 export function HomePage() {
   const { me } = useAuth();
   const { today } = useServerTime();
   const res = useApi<HomeToday>('/home/today', [today]);
-  const h = res.data;
+  const [held, setHeld] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setHeld(false), LOADING_MIN_MS);
+    return () => window.clearTimeout(t);
+  }, []);
+  const showLoading = !res.error && (res.loading || held);
+  const h = showLoading ? null : res.data;
 
   return (
     <>
@@ -23,7 +35,7 @@ export function HomePage() {
         <p className="sub small">{me?.user.nickname}님의 오늘</p>
       </div>
       {res.error && <ErrorNotice message={res.error} onRetry={res.reload} />}
-      {res.loading && <Loading />}
+      {showLoading && <HomeLoading />}
 
       {h?.money && (
         <Card data-space="money" aria-label="짠: 오늘 쓴 돈">

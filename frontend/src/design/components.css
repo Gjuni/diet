@@ -1007,6 +1007,15 @@ select.input {
   fill: var(--color-text);
 }
 
+/* 선 위에 놓일 수 있는 글자: 둘레를 면 색으로 감싸 선이 지나가도 글자가 끊기지 않게 한다 */
+.chart__label,
+.chart__tick--halo {
+  paint-order: stroke;
+  stroke: var(--color-surface);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
 .chart__tip {
   position: absolute;
   top: 0;

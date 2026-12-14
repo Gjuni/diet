@@ -16,6 +16,8 @@ export interface LineSeries {
  *  - 점 사이는 직선으로만 잇는다 (곡선 보간은 없는 값을 만들어 낸다).
  *  - 격자·축은 가는 실선, 기준선(목표)만 점선.
  *  - 첫 계열의 마지막 값에만 직접 라벨을 붙이고, 나머지는 툴팁·표가 맡는다.
+ *    라벨은 선과 겹치지 않는 자리에 둔다: 'beside' 는 마지막 점의 오른쪽(그만큼 오른쪽 여백을 비워 둔다),
+ *    'auto' 는 점의 위나 아래 가운데 선이 들어오지 않는 쪽. 글자 둘레에는 면 색의 테두리가 있어 선이 지나가도 읽힌다.
  */
 export function LineChart({
   labels,
@@ -26,6 +28,7 @@ export function LineChart({
   refLine,
   includeZero = false,
   height = 184,
+  endLabel = 'auto',
   ariaLabel,
 }: {
   /** 칸마다의 이름 (툴팁·표에 쓰는 긴 이름) */
@@ -42,6 +45,8 @@ export function LineChart({
   refLine?: { value: number; label: string; extendDomain?: boolean } | null;
   includeZero?: boolean;
   height?: number;
+  /** 마지막 값의 라벨 자리. beside = 점의 오른쪽 (짧은 값에 쓴다), auto = 점의 위나 아래 */
+  endLabel?: 'beside' | 'auto';
   ariaLabel: string;
 }) {
   const { ref, width } = useWidth<HTMLDivElement>();
@@ -55,8 +60,20 @@ export function LineChart({
   const pad = (hi - lo) * 0.08;
   const scale = niceTicks(includeZero && lo >= 0 ? 0 : lo - pad, hi + pad);
 
-  // 세로축 눈금은 그림 왼쪽의 자기 자리에 둔다 (선·점과 겹치지 않게)
-  const M = { top: 22, right: 14, bottom: 22, left: gutterFor(scale.ticks.map(tickFormat)) };
+  // 첫 계열의 마지막 값과 그 앞의 값 (라벨을 어디에 둘지 정하는 데 쓴다)
+  const first = series[0];
+  let endIndex = -1;
+  if (first) for (let i = first.values.length - 1; i >= 0; i--) if (first.values[i] !== null) { endIndex = i; break; }
+  const endValue = first && endIndex >= 0 ? first.values[endIndex]! : null;
+  let prevValue: number | null = null;
+  if (first) for (let i = endIndex - 1; i >= 0; i--) if (first.values[i] !== null) { prevValue = first.values[i]!; break; }
+  const endText = endValue === null ? '' : format(endValue);
+  // 라벨 글자(12px, 굵게)의 너비 어림: 눈금 글자(11px)보다 조금 넓다
+  const endWidth = Math.ceil(tickWidth(endText) * 1.14) + 2;
+  const beside = endLabel === 'beside' && endValue !== null;
+
+  // 세로축 눈금은 그림 왼쪽의 자기 자리에 둔다 (선·점과 겹치지 않게). 라벨을 점 옆에 둘 때는 오른쪽에 그 자리를 비운다.
+  const M = { top: 22, right: beside ? Math.max(14, endWidth + 14) : 14, bottom: 22, left: gutterFor(scale.ticks.map(tickFormat)) };
   const plotW = Math.max(10, width - M.left - M.right);
   const plotH = height - M.top - M.bottom;
   const xOf = (i: number) => M.left + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
@@ -66,9 +83,16 @@ export function LineChart({
   const every = labelEvery(n, plotW);
   const hasData = series.some((s) => s.values.some((v) => v !== null));
 
-  const first = series[0];
-  let endIndex = -1;
-  if (first) for (let i = first.values.length - 1; i >= 0; i--) if (first.values[i] !== null) { endIndex = i; break; }
+  // 마지막 값 라벨의 자리
+  const endX = endValue === null ? 0 : xOf(endIndex);
+  const endY = endValue === null ? 0 : yOf(endValue);
+  // auto: 선이 왼쪽 위에서 내려와 닿으면(앞의 값이 더 크면) 라벨을 점 아래에, 아니면 위에 둔다. 그림 밖으로 나가면 반대쪽
+  let below = prevValue !== null && endValue !== null && prevValue > endValue;
+  if (below && endY + 18 > M.top + plotH) below = false;
+  if (!below && endY - 10 < 12) below = endY + 18 <= M.top + plotH;
+  const labelAt = beside
+    ? { x: endX + 10, y: Math.min(M.top + plotH, Math.max(12, endY + 4)), anchor: 'start' as const }
+    : { x: Math.min(endX, width - M.right), y: below ? endY + 18 : endY - 10, anchor: 'end' as const };
 
   return (
     <div
@@ -99,7 +123,7 @@ export function LineChart({
               strokeWidth={1.5}
               strokeDasharray="4 3"
             />
-            <text className="chart__tick" x={width - M.right} y={yOf(refLine.value) - 4} textAnchor="end">
+            <text className="chart__tick chart__tick--halo" x={width - M.right} y={yOf(refLine.value) - 4} textAnchor="end">
               {refLine.label}
             </text>
           </g>
@@ -132,11 +156,11 @@ export function LineChart({
             </g>
           );
         })}
-        {first && endIndex >= 0 && sel.index === null && (
+        {first && endValue !== null && sel.index === null && (
           <g>
-            <circle cx={xOf(endIndex)} cy={yOf(first.values[endIndex]!)} r={4.5} fill={first.color} stroke="var(--color-surface)" strokeWidth={2} />
-            <text className="chart__label" x={Math.min(xOf(endIndex), width - M.right)} y={Math.max(12, yOf(first.values[endIndex]!) - 10)} textAnchor="end">
-              {format(first.values[endIndex]!)}
+            <circle cx={endX} cy={endY} r={4.5} fill={first.color} stroke="var(--color-surface)" strokeWidth={2} />
+            <text className="chart__label" x={labelAt.x} y={labelAt.y} textAnchor={labelAt.anchor}>
+              {endText}
             </text>
           </g>
         )}

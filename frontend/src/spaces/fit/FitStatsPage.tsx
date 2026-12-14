@@ -79,6 +79,8 @@ function WeightSection() {
               ]}
               format={kg}
               tickFormat={(v) => n1(v)}
+              // 마지막 체중은 점의 오른쪽에 적는다 (점을 잇는 선과 겹치지 않게)
+              endLabel="beside"
               refLine={w.goal_weight_kg !== null && w.points.length > 0 ? { value: w.goal_weight_kg, label: `목표 ${kg(w.goal_weight_kg)}`, extendDomain: false } : null}
             />
             <Rows>

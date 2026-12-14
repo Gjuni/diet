@@ -28,7 +28,7 @@ function useVisibleBox(active: boolean): { top: number; height: number } | null 
 }
 
 /**
- * 종목 검색 칸 (그날 한 운동 목록 바로 아래, 유산소 버튼 왼쪽에 둔다): 이름을 치면 예전에 했던 종목을 찾아 준다 (띄어쓰기 무시, 초성만 쳐도 된다).
+ * 종목 검색 칸 ("오늘 한 운동" 제목 바로 아래, 운동 목록 위에 둔다): 이름을 치면 예전에 했던 종목을 찾아 준다 (띄어쓰기 무시, 초성만 쳐도 된다).
  *  - 칸을 누르면 화면 전체를 덮는 찾기 화면이 된다: 입력 칸은 맨 위에 고정되고, 그 아래의 "찾은 종목"만 움직인다.
  *    뒤의 화면과 하단 탭은 가려져 있어, 키보드가 오르내리거나 목록 길이가 바뀌어도 따라 움직이지 않는다.
  *  - 이름을 몰라도 고를 수 있다: 부위(가슴·등·하체 …)를 누르면 그 부위의 내 종목과 추천 종목이 나온다.
@@ -127,8 +127,7 @@ export function ExercisePicker({
               className="input"
               type="search"
               aria-label="종목 추가: 이름으로 찾기"
-              // 닫혀 있을 때는 칸이 좁다(유산소 버튼과 한 줄) → 짧게 적는다
-              placeholder={open ? '종목 이름을 적어 보세요' : '종목 검색'}
+              placeholder="종목 검색: 이름을 적어 보세요"
               autoComplete="off"
               autoCorrect="off"
               spellCheck={false}
