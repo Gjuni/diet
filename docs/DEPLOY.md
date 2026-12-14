@@ -159,7 +159,12 @@ cd backend && npm ci --omit=dev && sudo systemctl restart jjanfit-backend
 
 ## 5. Nginx 와 HTTPS
 
-도메인의 A 레코드를 1장의 고정 IP 로 돌린 뒤:
+> **pm2 로 띄운 서버(`~/diet` + `/var/www/jjanfit`, HTTP 로 쓰던 서버)에 HTTPS 를 붙일 때**는 아래 명령 대신 스크립트 하나를 쓴다.
+> 고정 IP 승격, 도메인 A 레코드 등록, VM 의 "HTTPS 트래픽 허용"(443)을 먼저 해 두고:
+> `cd ~/diet && git pull --ff-only origin main && bash deploy/https.sh 도메인`
+> 인증서 발급(webroot 방식, 자동 갱신) → `deploy/nginx/jjanfit-https.conf` 설치(검사에 실패하면 되돌림) → `COOKIE_SECURE=true`·`APP_BASE_URL` → 백엔드 재시작까지 한다.
+
+문서의 배치(systemd, `/srv/jjanfit`)에서는 도메인의 A 레코드를 1장의 고정 IP 로 돌린 뒤:
 ```bash
 sudo cp /srv/jjanfit/deploy/nginx/jjanfit-security-headers.conf /etc/nginx/snippets/
 sudo cp /srv/jjanfit/deploy/nginx/jjanfit.conf /etc/nginx/sites-available/

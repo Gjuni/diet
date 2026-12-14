@@ -111,14 +111,17 @@ export function WorkoutPage() {
                       {s.exercise.deleted && <span className="sub small">(삭제된 종목)</span>}
                       <span className="workout-item__time num">{s.time_kst}</span>
                     </span>
-                    <span className="workout-item__sets">
-                      {setGroups(s).map((g, i) => (
-                        <span key={i} className="workout-item__set">
-                          {g.text}
-                          {g.count > 1 && <span className="workout-item__count"> × {g.count}세트</span>}
-                        </span>
-                      ))}
-                    </span>
+                    {s.sets.length > 0 && (
+                      <span className="workout-item__sets">
+                        {/* 한 줄에 하나씩: 무게 × 횟수 | × N세트 (같은 세트가 이어지면 한 줄로 묶는다) */}
+                        {setGroups(s).map((g, i) => (
+                          <span key={i} className="workout-item__set">
+                            <span className="workout-item__text">{g.text}</span>
+                            <span className="workout-item__count">{g.count > 1 ? `× ${g.count}세트` : ''}</span>
+                          </span>
+                        ))}
+                      </span>
+                    )}
                   </button>
                 </li>
               ))}

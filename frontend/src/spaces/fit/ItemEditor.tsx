@@ -1,4 +1,4 @@
-import type { AnalyzedItem, Category, Confidence, FoodDbRef, LabelOption, LabelView, MealItem, MealTotals, Per100g } from '../../api/types';
+import type { AnalyzedItem, Category, Confidence, LabelOption, LabelView, MealItem, MealTotals, Per100g } from '../../api/types';
 import { Field, IconButton, IconTrash, SegmentedControl } from '../../design';
 import { CATEGORIES, CONFIDENCE_LABEL } from '../../lib/constants';
 import { n1 } from '../../lib/format';
@@ -15,19 +15,25 @@ export interface DraftItem {
   confidence: Confidence | null;
   /** 영양성분표에서 읽은 값인지 */
   fromLabel: boolean;
-  /** 고를 수 있는 분량들: 영양성분표의 1봉지 / 총 내용량, 또는 식약처 자료의 1인분. 없으면 null */
+  /** 영양성분표에서 읽은, 고를 수 있는 분량들 (1봉지 / 총 내용량). 표가 아니면 null → 먹은 양은 g 으로만 고친다 */
   label: LabelView | null;
-  /** 100g당 값을 식약처 자료에서 가져왔으면 그 자료와 그때의 값 (화면에 출처로 보여 준다) */
-  db: (FoodDbRef & { per_100g: Per100g }) | null;
   /** 표의 분량으로 고른 먹은 양 (1봉지 × count, 또는 전부). g 을 직접 고치면 null */
   pick: LabelPick | null;
   mode: 'per100' | 'total';
   /** kcal 은 비워 두면 탄·단·지로 계산한다. 표기 열량이나 술처럼 열량을 따로 아는 때만 적는다 */
   per100: MacroInputs;
   total: MacroInputs;
+  /**
+   * "먹은 양 기준"으로 적은 값이 100g당 얼마인지 (칸마다, 반올림하지 않은 값. 비운 칸은 null).
+   * 먹은 양을 고치면 이 값에 새 양을 곱해 total 을 다시 채운다 → 먹은 양과 영양값이 함께 움직인다.
+   * null: 아직 정해지지 않음 (먹은 양 없이 값부터 적는 중). 이때는 먹은 양을 적어도 값을 건드리지 않는다.
+   */
+  totalBasis: MacroBasis | null;
   note: string;
   aiRaw: Record<string, unknown> | null;
 }
+
+export type MacroBasis = Record<keyof MacroInputs, number | null>;
 
 export interface MacroInputs {
   carbs: string;
@@ -58,27 +64,21 @@ export function emptyDraft(): DraftItem {
     confidence: null,
     fromLabel: false,
     label: null,
-    db: null,
     pick: null,
     mode: 'total',
     per100: { ...NO_INPUT },
     total: { ...NO_INPUT },
+    totalBasis: null,
     note: '',
     aiRaw: null,
   };
 }
 
 export function draftFromAnalysis(it: AnalyzedItem): DraftItem {
-  const db = it.from_label !== true && it.db ? { ...it.db, per_100g: it.per_100g } : null;
-  const label =
-    it.from_label === true && it.label && it.label.options.length > 0
-      ? it.label
-      : db?.serving_g
-        ? // 식약처 자료의 1인분으로도 먹은 양을 고를 수 있게 한다 (기본값은 사진을 보고 추정한 양 그대로)
-          { options: [{ kind: 'serving' as const, name: '1인분', grams: db.serving_g, per_100g: it.per_100g, printed: null }], per_100: null, consistent: true }
-        : null;
+  // 봉지·총 내용량으로 고르는 것은 영양성분표를 읽었을 때만이다. 음식 사진은 먹은 양(g)을 바로 고친다.
+  const label = it.from_label === true && it.label && it.label.options.length > 0 ? it.label : null;
   // 영양성분표: 서버가 정한 기본 분량(1봉지, 없으면 총 내용량)이 골라진 상태로 시작한다
-  const first = it.from_label === true ? (label?.options.find((o) => o.grams === it.estimated_grams) ?? null) : null;
+  const first = label?.options.find((o) => o.grams === it.estimated_grams) ?? null;
   return {
     key: key(),
     name: it.name,
@@ -88,11 +88,11 @@ export function draftFromAnalysis(it: AnalyzedItem): DraftItem {
     confidence: it.grams_confidence,
     fromLabel: it.from_label === true,
     label,
-    db,
     pick: first ? { kind: first.kind, count: 1 } : null,
     mode: 'per100',
     per100: inputsOf(it.per_100g),
     total: { ...NO_INPUT },
+    totalBasis: null,
     note: it.note ?? '',
     aiRaw: it.ai_raw,
   };
@@ -108,11 +108,11 @@ export function draftFromMealItem(it: MealItem): DraftItem {
     confidence: it.grams_confidence,
     fromLabel: false,
     label: null,
-    db: null,
     pick: null,
     mode: 'per100',
     per100: inputsOf(it.per_100g),
     total: { ...NO_INPUT },
+    totalBasis: null,
     note: it.note ?? '',
     aiRaw: null,
   };
@@ -141,21 +141,59 @@ export function servingCountText(name: string, count: number): string {
   return unit ? `${n1(count)}${unit}` : `${name} × ${n1(count)}`;
 }
 
-/** 표의 한 분량에 적힌 값 (그 열이 없어 환산했으면 계산값) */
-function optionFacts(o: LabelOption): string {
-  if (o.printed) {
-    const kcal = o.printed.kcal === null ? '' : `${n1(o.printed.kcal)}kcal · `;
-    return `${kcal}탄 ${n1(o.printed.carbs_g)}g · 단 ${n1(o.printed.protein_g)}g · 지 ${n1(o.printed.fat_g)}g`;
-  }
-  const c = itemNutrition(o.grams, o.per_100g);
-  return c ? `탄 ${n1(c.carbs_g)}g · 단 ${n1(c.protein_g)}g · 지 ${n1(c.fat_g)}g (환산)` : '';
-}
-
 const num = (v: string): number | null => {
   if (v.trim() === '') return null;
   const n = Number(v.replace(',', '.'));
   return Number.isFinite(n) ? n : NaN;
 };
+
+const MACRO_KEYS = ['carbs', 'protein', 'fat', 'kcal'] as const;
+const validGrams = (text: string): number | null => {
+  const g = num(text);
+  return g !== null && Number.isFinite(g) && g > 0 ? g : null;
+};
+
+/** "먹은 양 기준"으로 적은 값이 100g당 얼마인지. 비웠거나 숫자가 아닌 칸은 null */
+function basisOf(total: MacroInputs, grams: number): MacroBasis {
+  const b: MacroBasis = { carbs: null, protein: null, fat: null, kcal: null };
+  for (const k of MACRO_KEYS) {
+    const v = num(total[k]);
+    b[k] = v === null || !Number.isFinite(v) ? null : (v * 100) / grams;
+  }
+  return b;
+}
+
+/**
+ * 먹은 양을 고친다. "먹은 양 기준"으로 적고 있으면 그 값들도 같은 비율로 따라 바뀐다 (100g당 값은 그대로).
+ *  - 늘 기준값(totalBasis)에서 다시 계산하므로, 250 → 25 → 2 → 30 → 300 처럼 한 글자씩 고쳐도 오차가 쌓이지 않는다.
+ *  - 칸을 비웠거나 0 이면 값은 그대로 두고, 다시 적는 순간 그 양에 맞춘다.
+ *  - 기준값이 아직 없으면(값부터 적고 먹은 양을 처음 적는 중) 값을 건드리지 않는다.
+ */
+export function changeGrams(d: DraftItem, text: string): DraftItem {
+  const next: DraftItem = { ...d, grams: text, pick: null };
+  const g = validGrams(text);
+  if (d.mode !== 'total' || !d.totalBasis || g === null) return next;
+  const total = { ...d.total };
+  for (const k of MACRO_KEYS) {
+    const b = d.totalBasis[k];
+    if (b !== null) total[k] = s(round1((b * g) / 100));
+  }
+  return { ...next, total };
+}
+
+/** "먹은 양 기준" 값을 고친다. 지금의 먹은 양에 대한 값이므로 기준값을 새로 잡는다 (먹은 양이 없으면 미정) */
+export function changeTotal(d: DraftItem, key: keyof MacroInputs, text: string): DraftItem {
+  const total = { ...d.total, [key]: text };
+  const g = validGrams(d.grams);
+  return { ...d, total, totalBasis: g === null ? null : basisOf(total, g) };
+}
+
+/** 먹은 양 칸을 떠날 때: 값부터 적고 먹은 양을 나중에 적었다면 이제 기준값을 잡는다 (다음부터는 먹은 양을 고치면 값이 따라간다) */
+export function settleGrams(d: DraftItem): DraftItem {
+  const g = validGrams(d.grams);
+  if (d.mode !== 'total' || d.totalBasis || g === null) return d;
+  return { ...d, totalBasis: basisOf(d.total, g) };
+}
 
 export interface DraftEval {
   grams: number | null;
@@ -271,20 +309,23 @@ export function ItemEditor({
       const n = itemNutrition(e.grams, e.per100);
       // 열량은 따로 적어 둔 때만 옮긴다 (비워 둔 칸은 계속 계산값을 쓴다)
       const kcal = e.per100.kcal === null || e.per100.kcal === undefined ? '' : s(n?.kcal);
-      set({ mode, total: { carbs: s(n?.carbs_g), protein: s(n?.protein_g), fat: s(n?.fat_g), kcal } });
+      set({
+        mode,
+        total: { carbs: s(n?.carbs_g), protein: s(n?.protein_g), fat: s(n?.fat_g), kcal },
+        // 기준값은 100g당 값 그대로 (반올림된 합계에서 거꾸로 구하지 않는다)
+        totalBasis: { carbs: e.per100.carbs, protein: e.per100.protein, fat: e.per100.fat, kcal: e.per100.kcal ?? null },
+      });
     } else if (mode === 'per100' && e.per100) {
       set({ mode, per100: inputsOf(e.per100) });
-    } else set({ mode });
+    } else set({ mode, totalBasis: mode === 'total' ? null : draft.totalBasis });
   };
 
   const serving = draft.label?.options.find((o) => o.kind === 'serving') ?? null;
   const total = draft.label?.options.find((o) => o.kind === 'total') ?? null;
   const servingCount = draft.pick?.kind === 'serving' ? draft.pick.count : 1;
-  const dbPer100 = draft.db ? itemNutrition(100, draft.db.per_100g) : null;
 
   const macroInputs = draft.mode === 'per100' ? draft.per100 : draft.total;
-  const setMacro = (k: keyof MacroInputs, v: string) =>
-    draft.mode === 'per100' ? set({ per100: { ...draft.per100, [k]: v } }) : set({ total: { ...draft.total, [k]: v } });
+  const setMacro = (k: keyof MacroInputs, v: string) => (draft.mode === 'per100' ? set({ per100: { ...draft.per100, [k]: v } }) : onChange(changeTotal(draft, k, v)));
 
   return (
     <section className="editor" aria-label={label}>
@@ -300,113 +341,40 @@ export function ItemEditor({
           </IconButton>
         )}
       </div>
-      {draft.db && (
-        <div className="labelpick" role="group" aria-label="식약처 식품영양성분 자료의 값">
-          <p className="labelpick__title">영양값 출처: 식약처 식품영양성분 자료</p>
-          <ul className="labelpick__facts">
-            <li>
-              <b>{draft.db.name}</b>
-              <span>
-                100g당 {n1(dbPer100?.kcal)}kcal · 탄 {n1(draft.db.per_100g.carbs)}g · 단 {n1(draft.db.per_100g.protein)}g · 지 {n1(draft.db.per_100g.fat)}g
-              </span>
-            </li>
-          </ul>
-          <p className="small sub">
-            {draft.db.origin}
-            {draft.db.matched === 'similar' ? ' · 이름이 비슷한 자료에서 골랐어요' : ''}. 음식 이름과 먹은 양은 AI 가 사진을 보고 추정했어요. 다른 음식이면 이름과 값을 고쳐 주세요.
-          </p>
+      {draft.label && (
+        // 영양성분표(과자 등): 먹은 양을 봉지 수로 고른다. 설명 없이 버튼만 둔다 (g 으로 고치려면 아래 먹은 양 칸)
+        <div className="labelpick__choices" role="group" aria-label="먹은 양 고르기">
           {serving && (
-            <>
-              <p className="labelpick__title">자료의 1인분은 {n1(serving.grams)}g 이에요</p>
-              <div className="labelpick__choices">
-                <div className={`stepper${draft.pick?.kind === 'serving' ? ' stepper--on' : ''}`}>
-                  <button
-                    type="button"
-                    aria-label="1인분 줄이기"
-                    disabled={draft.pick?.kind !== 'serving' || servingCount <= PICK_STEP}
-                    onClick={() => onChange(applyLabelPick(draft, 'serving', servingCount - PICK_STEP))}
-                  >
-                    −
-                  </button>
-                  <button type="button" className="stepper__value" aria-pressed={draft.pick?.kind === 'serving'} onClick={() => onChange(applyLabelPick(draft, 'serving', servingCount))}>
-                    {servingCountText(serving.name, servingCount)}으로
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="1인분 늘리기"
-                    disabled={servingCount >= MAX_PICK_COUNT}
-                    onClick={() => onChange(applyLabelPick(draft, 'serving', draft.pick?.kind === 'serving' ? servingCount + PICK_STEP : servingCount))}
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-      {draft.aiRaw && !draft.db && !draft.fromLabel && (
-        <p className="small sub">영양값 출처: AI 추정 — 식약처 자료에서 같은 음식을 찾지 못했어요. 값을 확인해 주세요.</p>
-      )}
-      {draft.label && !draft.db && (
-        <div className="labelpick" role="group" aria-label="영양성분표에서 읽은 값">
-          <p className="labelpick__title">표에 적힌 값</p>
-          <ul className="labelpick__facts">
-            {draft.label.options.map((o) => (
-              <li key={o.kind}>
-                <b>
-                  {o.name} {n1(o.grams)}g
-                </b>
-                <span>{optionFacts(o)}</span>
-              </li>
-            ))}
-          </ul>
-          {!draft.label.consistent && (
-            <p className="notice notice--warn">표의 숫자가 서로 맞지 않아요. 사진이 흐렸을 수 있으니 아래 값을 표와 비교해 주세요.</p>
-          )}
-          <p className="labelpick__title">얼마나 드셨어요?</p>
-          <div className="labelpick__choices">
-            {serving && (
-              <div className={`stepper${draft.pick?.kind === 'serving' ? ' stepper--on' : ''}`}>
-                <button
-                  type="button"
-                  aria-label={`${serving.name} 줄이기`}
-                  disabled={servingCount <= PICK_STEP}
-                  onClick={() => onChange(applyLabelPick(draft, 'serving', servingCount - PICK_STEP))}
-                >
-                  −
-                </button>
-                <button
-                  type="button"
-                  className="stepper__value"
-                  aria-pressed={draft.pick?.kind === 'serving'}
-                  onClick={() => onChange(applyLabelPick(draft, 'serving', servingCount))}
-                >
-                  {servingCountText(serving.name, servingCount)}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`${serving.name} 늘리기`}
-                  disabled={servingCount >= MAX_PICK_COUNT}
-                  onClick={() => onChange(applyLabelPick(draft, 'serving', draft.pick?.kind === 'serving' ? servingCount + PICK_STEP : servingCount))}
-                >
-                  +
-                </button>
-              </div>
-            )}
-            {total && (
+            <div className={`stepper${draft.pick?.kind === 'serving' ? ' stepper--on' : ''}`}>
               <button
                 type="button"
-                className="labelpick__all"
-                aria-pressed={draft.pick?.kind === 'total'}
-                onClick={() => onChange(applyLabelPick(draft, 'total', 1))}
+                aria-label={`${serving.name} 줄이기`}
+                disabled={servingCount <= PICK_STEP}
+                onClick={() => onChange(applyLabelPick(draft, 'serving', servingCount - PICK_STEP))}
               >
-                {serving ? '전부' : '총 내용량'} {n1(total.grams)}g
+                −
               </button>
-            )}
-          </div>
+              <button type="button" className="stepper__value" aria-pressed={draft.pick?.kind === 'serving'} onClick={() => onChange(applyLabelPick(draft, 'serving', servingCount))}>
+                {servingCountText(serving.name, servingCount)}
+              </button>
+              <button
+                type="button"
+                aria-label={`${serving.name} 늘리기`}
+                disabled={servingCount >= MAX_PICK_COUNT}
+                onClick={() => onChange(applyLabelPick(draft, 'serving', draft.pick?.kind === 'serving' ? servingCount + PICK_STEP : servingCount))}
+              >
+                +
+              </button>
+            </div>
+          )}
+          {total && (
+            <button type="button" className="labelpick__all" aria-pressed={draft.pick?.kind === 'total'} onClick={() => onChange(applyLabelPick(draft, 'total', 1))}>
+              {serving ? '전부' : '총 내용량'} {n1(total.grams)}g
+            </button>
+          )}
         </div>
       )}
+      {draft.label && !draft.label.consistent && <p className="notice notice--warn">표의 숫자가 서로 맞지 않아요. 아래 값을 표와 비교해 주세요.</p>}
       <div className="grid-2">
         <Field label="카테고리">
           <select className="input" value={draft.category} onChange={(ev) => set({ category: ev.target.value as Category })}>
@@ -418,21 +386,18 @@ export function ItemEditor({
         <Field
           label="먹은 양"
           unit="g"
-          hint={
-            draft.aiGrams === null
-              ? undefined
-              : draft.fromLabel
-                ? draft.pick
-                  ? '위에서 고른 분량'
-                  : '직접 입력'
-                : draft.db && draft.pick
-                  ? '자료의 1인분 기준'
-                  : draft.confidence
-                  ? `AI 추정, ${CONFIDENCE_LABEL[draft.confidence]}`
-                  : undefined
-          }
+          hint={draft.aiGrams !== null && !draft.fromLabel && draft.confidence ? `AI 추정, ${CONFIDENCE_LABEL[draft.confidence]}` : undefined}
         >
-          <input className="input" inputMode="decimal" value={draft.grams} onChange={(ev) => set({ grams: ev.target.value, pick: null })} />
+          <input
+            className="input"
+            inputMode="decimal"
+            value={draft.grams}
+            onChange={(ev) => onChange(changeGrams(draft, ev.target.value))}
+            onBlur={() => {
+              const settled = settleGrams(draft);
+              if (settled !== draft) onChange(settled);
+            }}
+          />
         </Field>
       </div>
       {e.grams === null && !e.error && (

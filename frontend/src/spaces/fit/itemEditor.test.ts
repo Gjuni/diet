@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AnalyzedItem } from '../../api/types';
 import { itemNutrition } from '../../lib/nutrition';
-import { applyLabelPick, draftFromAnalysis, draftToPayload, draftTotals, emptyDraft, evaluateDraft, servingCountText } from './ItemEditor';
+import { applyLabelPick, changeGrams, changeTotal, draftFromAnalysis, draftToPayload, draftTotals, emptyDraft, evaluateDraft, servingCountText, settleGrams, type DraftItem } from './ItemEditor';
 
 // 실제 제품의 영양성분표: 총 내용량 74g (18.5g × 4봉지), 1봉지당 85kcal / 총 343kcal
 const LABEL_ITEM: AnalyzedItem = {
@@ -97,27 +97,23 @@ describe('식약처 자료에서 찾은 음식', () => {
     ai_raw: {},
   };
 
-  it('먹은 양은 사진에서 추정한 값으로 시작하고, 자료의 1인분으로 바꿀 수 있다', () => {
+  it('먹은 양은 사진에서 추정한 값으로 시작하고 g 으로 고친다. 영양값은 자료의 값(열량 포함)이 그대로 저장된다', () => {
     const d = draftFromAnalysis(FOOD_ITEM);
-    expect(d.db).toMatchObject({ name: '김밥', serving_g: 230 });
-    expect(d.pick).toBeNull();
     expect(d.grams).toBe('300');
     expect(eaten(d)).toEqual({ carbs_g: 60, protein_g: 14.4, fat_g: 13.8, kcal: 420 });
-    const one = applyLabelPick(d, 'serving', 1);
-    expect(one.grams).toBe('230');
-    expect(eaten(one)!.kcal).toBe(322);
-    expect(applyLabelPick(one, 'serving', 1.5).grams).toBe('345');
-    expect(servingCountText('1인분', 1.5)).toBe('1.5인분');
-    // 저장할 때: 자료의 값(열량 포함)이 그대로 간다. 1인분으로 바꿨으니 먹은 양의 출처는 사용자다
     expect(draftToPayload(d, 'ai')).toMatchObject({ grams: 300, grams_source: 'ai', per_100g: { carbs: 20, protein: 4.8, fat: 4.6, kcal: 140 } });
-    expect(draftToPayload(one, 'ai')).toMatchObject({ grams: 230, grams_source: 'user' });
+    // 먹은 양을 고치면 양의 출처는 사용자이고, 100g당 값은 그대로다
+    const less = changeGrams(d, '230');
+    expect(eaten(less)!.kcal).toBe(322);
+    expect(draftToPayload(less, 'ai')).toMatchObject({ grams: 230, grams_source: 'user', per_100g: { carbs: 20, protein: 4.8, fat: 4.6, kcal: 140 } });
   });
 
-  it('자료에 1인분 무게가 없으면 고르는 버튼은 없다. 자료에서 못 찾은 음식은 출처가 없다', () => {
-    const noServing = draftFromAnalysis({ ...FOOD_ITEM, db: { ...FOOD_ITEM.db!, serving_g: null } });
-    expect(noServing.db).not.toBeNull();
-    expect(noServing.label).toBeNull();
-    expect(draftFromAnalysis({ ...FOOD_ITEM, db: null }).db).toBeNull();
+  it('봉지·1인분으로 고르는 버튼은 영양성분표를 읽었을 때만 있다 (음식 사진은 자료에 1인분 무게가 있어도 두지 않는다)', () => {
+    const d = draftFromAnalysis(FOOD_ITEM);
+    expect(d.label).toBeNull();
+    expect(d.pick).toBeNull();
+    expect(applyLabelPick(d, 'serving', 1)).toBe(d);
+    expect(draftFromAnalysis(LABEL_ITEM).label!.options.map((o) => o.name)).toEqual(['1봉지', '총 내용량']);
   });
 });
 
@@ -143,5 +139,66 @@ describe('저장하기 전의 끼니 합계', () => {
     expect(draftTotals([rice, { ...salad, grams: '' }])).toEqual({ carbs_g: 128, protein_g: 10, fat_g: 1.2, kcal: 562.8 });
     expect(draftTotals([rice, { ...salad, name: '' }, { ...salad, grams: '-5' }])).toEqual({ carbs_g: 128, protein_g: 10, fat_g: 1.2, kcal: 562.8 });
     expect(draftTotals([])).toEqual({ carbs_g: 0, protein_g: 0, fat_g: 0, kcal: 0 });
+  });
+});
+
+describe('먹은 양을 고치면 "먹은 양 기준" 값이 따라 바뀐다', () => {
+  /** 한 글자씩 치는 것처럼 먹은 양을 차례로 바꾼다 */
+  const type = (d: DraftItem, ...steps: string[]) => steps.reduce((acc, text) => changeGrams(acc, text), d);
+  // 김밥 250g: 먹은 양 기준 탄 50 · 단 12 · 지 11.5 · 350kcal (100g당 20 / 4.8 / 4.6 / 140)
+  const kimbap: DraftItem = {
+    ...emptyDraft(),
+    name: '김밥',
+    grams: '250',
+    mode: 'total',
+    total: { carbs: '50', protein: '12', fat: '11.5', kcal: '350' },
+    totalBasis: { carbs: 20, protein: 4.8, fat: 4.6, kcal: 140 },
+  };
+
+  it('같은 비율로 바뀌고, 100g당 값은 그대로다', () => {
+    const more = changeGrams(kimbap, '300');
+    expect(more.total).toEqual({ carbs: '60', protein: '14.4', fat: '13.8', kcal: '420' });
+    expect(evaluateDraft(more).per100).toEqual({ carbs: 20, protein: 4.8, fat: 4.6, kcal: 140 });
+    expect(eaten(more)).toEqual({ carbs_g: 60, protein_g: 14.4, fat_g: 13.8, kcal: 420 });
+  });
+
+  it('한 글자씩 지우고 다시 적어도 오차가 쌓이지 않는다. 비운 동안에는 값을 그대로 둔다', () => {
+    const cleared = type(kimbap, '25', '2', '');
+    expect(cleared.total).toEqual({ carbs: '0.4', protein: '0.1', fat: '0.1', kcal: '2.8' }); // 2g 일 때의 값이 남아 있다
+    expect(type(cleared, '3', '30', '300').total).toEqual({ carbs: '60', protein: '14.4', fat: '13.8', kcal: '420' });
+    expect(type(kimbap, '25', '2', '', '2', '25', '250').total).toEqual(kimbap.total);
+    expect(changeGrams(kimbap, '0').total).toEqual(kimbap.total);
+    expect(changeGrams(kimbap, 'abc').total).toEqual(kimbap.total);
+  });
+
+  it('열량을 비워 둔 칸은 비운 채로 둔다 (탄·단·지로 계산한다)', () => {
+    const d = changeTotal({ ...emptyDraft(), name: '두부', grams: '100' }, 'carbs', '2');
+    const typed = changeTotal(changeTotal(d, 'protein', '8'), 'fat', '5');
+    const more = changeGrams(typed, '150');
+    expect(more.total).toEqual({ carbs: '3', protein: '12', fat: '7.5', kcal: '' });
+    expect(eaten(more)!.kcal).toBe(127.5);
+  });
+
+  it('값을 고치면 그때의 먹은 양을 기준으로 다시 잡는다', () => {
+    const fixed = changeTotal(kimbap, 'carbs', '75'); // 250g 에 탄수화물 75g → 100g당 30
+    expect(changeGrams(fixed, '500').total).toEqual({ carbs: '150', protein: '24', fat: '23', kcal: '700' });
+  });
+
+  it('값부터 적고 먹은 양을 나중에 적는 동안에는 값을 건드리지 않는다. 칸을 떠난 뒤부터 따라 바뀐다', () => {
+    let d = changeTotal(changeTotal(changeTotal({ ...emptyDraft(), name: '도시락' }, 'carbs', '80'), 'protein', '25'), 'fat', '20');
+    expect(d.totalBasis).toBeNull();
+    d = type(d, '4', '45', '450');
+    expect(d.total).toEqual({ carbs: '80', protein: '25', fat: '20', kcal: '' });
+    d = settleGrams(d);
+    expect(settleGrams(d)).toBe(d); // 이미 잡혀 있으면 그대로
+    expect(changeGrams(d, '225').total).toEqual({ carbs: '40', protein: '12.5', fat: '10', kcal: '' });
+  });
+
+  it('100g당 값으로 적는 중에는 먹은 양만 바뀐다', () => {
+    const d = { ...draftFromAnalysis(LABEL_ITEM), pick: null };
+    const more = changeGrams(d, '37');
+    expect(more.per100).toEqual(d.per100);
+    expect(more.total).toEqual(d.total);
+    expect(settleGrams(more)).toBe(more);
   });
 });

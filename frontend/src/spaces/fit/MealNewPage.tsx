@@ -282,7 +282,6 @@ export function MealNewPage() {
     }
   };
 
-  const fromLabel = source === 'ai' && drafts.some((d) => d.fromLabel);
   const dateLabel = date === today ? '오늘' : formatDateLong(date);
 
   return (
@@ -409,15 +408,6 @@ export function MealNewPage() {
 
       {stage === 'review' && (
         <div className="stack">
-          {source === 'ai' && (
-            <p className="notice">
-              {fromLabel
-                ? '영양성분표에 적힌 숫자를 그대로 읽었어요. 드신 만큼만 골라 주세요.'
-                : drafts.some((d) => d.db)
-                  ? '음식 이름과 먹은 양은 AI 가 사진을 보고 추정했고, 영양값은 식약처 식품영양성분 자료에서 찾았어요. 이름과 먹은 양을 확인해 주세요.'
-                  : 'AI 가 사진을 보고 추정한 값이에요. 이름, 먹은 양, 영양값을 확인하고 다르면 고쳐 주세요.'}
-            </p>
-          )}
           <div className="grid-2">
             <Field label="먹은 시각">
               <input className="input" type="time" value={time} onChange={(e) => onTimeChange(e.target.value)} />
