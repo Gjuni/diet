@@ -21,6 +21,20 @@ export function categoryColor(color: string | null, theme: 'light' | 'dark'): st
 
 export const KIND_LABEL: Record<MoneyKind, string> = { income: '수입', expense: '지출' };
 
+/**
+ * 달력에서 날짜를 눌렀을 때 화면을 얼마나 내릴지 (px. 0 이면 그대로 둔다).
+ * 그날 내역 칸의 시작이 잘 보이는 자리까지만 내린다: 내역이 짧으면 칸 전체가, 길면 보이는 높이의 62% 가 보이도록.
+ * 칸을 화면 맨 위까지 올려 버리지 않는다 → 달력의 아랫줄들이 남아 있어 다른 날짜를 이어서 누를 수 있다.
+ * 이미 그만큼 보이면 움직이지 않는다 (위로 되돌리지는 않는다).
+ *   box: 내역 칸의 지금 자리, view: 상단 바 아래 ~ 하단 탭 위 (모두 화면 좌표)
+ */
+export function dayListScroll(box: { top: number; height: number }, view: { top: number; bottom: number }): number {
+  const room = view.bottom - view.top;
+  const show = Math.min(box.height + 12, room * 0.62);
+  const wantTop = Math.max(view.top + 8, view.bottom - show);
+  return Math.max(0, Math.round(box.top - wantTop));
+}
+
 const LAST_CATEGORY_KEY = 'jjanfit.money.lastCategory';
 
 /** 종류별로 마지막에 쓴 카테고리. 다음에 추가할 때 미리 골라 둔다 (탭 수를 줄이기 위해). */

@@ -17,3 +17,4 @@ export * from './components/TabBar';
 export * from './components/Toast';
 export * from './components/ConfirmButton';
 export * from './components/MonthNav';
+export * from './components/SwipeToDelete';

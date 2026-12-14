@@ -1251,6 +1251,39 @@ select.input {
 }
 
 /* ---------------------------------------------------------------------------
+ * SwipeToDelete — 줄을 옆으로 밀어서 지운다. 처음 밀면 줄 뒤의 휴지통이 드러나고, 한 번 더 밀면 지워진다
+ * ------------------------------------------------------------------------ */
+.swipe {
+  position: relative;
+  overflow: hidden;
+  /* 위아래 스크롤은 브라우저가, 옆으로 미는 것은 이 줄이 받는다 */
+  touch-action: pan-y;
+  background: var(--color-expense);
+}
+
+.swipe__under {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  /* 휴지통은 열린 줄이 비켜난 자리(72px)의 한가운데에 온다 */
+  padding: 0 25px;
+  /* 지출 색 면 위의 그림은 먹색 (흰색은 대비가 모자란다) */
+  color: #1a1d21;
+}
+
+.swipe__body {
+  position: relative;
+  background: var(--color-surface);
+  transition: transform 180ms ease-out;
+}
+
+.swipe.is-dragging .swipe__body {
+  transition: none;
+}
+
+/* ---------------------------------------------------------------------------
  * EmptyState / Spinner
  * ------------------------------------------------------------------------ */
 .empty {

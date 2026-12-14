@@ -3,7 +3,7 @@ import { onAxis, weightAxis } from './fit/weightAxis';
 import type { WorkoutSession } from '../api/types';
 import { clockText } from './fit/WorkoutTimer';
 import { choseong, findExerciseByName, matchScore, sessionLine, setGroups, setText, suggestExercises } from './fit/workoutUtil';
-import { CATEGORY_PALETTE, categoryColor } from './money/moneyUtil';
+import { CATEGORY_PALETTE, categoryColor, dayListScroll } from './money/moneyUtil';
 
 describe('카테고리 색', () => {
   it('어두운 테마에서는 같은 색상의 어두운 바탕용 단계로 바뀐다', () => {
@@ -16,6 +16,36 @@ describe('카테고리 색', () => {
   it('팔레트 밖의 색은 그대로, 색이 없으면 중립색', () => {
     expect(categoryColor('#123ABC', 'dark')).toBe('#123ABC');
     expect(categoryColor(null, 'light')).toBe('var(--chart-other)');
+  });
+});
+
+describe('짠 달력: 날짜를 누르면 그날 내역이 보이게 내린다', () => {
+  // 390×844 화면: 상단 바 아래(56) ~ 하단 탭 위(780), 내역 칸은 달력 아래 700 에서 시작한다
+  const view = { top: 56, bottom: 780 };
+
+  it('내역이 짧으면 칸 전체가 보이는 자리까지만 내린다', () => {
+    // 높이 170 + 아래 여백 12 = 182 가 탭 위에 다 보이려면 칸의 윗변이 598 에 와야 한다
+    expect(dayListScroll({ top: 700, height: 170 }, view)).toBe(102);
+  });
+
+  it('내역이 길면 보이는 높이의 62% 만큼만 보이게 내린다 (달력 아랫줄들이 남는다)', () => {
+    const by = dayListScroll({ top: 700, height: 900 }, view);
+    expect(by).toBe(369);
+    const top = 700 - by;
+    expect(780 - top).toBeCloseTo((780 - 56) * 0.62, 0);
+    expect(top).toBeGreaterThan(56 + 200); // 달력이 200px 넘게 남는다
+  });
+
+  it('이미 그만큼 보이면 움직이지 않는다. 위로 되돌리지도 않는다', () => {
+    expect(dayListScroll({ top: 331, height: 900 }, view)).toBe(0);
+    expect(dayListScroll({ top: 120, height: 900 }, view)).toBe(0);
+    expect(dayListScroll({ top: 598, height: 170 }, view)).toBe(0);
+  });
+
+  it('칸이 상단 바 밑으로 들어가게 올리지는 않는다', () => {
+    // 보이는 높이가 아주 낮아도 칸의 윗변은 상단 바 아래 8px 보다 위로 가지 않는다
+    const low = { top: 56, bottom: 120 };
+    expect(700 - dayListScroll({ top: 700, height: 900 }, low)).toBeGreaterThanOrEqual(56 + 8);
   });
 });
 

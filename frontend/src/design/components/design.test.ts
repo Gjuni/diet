@@ -2,7 +2,46 @@ import { describe, expect, it } from 'vitest';
 import { gutterFor, labelEvery, niceTicks } from './chartUtils';
 import { foldSegments } from './DonutChart';
 import { appendDigits, dropLastDigit } from './NumberPad';
+import { swipeOutcome, swipeShift } from './SwipeToDelete';
 import { activeSlot, type TabSlot } from './TabBar';
+
+describe('밀어서 지우기: 두 번에 나눠서', () => {
+  it('처음 밀면 열리기만 한다 (휴지통이 보인다). 아무리 멀리 밀어도 지워지지 않는다', () => {
+    expect(swipeOutcome(0, -60)).toEqual({ open: -1, remove: false });
+    expect(swipeOutcome(0, 60)).toEqual({ open: 1, remove: false });
+    expect(swipeOutcome(0, -400)).toEqual({ open: -1, remove: false });
+    expect(swipeOutcome(0, 400)).toEqual({ open: 1, remove: false });
+  });
+
+  it('살짝 밀고 놓으면 닫힌 그대로다', () => {
+    expect(swipeOutcome(0, -30)).toEqual({ open: 0, remove: false });
+    expect(swipeOutcome(0, 39)).toEqual({ open: 0, remove: false });
+  });
+
+  it('열린 줄을 같은 쪽으로 한 번 더 밀면 지운다', () => {
+    expect(swipeOutcome(-1, -50)).toEqual({ open: -1, remove: true });
+    expect(swipeOutcome(1, 50)).toEqual({ open: 1, remove: true });
+    // 조금만 더 밀면 열린 그대로
+    expect(swipeOutcome(-1, -20)).toEqual({ open: -1, remove: false });
+  });
+
+  it('열린 줄을 반대쪽으로 밀면 닫힌다 (지워지지 않는다)', () => {
+    expect(swipeOutcome(-1, 30)).toEqual({ open: 0, remove: false });
+    expect(swipeOutcome(1, -30)).toEqual({ open: 0, remove: false });
+    expect(swipeOutcome(-1, 300)).toEqual({ open: 0, remove: false });
+    expect(swipeOutcome(-1, 10)).toEqual({ open: -1, remove: false });
+  });
+
+  it('닫힌 줄은 휴지통 자리(72px)까지만 따라오고 그 뒤로는 뻑뻑하다. 열린 줄은 그대로 따라온다', () => {
+    expect(swipeShift(0, -50)).toBe(-50);
+    expect(swipeShift(0, -72)).toBe(-72);
+    expect(swipeShift(0, -172)).toBe(-92);
+    expect(swipeShift(0, 172)).toBe(92);
+    expect(swipeShift(-1, -100)).toBe(-172);
+    expect(swipeShift(1, 100)).toBe(172);
+    expect(swipeShift(-1, 30)).toBe(-42);
+  });
+});
 
 describe('NumberPad: 금액은 항상 정수', () => {
   it('숫자를 이어 붙이고, 00 키도 한 번에 붙는다', () => {

@@ -1,6 +1,8 @@
-import type { HTMLAttributes, ReactNode } from 'react';
+import type { HTMLAttributes, ReactNode, Ref } from 'react';
 
 type CardProps = HTMLAttributes<HTMLElement> & {
+  /** 화면에서의 자리를 재야 할 때 (예: 이 칸이 보이도록 화면을 내릴 때) */
+  ref?: Ref<HTMLElement>;
   /** 구역 제목. 있으면 <section> 이 이 제목으로 이름 붙는다. */
   title?: ReactNode;
   /** 제목 오른쪽에 놓는 것 (버튼, 값 등) */

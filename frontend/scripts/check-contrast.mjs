@@ -64,6 +64,7 @@ const pairs = (onAccent) => [
   ['--slot-snack-ink', '--slot-snack-bg', TEXT, '끼니 이름표: 간식/야식'],
   [onAccent, '--color-money', TEXT, '짠 대표색 위의 글자 (버튼)'],
   [onAccent, '--color-fit', TEXT, '핏 대표색 위의 글자 (버튼)'],
+  ['#1A1D21', '--color-expense', UI, '밀어서 지우기: 지출 색 면 위의 휴지통'],
   ['--color-bg', '--color-text', TEXT, '토스트·고른 칩 (반전)'],
   ['--color-control-border', '--color-surface', UI, '입력 칸 테두리 / 면'],
   ['--color-control-border', '--color-bg', UI, '입력 칸 테두리 / 바탕'],

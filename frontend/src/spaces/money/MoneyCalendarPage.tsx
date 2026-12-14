@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { prefetch, useApi } from '../../api/hooks';
 import { paths } from '../../api/paths';
@@ -8,6 +8,7 @@ import { addMonths, formatDateLong, isValidDate, isValidMonth } from '../../lib/
 import { fmtKRW, fmtKRWShort, fmtKRWTiny, fmtSigned } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useMoney } from './MoneyLayout';
+import { dayListScroll } from './moneyUtil';
 import { RecordList } from './RecordList';
 
 /** 전월 대비 한 줄. 이번 달은 "지난달 같은 날까지"와 비교한다 (월 중간에 전월 전체와 비교하면 늘 덜 쓴 것처럼 보인다). */
@@ -57,7 +58,29 @@ export function MoneyCalendarPage() {
         : (cal.data?.days.at(-1)?.date ?? null);
 
   const setMonth = (m: string) => setParams(m === currentMonth ? {} : { m }, { replace: true });
-  const select = (date: string) => setParams(month === currentMonth ? { d: date } : { m: month, d: date }, { replace: true });
+  // 날짜를 누르면 그날 내역의 시작이 잘 보이도록 화면을 조금 내린다 (처음 열 때·달을 넘길 때는 내리지 않는다)
+  const dayCard = useRef<HTMLElement>(null);
+  const tapped = useRef<string | null>(null);
+  const [taps, setTaps] = useState(0);
+  const select = (date: string) => {
+    tapped.current = date;
+    setTaps((n) => n + 1); // 이미 골라져 있는 날짜(오늘)를 눌러도 내려가게
+    setParams(month === currentMonth ? { d: date } : { m: month, d: date }, { replace: true });
+  };
+  useEffect(() => {
+    // 누른 날짜의 내역이 화면에 그려진 뒤에 잰다
+    if (tapped.current === null || tapped.current !== selected || !dayCard.current) return;
+    tapped.current = null;
+    const box = dayCard.current.getBoundingClientRect();
+    const view = {
+      top: document.querySelector('.topbar')?.getBoundingClientRect().bottom ?? 0,
+      bottom: document.querySelector('.tabbar')?.getBoundingClientRect().top ?? window.innerHeight,
+    };
+    const by = dayListScroll(box, view);
+    if (by < 4) return;
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    window.scrollBy({ top: by, behavior: calm ? 'auto' : 'smooth' });
+  }, [taps, selected]);
 
   const dayRecords = selected ? (list.data?.records.filter((r) => r.local_date === selected) ?? []) : [];
   const daySum = selected ? byDate.get(selected) : undefined;
@@ -110,7 +133,7 @@ export function MoneyCalendarPage() {
       </Card>
 
       {selected && (
-        <Card flush aria-label={`${formatDateLong(selected)} 내역`}>
+        <Card flush ref={dayCard} aria-label={`${formatDateLong(selected)} 내역`}>
           <div className="list-head">
             <h2 style={{ color: 'var(--color-text)' }}>{formatDateLong(selected)}</h2>
             {daySum && (

@@ -1,7 +1,8 @@
+import { api, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
 import { paths } from '../../api/paths';
 import type { FixedExpense } from '../../api/types';
-import { IconPlus } from '../../design';
+import { IconPlus, SwipeToDelete, useToast } from '../../design';
 import { fmtKRW } from '../../lib/format';
 import { useMoney } from './MoneyLayout';
 
@@ -24,18 +25,38 @@ export function FixedExpenseRow({ item, pressed, onClick }: { item: FixedExpense
   );
 }
 
+/** 저장해 둔 고정 지출을 지운다 (줄을 옆으로 밀었을 때). 실패하면 알리고 false → 줄이 제자리로 돌아온다 */
+export function useRemoveFixed(): (item: FixedExpense) => Promise<boolean> {
+  const { changed } = useMoney();
+  const toast = useToast();
+  return async (item) => {
+    try {
+      await api(`/money/fixed/${item.id}`, { method: 'DELETE' });
+      changed();
+      toast('고정 지출을 삭제했어요');
+      return true;
+    } catch (e) {
+      toast(errorMessage(e));
+      return false;
+    }
+  };
+}
+
 /**
  * 카테고리 화면의 "고정 지출" 칸에 붙는 목록: 매달 며칠에 얼마가 빠져나가는지 (월세, 통신비, 구독료 …).
- * 줄을 누르면 입력 시트의 "고정 지출" 칸이 그 값으로 열린다 (고치기 · 지우기). 맨 아래 줄은 새로 추가.
+ * 줄을 누르면 입력 시트의 "고정 지출" 칸이 그 값으로 열린다 (고치기). 옆으로 밀면 지워진다. 맨 아래 줄은 새로 추가.
  */
 export function FixedExpenseList() {
   const { openFixed } = useMoney();
   const items = useFixedExpenses();
+  const remove = useRemoveFixed();
   return (
     <ul className="list fixed-list" aria-label="고정 지출 목록">
       {items.map((it) => (
         <li key={it.id}>
-          <FixedExpenseRow item={it} onClick={() => openFixed(it)} />
+          <SwipeToDelete onDelete={() => remove(it)}>
+            <FixedExpenseRow item={it} onClick={() => openFixed(it)} />
+          </SwipeToDelete>
         </li>
       ))}
       <li>
