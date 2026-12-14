@@ -3,7 +3,7 @@ import { api, errorMessage } from '../../api/client';
 import type { Measure, WorkoutSession } from '../../api/types';
 import { BottomSheet, Button, ConfirmButton, Field, IconButton, IconClose, IconPlus, useToast } from '../../design';
 import { isValidTime } from '../../lib/date';
-import { n0 } from '../../lib/format';
+import { fmtDuration, n0 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
 
@@ -58,11 +58,14 @@ export function SessionSheet({
   exercise,
   date,
   session,
+  kcalPerMin,
   onClose,
 }: {
   exercise: { id: number; name: string; measure: Measure };
   date: string;
   session: WorkoutSession | null;
+  /** 시간으로 적는 종목: 1분의 소모 칼로리 (서버가 내 체중으로 계산). 적은 시간의 소모 칼로리를 미리 보여 준다 */
+  kcalPerMin?: number | null;
   onClose: () => void;
 }) {
   const { today, nowKst } = useServerTime();
@@ -72,6 +75,8 @@ export function SessionSheet({
   const [drafts, setDrafts] = useState<Draft[]>(() => (session ? draftsOf(session) : [blank()]));
   const [time, setTime] = useState(session?.time_kst ?? (date === today ? nowKst().time : '12:00'));
   const [memo, setMemo] = useState(session?.memo ?? '');
+  /** 시간으로 적는 종목만: 기계나 워치에 찍힌 칼로리 (비우면 시간으로 계산한 값을 쓴다) */
+  const [kcal, setKcal] = useState(session?.kcal_input == null ? '' : String(session.kcal_input));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -82,17 +87,23 @@ export function SessionSheet({
 
   const preview = toPayload(measure, drafts);
   const volume = preview.sets.reduce((a, s) => a + (s.weight_kg ?? 0) * (s.reps ?? 0), 0);
+  const totalSec = preview.sets.reduce((a, s) => a + (s.duration_sec ?? 0), 0);
+  const typedKcal = kcal.trim() === '' ? null : /^\d+$/.test(kcal.trim()) ? Number(kcal.trim()) : NaN;
+  const estimate = measure === 'duration' && kcalPerMin != null && totalSec > 0 ? Math.round((kcalPerMin * totalSec) / 60) : null;
 
   const save = async () => {
     setError(null);
     const { sets, error: bad } = toPayload(measure, drafts);
     if (bad) return setError(bad);
     if (!isValidTime(time)) return setError('시각을 다시 입력해 주세요.');
+    if (typedKcal !== null && !(typedKcal >= 1 && typedKcal <= 5000)) return setError('칼로리는 1~5000 사이로 적어 주세요.');
     setBusy(true);
     try {
       const memoValue = memo.trim() || null;
-      if (session) await api(`/workouts/sessions/${session.id}`, { method: 'PATCH', body: { time, memo: memoValue, sets } });
-      else await api('/workouts/sessions', { method: 'POST', body: { exercise_id: exercise.id, date, time, memo: memoValue, sets } });
+      // 시간으로 적는 종목만 칼로리를 보낸다 (비웠으면 null → 적어 둔 값을 지운다)
+      const kcalValue = measure === 'duration' ? { kcal: typedKcal } : {};
+      if (session) await api(`/workouts/sessions/${session.id}`, { method: 'PATCH', body: { time, memo: memoValue, sets, ...kcalValue } });
+      else await api('/workouts/sessions', { method: 'POST', body: { exercise_id: exercise.id, date, time, memo: memoValue, sets, ...kcalValue } });
       changed();
       toast('운동을 저장했어요');
       onClose();
@@ -152,17 +163,30 @@ export function SessionSheet({
           <IconPlus size={18} /> 세트 추가
         </Button>
         <p className="small sub num" aria-live="polite">
-          {preview.sets.length}세트{measure === 'weight_reps' ? `, 볼륨 ${n0(volume)}kg` : ''}
+          {measure === 'duration'
+            ? `${totalSec > 0 ? fmtDuration(totalSec) : '0분'}${typedKcal !== null && Number.isFinite(typedKcal) ? `, 직접 적은 ${n0(typedKcal)}kcal` : estimate !== null ? `, 약 ${n0(estimate)}kcal` : ''}`
+            : `${preview.sets.length}세트${measure === 'weight_reps' ? `, 볼륨 ${n0(volume)}kg` : ''}`}
         </p>
       </div>
       <div className="grid-2">
         <Field label="시각">
           <input className="input" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
         </Field>
+        {measure === 'duration' ? (
+          <Field label="칼로리 (선택)" unit="kcal">
+            <input className="input" inputMode="numeric" value={kcal} onChange={(e) => setKcal(e.target.value)} enterKeyHint="done" />
+          </Field>
+        ) : (
+          <Field label="메모 (선택)">
+            <input className="input" maxLength={200} value={memo} onChange={(e) => setMemo(e.target.value)} enterKeyHint="done" />
+          </Field>
+        )}
+      </div>
+      {measure === 'duration' && (
         <Field label="메모 (선택)">
           <input className="input" maxLength={200} value={memo} onChange={(e) => setMemo(e.target.value)} enterKeyHint="done" />
         </Field>
-      </div>
+      )}
       {error && (
         <p className="notice notice--error" role="alert">
           {error}

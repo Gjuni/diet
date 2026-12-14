@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool, query, withTransaction } from '../db.js';
+import { addFromCatalog, catalogView } from '../services/workoutCatalog.js';
 import { notFound } from '../lib/errors.js';
 import { clock, kstDateTime, statRangeWindow, toKstDate, toKstTime, todayKst } from '../lib/time.js';
 import {
@@ -15,7 +16,7 @@ import {
 } from '../lib/validate.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
 import { coachLimiter } from '../middleware/rateLimits.js';
-import { burnOf, cancelTimer, getActiveTimer, getSummary, startTimer, stopTimer, summarizeDay } from '../services/workoutSummary.js';
+import { burnOf, cancelTimer, getActiveTimer, getSummary, kcalPerMinuteFor, MAX_TIMER_SEC, setDayDuration, startTimer, stopTimer, summarizeDay } from '../services/workoutSummary.js';
 import {
   createCategory,
   createExercise,
@@ -73,6 +74,15 @@ const patchExerciseSchema = z
   .object({ name: exerciseName.optional(), category_id: numericId.optional(), measure: measure.optional() })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: '변경할 내용이 없습니다.' });
 
+/** 직접 적은 소모 칼로리 (시간으로 적는 종목만 쓴다). null 이면 지운다 */
+const kcalInput = z
+  .number({ message: '칼로리는 숫자여야 합니다.' })
+  .int({ message: '칼로리는 정수로 적어 주세요.' })
+  .min(1, { message: '칼로리는 1 이상으로 적어 주세요.' })
+  .max(5000, { message: '칼로리는 5000 이하로 적어 주세요.' })
+  .nullable()
+  .optional();
+
 const createSessionSchema = z.object({
   exercise_id: numericId,
   date: dateString,
@@ -80,19 +90,41 @@ const createSessionSchema = z.object({
   time: timeString.optional(),
   memo,
   sets: setsSchema,
+  kcal: kcalInput,
 });
 const patchSessionSchema = z
-  .object({ date: dateString.optional(), time: timeString.optional(), memo, sets: setsSchema.optional() })
+  .object({ date: dateString.optional(), time: timeString.optional(), memo, sets: setsSchema.optional(), kcal: kcalInput })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: '변경할 내용이 없습니다.' });
 
 // -----------------------------------------------------------------------------
 // 카테고리 / 종목
 // -----------------------------------------------------------------------------
 
-/** GET /api/workouts/categories — 카테고리와 종목 트리 */
+/**
+ * GET /api/workouts/categories — 카테고리와 종목 트리.
+ * 시간으로 적는 종목에는 kcal_per_min(1분의 순 소모, 내 체중 기준)이 붙는다 → 화면이 "30분 → 약 N kcal" 을 미리 보여 준다.
+ */
 workoutsRouter.get('/categories', async (req, res) => {
   const { userId } = getAuth(req);
-  res.json({ categories: await listCategoryTree(pool, userId) });
+  const [tree, perMin] = await Promise.all([listCategoryTree(pool, userId), kcalPerMinuteFor(userId)]);
+  res.json({
+    categories: tree.map((c) => ({ ...c, exercises: c.exercises.map((e) => ({ ...e, kcal_per_min: e.measure === 'duration' ? perMin(e.name) : null })) })),
+  });
+});
+
+/** GET /api/workouts/catalog — 추천 종목 (부위별). 이미 내 종목인 것은 owned_id 가 있다 */
+workoutsRouter.get('/catalog', async (req, res) => {
+  const { userId } = getAuth(req);
+  res.json({ groups: await catalogView(pool, userId, await kcalPerMinuteFor(userId)) });
+});
+
+/** POST /api/workouts/catalog/add — 추천 종목을 내 종목으로 만든다 (있으면 그대로 돌려준다) */
+workoutsRouter.post('/catalog/add', async (req, res) => {
+  const { userId } = getAuth(req);
+  const body = parse(z.object({ name: exerciseName }), req.body);
+  const exercise = await withTransaction((db) => addFromCatalog(db, userId, body.name));
+  const perMin = await kcalPerMinuteFor(userId);
+  res.json({ exercise: { ...exercise, kcal_per_min: exercise.measure === 'duration' ? perMin(exercise.name) : null } });
 });
 
 workoutsRouter.post('/categories', async (req, res) => {
@@ -192,6 +224,27 @@ workoutsRouter.post('/days/:date/summary', coachLimiter, async (req, res) => {
   res.json({ date, summary: await summarizeDay(userId, date) });
 });
 
+/**
+ * PUT /api/workouts/days/:date/duration — 그날의 운동 시간을 직접 정한다 (분).
+ * 운동 종료를 잊어 길게 재졌을 때, 시작을 누르지 않고 운동한 날에 쓴다. 운동 정리를 다시 만들어 돌려준다.
+ */
+workoutsRouter.put('/days/:date/duration', coachLimiter, async (req, res) => {
+  const { userId } = getAuth(req);
+  const date = parseDateParam(req.params.date, { forbidFuture: true });
+  const maxMin = MAX_TIMER_SEC / 60;
+  const body = parse(
+    z.object({
+      minutes: z
+        .number({ message: '운동 시간은 숫자여야 합니다.' })
+        .int({ message: '운동 시간은 분 단위 정수로 적어 주세요.' })
+        .min(1, { message: '운동 시간은 1분 이상으로 적어 주세요.' })
+        .max(maxMin, { message: `운동 시간은 ${maxMin / 60}시간 이하로 적어 주세요.` }),
+    }),
+    req.body,
+  );
+  res.json({ date, summary: await setDayDuration(userId, date, body.minutes) });
+});
+
 /** POST /api/workouts/sessions — 세션과 세트 생성. 그날의 운동 여부를 자동으로 켠다. */
 workoutsRouter.post('/sessions', async (req, res) => {
   const { userId } = getAuth(req);
@@ -206,6 +259,7 @@ workoutsRouter.post('/sessions', async (req, res) => {
       localDate: body.date,
       memo: body.memo || null,
       sets: body.sets,
+      kcalInput: body.kcal ?? null,
     }),
   );
   res.status(201).json({ session });
@@ -229,6 +283,7 @@ workoutsRouter.patch('/sessions/:id', async (req, res) => {
       localDate: toKstDate(performedAt),
       memo: body.memo === undefined ? current.memo : body.memo || null,
       sets: body.sets,
+      kcalInput: body.kcal,
     });
     return { session, movedFrom: current.local_date !== session.local_date ? current.local_date : null };
   });

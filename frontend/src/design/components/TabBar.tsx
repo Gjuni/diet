@@ -27,8 +27,16 @@ export function activeSlot(slots: TabSlot[], pathname: string): number {
   return slots.findIndex((s) => isTab(s) && isActive(s, pathname));
 }
 
+/** 화면을 맨 위로 올린다 (움직임을 줄이도록 설정한 기기에서는 바로 올라간다) */
+function scrollToTop() {
+  if (window.scrollY <= 0) return;
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  window.scrollTo({ top: 0, behavior: calm ? 'auto' : 'smooth' });
+}
+
 /**
  * 하단 탭바: 칸은 모두 같은 크기이고, 지금 있는 화면의 칸만 강조한다.
+ * 지금 있는 화면의 탭을 다시 누르면 맨 위로 올라간다 (길게 내려 본 뒤 한 번에 돌아오기).
  * 강조 표시(알약 모양의 바탕)는 탭을 옮길 때 그 칸으로 미끄러져 간다. 위치는 --tab-x(칸 번호, 소수 가능)로 정해지고,
  * 화면을 옆으로 미는 동안에는 useTabSwipe 가 이 값을 손가락을 따라 바꾼다.
  */
@@ -47,7 +55,14 @@ export function TabBar({ label, pathname, slots, navRef }: { label: string; path
         {slots.map((s) =>
           isTab(s) ? (
             <li key={s.to}>
-              <NavLink to={s.to} className="tabbar__tab" aria-current={isActive(s, pathname) ? 'page' : undefined}>
+              <NavLink
+                to={s.to}
+                className="tabbar__tab"
+                aria-current={isActive(s, pathname) ? 'page' : undefined}
+                onClick={() => {
+                  if (pathname === s.to) scrollToTop();
+                }}
+              >
                 {s.icon}
                 <span>{s.label}</span>
               </NavLink>

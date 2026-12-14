@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { WorkoutBurn, WorkoutSummary } from '../../api/types';
-import { Button, Card, ConfirmButton, useToast } from '../../design';
+import { Button, Card, ConfirmButton, IconEdit, useToast } from '../../design';
 import { fmtDuration, n0 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
@@ -21,7 +21,16 @@ export function clockText(sec: number): string {
  * 운동 타이머: "운동 시작"을 누르면 시간을 재고, 같은 자리의 버튼이 "운동 종료"로 바뀐다.
  * 종료를 누르면 서버가 그날 운동을 정리한다 (시간·세트·총 볼륨은 기록에서, 소모 칼로리는 공식으로 계산하고 코치는 한마디만 쓴다).
  */
-export function WorkoutTimerCard({ active, canStart }: { active: { started_at: string; local_date: string } | null; canStart: boolean }) {
+export function WorkoutTimerCard({
+  active,
+  canStart,
+  onLongStop,
+}: {
+  active: { started_at: string; local_date: string } | null;
+  canStart: boolean;
+  /** 종료했는데 너무 길게 재졌다(종료를 잊었을 가능성) → 운동 시간을 고치는 시트를 연다. 인자는 잰 시간(초) */
+  onLongStop?: (measuredSec: number) => void;
+}) {
   const { nowMs } = useServerTime();
   const { changed } = useFit();
   const toast = useToast();
@@ -43,8 +52,9 @@ export function WorkoutTimerCard({ active, canStart }: { active: { started_at: s
       if (kind === 'start') {
         await api('/workouts/timer/start', { method: 'POST' });
       } else {
-        const r = await api<{ summary: WorkoutSummary }>('/workouts/timer/stop', { method: 'POST' });
-        toast(`운동 끝! ${minutesText(r.summary.duration_sec)} 동안 약 ${n0(r.summary.kcal)}kcal 를 썼어요`);
+        const r = await api<{ summary: WorkoutSummary; timer_sec: number; long: boolean }>('/workouts/timer/stop', { method: 'POST' });
+        if (r.long && onLongStop) onLongStop(r.timer_sec);
+        else toast(`운동 끝! ${minutesText(r.summary.duration_sec)} 동안 약 ${n0(r.summary.kcal)}kcal 를 썼어요`);
       }
       changed();
     } catch (e) {
@@ -150,7 +160,7 @@ function BurnDetails({ burn }: { burn: WorkoutBurn }) {
           <div>
             <dt>
               시간으로 적은 종목 {minutesText(c.sec)}
-              <small>(종목의 운동 강도 MET − 1) × 체중 × 시간</small>
+              <small>{c.entered_kcal > 0 ? `직접 적은 ${n0(c.entered_kcal)}kcal 포함. 나머지는 ` : ''}(종목의 운동 강도 MET − 1) × 체중 × 시간</small>
             </dt>
             <dd>{n0(c.kcal)}kcal</dd>
           </div>
@@ -175,6 +185,7 @@ export function WorkoutSummaryCard({
   exercises,
   burn,
   date,
+  onEditDuration,
 }: {
   summary: WorkoutSummary | null;
   totals: { sets: number; volume_kg: number };
@@ -182,6 +193,8 @@ export function WorkoutSummaryCard({
   exercises: number;
   burn: WorkoutBurn | null;
   date: string;
+  /** 운동 시간 고치기(또는 적기) 시트를 연다 */
+  onEditDuration: () => void;
 }) {
   const { changed } = useFit();
   const toast = useToast();
@@ -208,7 +221,12 @@ export function WorkoutSummaryCard({
         {summary ? (
           <div>
             <dt>운동 시간</dt>
-            <dd>{minutesText(summary.duration_sec)}</dd>
+            <dd>
+              <button type="button" className="summary-grid__edit" aria-label={`운동 시간 ${minutesText(summary.duration_sec)}, 고치기`} onClick={onEditDuration}>
+                {minutesText(summary.duration_sec)}
+                <IconEdit size={16} />
+              </button>
+            </dd>
           </div>
         ) : (
           <div>
@@ -219,20 +237,31 @@ export function WorkoutSummaryCard({
             </dd>
           </div>
         )}
-        <div>
-          <dt>세트</dt>
-          <dd>
-            {totals.sets}
-            <small>세트</small>
-          </dd>
-        </div>
-        <div>
-          <dt>총 볼륨 (무게 × 횟수)</dt>
-          <dd>
-            {n0(totals.volume_kg)}
-            <small>kg</small>
-          </dd>
-        </div>
+        {/* 근력 운동을 한 날에만 세트·총 볼륨을, 시간으로 적은 종목이 있는 날에만 그 시간을 보여 준다 */}
+        {(burn?.strength || !burn?.cardio) && (
+          <>
+            <div>
+              <dt>세트</dt>
+              <dd>
+                {burn?.strength?.sets ?? totals.sets}
+                <small>세트</small>
+              </dd>
+            </div>
+            <div>
+              <dt>총 볼륨 (무게 × 횟수)</dt>
+              <dd>
+                {n0(totals.volume_kg)}
+                <small>kg</small>
+              </dd>
+            </div>
+          </>
+        )}
+        {burn?.cardio && (
+          <div>
+            <dt>유산소·시간 종목</dt>
+            <dd>{minutesText(burn.cardio.sec)}</dd>
+          </div>
+        )}
         <div>
           <dt>소모 칼로리 (추정)</dt>
           <dd>
@@ -253,6 +282,14 @@ export function WorkoutSummaryCard({
           <p className="small sub">운동 종료 뒤에 기록이 바뀌었어요.</p>
           <Button variant="ghost" size="sm" disabled={busy} onClick={() => void recalc()}>
             {busy ? '받는 중' : '코치 한마디 다시 받기'}
+          </Button>
+        </div>
+      )}
+      {!summary && (
+        <div className="split">
+          <span />
+          <Button variant="ghost" size="sm" onClick={onEditDuration}>
+            운동 시간 적기
           </Button>
         </div>
       )}

@@ -1,6 +1,6 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { AuthProvider } from './auth/AuthContext';
+import { AuthProvider, useAuth } from './auth/AuthContext';
 import { ApprovalPage, ChangePasswordPage, ForcedPasswordChangePage, ForgotPasswordPage, LoginPage, SignupPage } from './auth/AuthPages';
 import { GuestOnly, RequireApp, RequireAuthNoProfile, RequireMoney } from './auth/guards';
 import { ProfileSetupPage } from './auth/ProfileSetupPage';
@@ -18,6 +18,7 @@ import { MoneyCalendarPage } from './spaces/money/MoneyCalendarPage';
 import { MoneyLayout } from './spaces/money/MoneyLayout';
 import { MoneyRecordsPage } from './spaces/money/MoneyRecordsPage';
 import { MoneySettingsPage } from './spaces/money/MoneySettingsPage';
+import { hideSplash } from './splash';
 import { ServerTimeProvider } from './time/ServerTime';
 
 // 통계 화면(차트)은 들어갈 때 따로 받는다.
@@ -31,6 +32,11 @@ const AdminLoginPage = lazy(() => import('./admin/AdminPage').then((m) => ({ def
 function AppRoot() {
   const { pathname } = useLocation();
   const space = spaceOf(pathname);
+  // 로그인 여부를 알아내 첫 화면을 그릴 수 있게 되면 시작 화면을 걷는다
+  const { status } = useAuth();
+  useEffect(() => {
+    if (status !== 'loading') hideSplash();
+  }, [status]);
   return (
     <div id="app-root" data-space={space === 'none' ? undefined : space}>
       <Routes>

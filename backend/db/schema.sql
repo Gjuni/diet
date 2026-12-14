@@ -536,6 +536,10 @@ CREATE TABLE IF NOT EXISTS workout_sessions (
   CONSTRAINT workout_sessions_memo_len        CHECK (memo IS NULL OR char_length(memo) <= 200)
 );
 
+-- 직접 적은 소모 칼로리 (선택, 시간으로 적는 종목만): 유산소 기계나 워치에 찍힌 값.
+-- 값이 있으면 이 기록은 공식(MET × 체중 × 시간) 대신 이 값으로 센다.
+ALTER TABLE workout_sessions ADD COLUMN IF NOT EXISTS kcal_input integer CHECK (kcal_input IS NULL OR kcal_input BETWEEN 1 AND 5000);
+
 CREATE INDEX IF NOT EXISTS workout_sessions_user_local_date_idx ON workout_sessions (user_id, local_date);
 CREATE INDEX IF NOT EXISTS workout_sessions_exercise_idx        ON workout_sessions (exercise_id);
 

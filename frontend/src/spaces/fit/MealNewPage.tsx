@@ -414,7 +414,8 @@ export function MealNewPage() {
             </Field>
             <Field label="끼니">
               <select
-                className="input"
+                className="input slot-select"
+                data-slot={slot}
                 value={slot}
                 onChange={(e) => {
                   setSlot(e.target.value as MealSlot);

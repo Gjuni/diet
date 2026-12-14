@@ -50,6 +50,16 @@
   /* 핏 달력의 "체중 잰 날" 표시: 운동한 날(주황 계열)과 색각 이상에서도 구분되는 보라 */
   --color-mark-weight: #6A4CE2;
 
+  /* 끼니 이름표: 아침(노랑) · 점심(초록) · 저녁(보라) · 간식/야식(분홍). 옅은 바탕 + 같은 색상의 진한 글자 */
+  --slot-breakfast-bg: #FFF1C9;
+  --slot-breakfast-ink: #7A5200;
+  --slot-lunch-bg: #DDF2E1;
+  --slot-lunch-ink: #17663A;
+  --slot-dinner-bg: #E5E1FB;
+  --slot-dinner-ink: #4A35B5;
+  --slot-snack-bg: #FBE1EA;
+  --slot-snack-ink: #A22A5C;
+
   /* 달력 칸처럼 자리가 좁은 곳의 숫자 전용 */
   --font-tiny: 11px;
 
@@ -119,6 +129,14 @@
   --color-notice-ink: #FFD98A;
   --shadow-raised: 0 8px 28px rgba(0, 0, 0, 0.5);
   --color-mark-weight: #A99BF5;
+  --slot-breakfast-bg: #3A2F12;
+  --slot-breakfast-ink: #FFD98A;
+  --slot-lunch-bg: #15322A;
+  --slot-lunch-ink: #6FDBA9;
+  --slot-dinner-bg: #2A2552;
+  --slot-dinner-ink: #BDB2FB;
+  --slot-snack-bg: #3F1F2D;
+  --slot-snack-ink: #FFA3C4;
 
   --color-on-accent: #111315;
 

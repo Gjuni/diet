@@ -12,6 +12,9 @@ import { IntakeCard } from './IntakeCard';
 import { EditItemSheet, MealCard } from './MealCard';
 import { sessionLine } from './workoutUtil';
 
+/** 시간 표기: 분 단위로 반올림하고, 아주 짧아도 1분으로 적는다 */
+const minutes = (sec: number) => fmtDuration(Math.max(60, Math.round(sec / 60) * 60));
+
 /** 일별 상세: 섭취 요약, 체중, 식사, 운동 세션 */
 export function FitDayPage() {
   const { date } = useParams();
@@ -106,9 +109,16 @@ export function FitDayPage() {
                       <span className="list-item__main">
                         <span className="list-item__title">운동 정리</span>
                         <span className="list-item__meta">
-                          {workouts.data.summary && `${fmtDuration(Math.max(60, Math.round(workouts.data.summary.duration_sec / 60) * 60))} · `}
-                          {workouts.data.totals.sets}세트
-                          {workouts.data.totals.volume_kg > 0 && ` · 총 볼륨 ${n0(workouts.data.totals.volume_kg)}kg`} · 약 {n0(workouts.data.burn.kcal)}kcal 소모
+                          {/* 운동 시간 · (근력) 세트 · 총 볼륨 · (유산소) 시간 · 소모 칼로리 — 있는 것만 적는다 */}
+                          {[
+                            workouts.data.summary && minutes(workouts.data.summary.duration_sec),
+                            workouts.data.burn.strength && `${workouts.data.burn.strength.sets}세트`,
+                            workouts.data.totals.volume_kg > 0 && `총 볼륨 ${n0(workouts.data.totals.volume_kg)}kg`,
+                            workouts.data.burn.cardio && `유산소 ${minutes(workouts.data.burn.cardio.sec)}`,
+                            `약 ${n0(workouts.data.burn.kcal)}kcal 소모`,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </span>
                       </span>
                     </li>

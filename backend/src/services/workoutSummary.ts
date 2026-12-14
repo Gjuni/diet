@@ -1,6 +1,6 @@
-import { pool, query, queryOne } from '../db.js';
+import { pool, query, queryOne, withTransaction } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
-import { ageOn, clock, toKstDate, todayKst } from '../lib/time.js';
+import { ageOn, clock, kstDateTime, toKstDate, todayKst } from '../lib/time.js';
 import type { Sex } from '../lib/nutrition.js';
 import { workoutCoach, type WorkoutIntensity } from './coach.js';
 import { getLatestWeight, getProfile } from './profileService.js';
@@ -17,6 +17,8 @@ import { loadSessionsForDate } from './workoutService.js';
 
 /** 끄는 것을 잊은 타이머가 하루치 소모 칼로리를 부풀리지 않게, 한 번의 운동 시간은 여기까지만 센다 */
 export const MAX_TIMER_SEC = 6 * 60 * 60;
+/** 이보다 길게 잰 운동은 종료를 잊었을 가능성이 크다 → 화면이 운동 시간을 고치겠느냐고 묻는다 */
+export const LONG_TIMER_SEC = 3 * 60 * 60;
 
 interface TimerRow {
   id: number;
@@ -62,8 +64,11 @@ export async function cancelTimer(userId: string): Promise<boolean> {
   return rows.length > 0;
 }
 
-/** 운동 종료: 타이머를 닫고 그날의 운동을 정리한다 */
-export async function stopTimer(userId: string): Promise<{ date: string; summary: WorkoutSummary }> {
+/**
+ * 운동 종료: 타이머를 닫고 그날의 운동을 정리한다.
+ * timer_sec 은 방금 끝낸 타이머가 잰 시간 그대로다 (종료를 잊었는지 화면이 판단하는 데 쓴다).
+ */
+export async function stopTimer(userId: string): Promise<{ date: string; summary: WorkoutSummary; timer_sec: number; long: boolean }> {
   const row = await queryOne<TimerRow>(
     pool,
     `UPDATE workout_timers SET ended_at = $2 WHERE user_id = $1 AND ended_at IS NULL
@@ -71,7 +76,32 @@ export async function stopTimer(userId: string): Promise<{ date: string; summary
     [userId, clock.now()],
   );
   if (!row) throw notFound('진행 중인 운동이 없어요.');
-  return { date: row.local_date, summary: await summarizeDay(userId, row.local_date) };
+  const timerSec = Math.max(0, Math.round((row.ended_at!.getTime() - row.started_at.getTime()) / 1000));
+  return { date: row.local_date, summary: await summarizeDay(userId, row.local_date), timer_sec: timerSec, long: timerSec >= LONG_TIMER_SEC };
+}
+
+/**
+ * 그날의 운동 시간을 직접 정한다: 종료를 잊어 너무 길게 재졌거나, 시작을 누르지 않고 운동한 날.
+ * 그날 끝난 타이머들을 이 길이의 기록 하나로 바꾸고(시작 시각은 원래 것을 지킨다), 운동 정리를 다시 만든다.
+ * 지금 돌고 있는 타이머는 건드리지 않는다.
+ */
+export async function setDayDuration(userId: string, date: string, minutes: number): Promise<WorkoutSummary> {
+  await withTransaction(async (db) => {
+    const first = await queryOne<{ started_at: Date }>(
+      db,
+      `SELECT started_at FROM workout_timers WHERE user_id = $1 AND local_date = $2 AND ended_at IS NOT NULL ORDER BY started_at LIMIT 1`,
+      [userId, date],
+    );
+    await query(db, `DELETE FROM workout_timers WHERE user_id = $1 AND local_date = $2 AND ended_at IS NOT NULL`, [userId, date]);
+    const startedAt = first?.started_at ?? kstDateTime(date, '12:00');
+    await query(db, `INSERT INTO workout_timers (user_id, local_date, started_at, ended_at) VALUES ($1, $2, $3, $4)`, [
+      userId,
+      date,
+      startedAt,
+      new Date(startedAt.getTime() + minutes * 60_000),
+    ]);
+  });
+  return summarizeDay(userId, date);
 }
 
 // -----------------------------------------------------------------------------
@@ -111,6 +141,8 @@ export async function stopTimer(userId: string): Promise<{ date: string; summary
 export interface TimedBout {
   sec: number;
   met: number;
+  /** 직접 적은 소모 칼로리 (기계·워치에 찍힌 값). 있으면 이 종목은 공식 대신 이 값으로 센다 */
+  kcal?: number | null;
 }
 
 /** 공식에 넣는 몸의 값. 프로필이 없으면 성별·나이·키는 null */
@@ -183,8 +215,8 @@ export interface Burn {
     /** false = 프로필이 없어 연구 평균으로 어림했다 */
     from_profile: boolean;
   } | null;
-  /** 시간으로 적은 종목: 합계 시간과 순 소모 */
-  cardio: { sec: number; kcal: number } | null;
+  /** 시간으로 적은 종목: 합계 시간과 소모. entered_kcal 은 그 가운데 사용자가 직접 적은 값의 합 (공식으로 계산하지 않은 몫) */
+  cardio: { sec: number; kcal: number; entered_kcal: number } | null;
 }
 
 /** 그날 기록의 순 소모 칼로리. 부분 값을 먼저 정수로 만들고 더한다 → 화면의 내역이 합계와 정확히 맞는다 */
@@ -197,12 +229,19 @@ export function workoutKcal(input: KcalInput): Burn {
   const volumeKcal = base.fromProfile ? Math.round((LYTLE.per1000kg * volumeKg) / 1000) : 0;
 
   const cardioSec = input.cardio.reduce((a, c) => a + Math.max(0, c.sec), 0);
-  const cardioKcal = Math.round(input.cardio.reduce((a, c) => a + (Math.max(0, c.met - 1) * input.body.weightKg * Math.max(0, c.sec)) / 3600, 0));
+  const entered = input.cardio.filter((c) => c.kcal !== null && c.kcal !== undefined);
+  const enteredKcal = Math.round(entered.reduce((a, c) => a + Math.max(0, c.kcal!), 0));
+  const formulaKcal = Math.round(
+    input.cardio
+      .filter((c) => c.kcal === null || c.kcal === undefined)
+      .reduce((a, c) => a + (Math.max(0, c.met - 1) * input.body.weightKg * Math.max(0, c.sec)) / 3600, 0),
+  );
+  const cardioKcal = enteredKcal + formulaKcal;
 
   return {
     kcal: baseKcal + volumeKcal + cardioKcal,
     strength: sets > 0 ? { sets, big_sets: big, base_per_set: Math.round(base.perSet * 10) / 10, base_kcal: baseKcal, volume_kg: volumeKg, volume_kcal: volumeKcal, from_profile: base.fromProfile } : null,
-    cardio: cardioSec > 0 ? { sec: cardioSec, kcal: cardioKcal } : null,
+    cardio: cardioSec > 0 ? { sec: cardioSec, kcal: cardioKcal, entered_kcal: enteredKcal } : null,
   };
 }
 
@@ -251,13 +290,22 @@ const strengthOf = (sessions: DaySessions) => sessions.filter((s) => s.exercise.
 const cardioOf = (sessions: DaySessions): TimedBout[] =>
   sessions
     .filter((s) => s.exercise.measure === 'duration')
-    .map((s) => ({ sec: s.sets.reduce((b, x) => b + (x.duration_sec ?? 0), 0), met: durationMet(s.exercise.name) }));
+    .map((s) => ({ sec: s.sets.reduce((b, x) => b + (x.duration_sec ?? 0), 0), met: durationMet(s.exercise.name), kcal: s.kcal_input }));
 
 /** 공식에 넣을 몸의 값: 체중은 가장 최근에 잰 값, 나이는 운동한 날 기준 */
 async function bodyOf(userId: string, date: string): Promise<BodyInput> {
   const profile = await getProfile(pool, userId);
   const weightKg = (await getLatestWeight(pool, userId, todayKst(clock.now()))) ?? profile?.start_weight_kg ?? 65;
   return { weightKg, sex: profile?.sex ?? null, age: profile ? ageOn(profile.birth_date, date) : null, heightCm: profile?.height_cm ?? null };
+}
+
+/**
+ * 시간으로 적는 종목을 1분 했을 때의 순 소모(kcal)를 이름으로 알려 주는 함수 (그 사용자의 지금 체중 기준).
+ * 화면이 "30분 → 약 N kcal" 을 미리 보여 줄 때 쓴다. 저장한 뒤의 값(burnOf)과 같은 식이다.
+ */
+export async function kcalPerMinuteFor(userId: string): Promise<(exerciseName: string) => number> {
+  const body = await bodyOf(userId, todayKst(clock.now()));
+  return (name) => Math.round(((Math.max(0, durationMet(name) - 1) * body.weightKg) / 60) * 100) / 100;
 }
 
 const kcalOf = (body: BodyInput, sessions: DaySessions): Burn => {

@@ -342,3 +342,32 @@ Python 런타임은 최종 구성에 없다.
 | 식이 만들어진 범위 밖의 몸(아주 작거나 나이가 많은 경우)은 세트당 기본 소모가 0 에 가까워진다. 연구 평균(체중 1kg·세트당 0.064kcal)의 절반 아래로는 내리지 않는다. | 이 하한은 논문에 있는 값이 아니라 안전장치다. |
 | 프로필이 없으면 연구 평균으로 어림하고 볼륨 항은 더하지 않는다. | 평균에 볼륨이 이미 들어 있다. |
 | 횟수만 적는 맨몸 운동은 볼륨이 0 이라 세트당 기본 소모만 센다. | 몸무게의 몇 %를 드는지에 대한 근거를 넣지 않았다. |
+
+## 20. 운동 기록: 유산소 빠른 기록, 추천 종목, 운동 시간 고치기 (2026-12-14)
+
+사용자 피드백 세 가지에서 나왔다: ① 운동을 잘 몰라 종목을 하나씩 추가하기 어렵다, ② 유산소는 시간이나 칼로리를 적을 칸이 없다,
+③ 운동 시작을 누르고 종료를 잊었을 때 고칠 방법이 없다. 칸을 늘리면 화면이 복잡해지므로, 다른 앱들의 방식을 찾아보고 "꼭 필요한 칸만 보이고 나머지는 접어 둔다"로 정했다.
+
+| 결정 | 이유 |
+|---|---|
+| **유산소는 종류와 시간(분)만 적는다.** 종목 추가 칸 옆 "유산소" 버튼 → 종류 칩 11개(걷기·러닝·실내 자전거 …) + 분 + 자주 쓰는 시간 칩. 세트·무게 칸이 없다. | 삼성 헬스도 운동을 나중에 적으면 시간으로 칼로리를 자동 계산한다. 필요한 값만 먼저 보여 주는 것이 입력 부담을 줄인다(NN/g 의 progressive disclosure). 마지막에 한 종류를 골라 둔 채로 연다. |
+| **소모 칼로리는 시간으로 자동 계산**해 바로 보여 준다(서버가 준 1분당 값 × 분, 19장의 식과 같다). **칼로리를 직접 적는 칸은 접어 두고**, 적으면 그 기록은 그 값으로 센다(`workout_sessions.kcal_input`). | 피드백에 칼로리 칸 요청이 있었다. 다만 헬스장 기계의 표시는 대체로 많게 나온다(UCSF 측정: 평균 19%, 일립티컬 42% 많게) → 기본값은 계산, 직접 적기는 선택. 직접 적은 몫은 계산 방법에 따로 적는다. |
+| **추천 종목**: 종목 찾기 화면에 부위 칩(가슴·등·하체·어깨·팔·코어·유산소)을 두고, 누르면 그 부위의 흔한 종목이 나온다. 고르는 순간 내 종목(과 카테고리)으로 만든다. 목록은 서버 코드에 둔다(`workoutCatalog.ts`, 46개). | 이름을 몰라도 고를 수 있어야 한다. Hevy·StrengthLog 같은 앱도 종목 목록을 부위로 걸러 고르게 한다. 미리 모두 넣어 두면 내 종목 목록이 길어지므로 고를 때 만든다. |
+| **운동 시간은 운동 정리에서 고친다.** 타이머로 잰 날은 운동 시간을 눌러 고치고, 타이머를 쓰지 않은 날은 "운동 시간 적기". 3시간 넘게 잰 채로 종료하면 운동 시간 시트를 바로 띄워 실제 시간을 묻는다. | Hevy·MacroFactor 는 끝난 운동의 시간을 고칠 수 있고, 고칠 수 없는 Fitbit 에는 같은 요청이 계속 올라온다. 시간 기록 앱들도 자리를 비웠다 돌아오면 그 시간을 어떻게 할지 묻는다. 시작·종료 시각이 아니라 길이(분) 하나만 받는다. |
+| 그날 끝난 타이머들을 고친 길이의 기록 하나로 바꾼다(시작 시각은 유지). 돌고 있는 타이머는 건드리지 않는다. 한 번에 6시간까지. | 표를 늘리지 않고 기존 `workout_timers` 로 표현한다. 운동 정리(코치 한마디)는 고친 시간으로 다시 만든다. |
+| 유산소만 한 날의 운동 정리에는 세트·총 볼륨 대신 유산소 시간을 보여 준다. 한 번 적은 유산소는 "1세트 · 30분"이 아니라 "30분". | 유산소에 세트와 볼륨은 뜻이 없다. |
+
+참고한 자료: [Hevy: 운동 시간 고치기](https://help.hevyapp.com/hc/en-us/articles/34513981310615-How-to-I-adjust-duration-and-pause-a-workout) ·
+[MacroFactor: 지난 운동의 시간 고치기](https://help.macrofactorapp.com/en/articles/341-editing-the-date-or-duration-of-a-past-workout) ·
+[Fitbit 사용자 요청: 종료를 잊었을 때](https://community.fitbit.com/t5/Product-Feedback/Edit-Exercise-Duration-if-Forgot-to-Manually-End/idi-p/1031374/page/2) ·
+[삼성 헬스: 운동 직접 추가](https://www.samsung.com/uk/support/mobile-devices/how-do-i-record-my-steps-or-other-exercise-using-the-s-health-app/) ·
+[Apple 건강: 운동 직접 추가](https://support.apple.com/en-us/HT213729) ·
+[NN/g: Progressive Disclosure](https://www.nngroup.com/articles/progressive-disclosure/) ·
+[Hevy: 종목 목록](https://help.hevyapp.com/hc/en-us/articles/35688251991575-Hevy-Exercise-Library-400-Exercises-and-Custom-Exercises) ·
+[Clockify: 자리 비움 감지](https://clockify.me/help/track-time-and-expenses/idle-detection-reminders) ·
+[운동 기계의 칼로리 표시 정확도 (GMA / UCSF)](https://www.goodmorningamerica.com/weekend/story/exercise-calorie-counters-work-9966500)
+
+| 남은 한계 | 이유 |
+|---|---|
+| 직접 적은 칼로리는 "순 소모"가 아닐 수 있다(기계는 가만히 있어도 쓰는 열량까지 센다). | 사용자가 적은 값을 그대로 쓴다. 계산 방법에 직접 적은 몫을 따로 보여 준다. |
+| 종료를 잊었는지는 길이(3시간)로만 판단한다. | 걸음·심박 같은 신호가 없다. 3시간보다 짧게 잊은 경우는 운동 정리에서 직접 고친다. |

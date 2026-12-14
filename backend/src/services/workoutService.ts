@@ -50,6 +50,8 @@ export interface SessionRow {
   performed_at: Date;
   local_date: string;
   memo: string | null;
+  /** 직접 적은 소모 칼로리 (시간으로 적는 종목만, 없으면 null → 공식으로 계산) */
+  kcal_input: number | null;
   exercise_name: string;
   measure: Measure;
   exercise_deleted: boolean;
@@ -287,7 +289,7 @@ export function normalizeSets(measure: Measure, sets: SetInput[]): NormalizedSet
 // 세션
 // -----------------------------------------------------------------------------
 const SESSION_SELECT = `
-  SELECT s.id, s.exercise_id, s.performed_at, s.local_date, s.memo,
+  SELECT s.id, s.exercise_id, s.performed_at, s.local_date, s.memo, s.kcal_input,
          e.name AS exercise_name, e.measure, (e.deleted_at IS NOT NULL) AS exercise_deleted,
          c.id AS category_id, c.name AS category_name
     FROM workout_sessions s
@@ -317,6 +319,7 @@ export function serializeSession(s: SessionRow, sets: SetRow[]) {
     time_kst: toKstTime(s.performed_at).slice(0, 5),
     local_date: s.local_date,
     memo: s.memo,
+    kcal_input: s.kcal_input,
     exercise: {
       id: s.exercise_id,
       name: s.exercise_name,
@@ -412,7 +415,7 @@ export async function unmarkExercisedIfEmpty(db: Db, userId: string, date: strin
 export async function createSession(
   db: Db,
   userId: string,
-  input: { exerciseId: number; performedAt: Date; localDate: string; memo: string | null; sets: SetInput[] },
+  input: { exerciseId: number; performedAt: Date; localDate: string; memo: string | null; sets: SetInput[]; kcalInput?: number | null },
 ) {
   const exercise = await findOwnExercise(db, userId, input.exerciseId);
   if (!exercise || exercise.deleted_at) {
@@ -421,9 +424,10 @@ export async function createSession(
   const sets = normalizeSets(exercise.measure, input.sets);
   const row = await queryOne<{ id: number }>(
     db,
-    `INSERT INTO workout_sessions (user_id, exercise_id, performed_at, local_date, memo)
-     VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-    [userId, input.exerciseId, input.performedAt, input.localDate, input.memo],
+    `INSERT INTO workout_sessions (user_id, exercise_id, performed_at, local_date, memo, kcal_input)
+     VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+    // 직접 적은 칼로리는 시간으로 적는 종목에만 둔다 (근력 운동은 세트·볼륨으로 계산한다)
+    [userId, input.exerciseId, input.performedAt, input.localDate, input.memo, exercise.measure === 'duration' ? (input.kcalInput ?? null) : null],
   );
   await insertSets(db, row!.id, sets);
   await markExercised(db, userId, input.localDate);
@@ -434,14 +438,17 @@ export async function updateSession(
   db: Db,
   userId: string,
   current: SessionRow,
-  next: { performedAt: Date; localDate: string; memo: string | null; sets?: SetInput[] },
+  /** kcalInput: undefined 면 그대로 둔다, null 이면 지운다 */
+  next: { performedAt: Date; localDate: string; memo: string | null; sets?: SetInput[]; kcalInput?: number | null },
 ) {
-  await query(db, `UPDATE workout_sessions SET performed_at = $2, local_date = $3, memo = $4 WHERE id = $1 AND user_id = $5`, [
+  const kcalInput = current.measure !== 'duration' ? null : next.kcalInput === undefined ? current.kcal_input : next.kcalInput;
+  await query(db, `UPDATE workout_sessions SET performed_at = $2, local_date = $3, memo = $4, kcal_input = $6 WHERE id = $1 AND user_id = $5`, [
     current.id,
     next.performedAt,
     next.localDate,
     next.memo,
     userId,
+    kcalInput,
   ]);
   if (next.sets) {
     // 세트는 전체 교체

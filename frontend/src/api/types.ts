@@ -408,6 +408,23 @@ export interface Exercise {
   last_date?: string | null;
   /** 이 종목을 기록한 횟수 — 종목 목록에서만 온다 */
   session_count?: number;
+  /** 시간으로 적는 종목을 1분 했을 때의 소모 칼로리 (내 체중으로 서버가 계산). 그 밖의 종목은 null */
+  kcal_per_min?: number | null;
+}
+
+/** 추천 종목 하나. owned_id 가 있으면 이미 내 종목이다 */
+export interface CatalogItem {
+  name: string;
+  measure: Measure;
+  owned_id: number | null;
+  kcal_per_min: number | null;
+}
+
+/** 추천 종목 묶음 (부위별). cardio 는 유산소 */
+export interface CatalogGroup {
+  name: string;
+  cardio: boolean;
+  items: CatalogItem[];
 }
 
 export interface WorkoutCategory {
@@ -430,6 +447,8 @@ export interface WorkoutSession {
   time_kst: string;
   local_date: string;
   memo: string | null;
+  /** 직접 적은 소모 칼로리 (시간으로 적는 종목만). null 이면 서버가 시간으로 계산한다 */
+  kcal_input: number | null;
   exercise: { id: number; name: string; measure: Measure; deleted: boolean; category_id: number; category_name: string };
   sets: WorkoutSet[];
   volume_kg: number;
@@ -467,8 +486,8 @@ export interface WorkoutBurn {
     /** false = 프로필이 없어 연구 평균으로 어림했다 */
     from_profile: boolean;
   } | null;
-  /** 시간으로 적은 종목: 합계 시간과 순 소모 */
-  cardio: { sec: number; kcal: number } | null;
+  /** 시간으로 적은 종목: 합계 시간과 소모. entered_kcal 은 그 가운데 직접 적은 값의 합 */
+  cardio: { sec: number; kcal: number; entered_kcal: number } | null;
 }
 
 export interface WorkoutDayResponse {

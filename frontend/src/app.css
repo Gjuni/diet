@@ -196,6 +196,40 @@
   height: 44px;
 }
 
+/* 끼니 고르는 칸: 끼니마다 색이 다르다 (색만으로 알리지 않는다 — 칸에 끼니 이름이 적혀 있다) */
+.slot-select {
+  border-color: transparent;
+  background-color: var(--slot-bg, var(--color-surface));
+  color: var(--slot-ink, var(--color-text));
+  font-weight: 600;
+}
+
+.slot-select option {
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-weight: 400;
+}
+
+.slot-select[data-slot='breakfast'] {
+  --slot-bg: var(--slot-breakfast-bg);
+  --slot-ink: var(--slot-breakfast-ink);
+}
+
+.slot-select[data-slot='lunch'] {
+  --slot-bg: var(--slot-lunch-bg);
+  --slot-ink: var(--slot-lunch-ink);
+}
+
+.slot-select[data-slot='dinner'] {
+  --slot-bg: var(--slot-dinner-bg);
+  --slot-ink: var(--slot-dinner-ink);
+}
+
+.slot-select[data-slot='snack'] {
+  --slot-bg: var(--slot-snack-bg);
+  --slot-ink: var(--slot-snack-ink);
+}
+
 .meal__foot {
   display: flex;
   align-items: center;
@@ -783,6 +817,66 @@
 
 .workout-item__count {
   font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+/* 종목 추가 칸과 유산소 버튼을 한 줄에 둔다 (찾기 화면이 열리면 칸만 화면 전체로 커진다) */
+.add-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.add-row > .picker {
+  flex: 1;
+  min-width: 0;
+}
+
+.add-row > .btn {
+  flex: none;
+  min-height: 48px;
+}
+
+/* 찾기 화면의 부위 칩 줄 */
+.picker__groups {
+  padding: var(--space-2) var(--space-4) 0;
+}
+
+/* 적은 시간으로 어림한 소모 칼로리 */
+.estimate {
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+.estimate b {
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.chip[aria-pressed='true'] {
+  border-color: var(--color-text);
+  background: var(--color-text);
+  color: var(--color-bg);
+  font-weight: 700;
+}
+
+/* 운동 정리의 운동 시간: 눌러서 고친다 */
+.summary-grid__edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+}
+
+.summary-grid__edit svg {
   color: var(--color-text-sub);
 }
 

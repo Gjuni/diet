@@ -89,7 +89,7 @@ describe('소모 칼로리 공식 (순 소모): 근력은 세트 × 세트당 �
 
   it('시간으로 적은 종목은 안정 시 대사(1 MET)를 뺀 순 소모로 계산한다', () => {
     // 러닝머신 30분: (7 − 1) × 80 × 0.5 = 240
-    expect(workoutKcal({ body: MAN, strengthSets: 0, bigSets: 0, volumeKg: 0, cardio: [{ sec: 1800, met: durationMet('러닝머신') }] })).toEqual({ kcal: 240, strength: null, cardio: { sec: 1800, kcal: 240 } });
+    expect(workoutKcal({ body: MAN, strengthSets: 0, bigSets: 0, volumeKg: 0, cardio: [{ sec: 1800, met: durationMet('러닝머신') }] })).toEqual({ kcal: 240, strength: null, cardio: { sec: 1800, kcal: 240, entered_kcal: 0 } });
     // 걷기 40분(3.5) + 플랭크 5분(2.8): 70 × (2/3 × 2.5 + 1/12 × 1.8) = 127
     expect(workoutKcal({ body: { ...MAN, weightKg: 70 }, strengthSets: 0, bigSets: 0, volumeKg: 0, cardio: [{ sec: 2400, met: durationMet('걷기') }, { sec: 300, met: durationMet('플랭크') }] }).kcal).toBe(127);
     expect(workoutKcal({ body: MAN, strengthSets: 0, bigSets: 0, volumeKg: 0, cardio: [] })).toEqual({ kcal: 0, strength: null, cardio: null });

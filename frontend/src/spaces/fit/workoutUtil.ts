@@ -1,6 +1,9 @@
 import type { Exercise, Measure, WorkoutCategory, WorkoutSession, WorkoutSet } from '../../api/types';
 import { fmtDuration, n2 } from '../../lib/format';
 
+/** 유산소 종목이 들어가는 카테고리 이름 (서버의 추천 종목 목록과 같다) */
+export const CARDIO_GROUP = '유산소';
+
 export const MEASURE_LABEL: Record<Measure, string> = {
   weight_reps: '무게 × 횟수',
   reps: '횟수',
@@ -22,6 +25,8 @@ export function sessionLine(session: WorkoutSession): string {
   const first = session.sets[0];
   if (!first) return '0세트';
   const head = setText(session.exercise.measure, first);
+  // 유산소처럼 시간을 한 번만 적은 기록은 "1세트"를 붙이지 않는다: '30분'
+  if (session.exercise.measure === 'duration' && session.sets.length === 1) return head;
   const same = session.sets.every((s) => setText(session.exercise.measure, s) === head);
   return `${session.sets.length}세트 · ${head}${same ? '' : ' 외'}`;
 }
