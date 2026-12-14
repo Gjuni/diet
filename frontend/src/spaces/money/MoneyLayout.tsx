@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useApi } from '../../api/hooks';
 import type { MoneyCategory, MoneyRecord } from '../../api/types';
@@ -31,8 +31,7 @@ const PAGE_SLOTS = [0, 1, 3];
 
 /** 짠 공간의 틀: 하단 탭바(달력 / 내역 / 추가 / 통계)와 기록 입력 시트를 모든 화면이 함께 쓴다. */
 export function MoneyLayout() {
-  const location = useLocation();
-  const { pathname } = location;
+  const { pathname } = useLocation();
   const navigate = useNavigate();
   const cats = useApi<{ categories: MoneyCategory[] }>('/money/categories');
   const [revision, setRevision] = useState(0);
@@ -41,14 +40,6 @@ export function MoneyLayout() {
   const changed = useCallback(() => setRevision((r) => r + 1), []);
   const openNew = useCallback((date?: string) => setSheet({ mode: 'new', date }), []);
   const openEdit = useCallback((record: MoneyRecord) => setSheet({ mode: 'edit', record }), []);
-
-  // 홈의 "지출 기록" 버튼으로 들어오면 입력 시트를 바로 연다 (뒤로 가기로 다시 열리지 않게 표시는 지운다).
-  const wantsAdd = (location.state as { add?: boolean } | null)?.add === true;
-  useEffect(() => {
-    if (!wantsAdd) return;
-    setSheet({ mode: 'new' });
-    navigate(location.pathname + location.search, { replace: true, state: null });
-  }, [wantsAdd, navigate, location.pathname, location.search]);
 
   const value = useMemo<MoneyCtx>(
     () => ({

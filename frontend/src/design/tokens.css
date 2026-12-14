@@ -1,20 +1,23 @@
 /*
  * 디자인 토큰
  *
- * 1) "명세 토큰"은 통합 명세 5.3 의 값 그대로다. 바꾸지 않는다.
+ * 1) "명세 토큰"은 통합 명세 5.3 의 값에서 시작했다. 2026-12-14 에 사용자 요청으로 대표색과 수입·지출 색을
+ *    파스텔 톤으로 바꿨다 (예쁘되 화려하지 않게). 바꿀 때는 아래 2)의 짝(-ink, -line, -weak)도 함께 본다.
  * 2) "파생 토큰"은 명세 토큰으로 화면을 만들 때 필요한 나머지다.
  *    - *-ink: 대표색은 흰 바탕의 작은 글자로 쓰기에 대비가 부족하다(초록 3.3:1, 주황 2.8:1).
  *             글자에는 같은 색상의 더 진한 단계(4.5:1 이상)를 쓴다.
  *    - on-accent: 같은 이유로 대표색 면 위의 글자는 흰색이 아니라 잉크색이다.
+ *    - *-line: 대표색(파스텔)은 면을 칠하는 색이라 흰 바탕의 가는 선·막대·차트 선으로는 흐리다.
+ *              선·진행 막대·차트에는 같은 색상의 중간 단계(면 위에서 3:1 이상)를 쓴다.
  *    대비는 `npm run check:contrast` 가 계산해서 검사한다.
  * 3) 현재 공간에 따라 --color-accent 가 바뀐다 → 같은 컴포넌트가 공간 색을 따라간다.
  */
 :root {
   /* ---- 명세 토큰 ---- */
-  --color-money: #1FA06B;
-  --color-fit: #F07A2B;
-  --color-income: #2E7CF6;
-  --color-expense: #E5484D;
+  --color-money: #8ED8B8; /* 파스텔 민트 (전: #1FA06B) */
+  --color-fit: #FFC09C; /* 파스텔 살구 (전: #F07A2B) */
+  --color-income: #5590EE; /* 부드러운 파랑 (전: #2E7CF6) */
+  --color-expense: #E8666A; /* 부드러운 빨강 (전: #E5484D) */
   --color-bg: #F7F8FA;
   --color-surface: #FFFFFF;
   --color-text: #1A1D21;
@@ -36,6 +39,8 @@
   /* ---- 파생 토큰 ---- */
   --color-money-ink: #0E7A4E;
   --color-fit-ink: #A8490C;
+  --color-money-line: #3A9C76;
+  --color-fit-line: #DB7236;
   --color-income-ink: #1D5FD1;
   --color-expense-ink: #C9292F;
   --color-money-weak: #E2F3EA;
@@ -50,20 +55,23 @@
   /* 핏 달력의 "체중 잰 날" 표시: 운동한 날(주황 계열)과 색각 이상에서도 구분되는 보라 */
   --color-mark-weight: #6A4CE2;
 
-  /* 끼니 이름표: 아침(노랑) · 점심(초록) · 저녁(보라) · 간식/야식(분홍). 옅은 바탕 + 같은 색상의 진한 글자 */
+  /*
+   * 끼니 색: 하루 동안 하늘이 바뀌는 순서로 정했다 → 색만 봐도 어느 끼니인지 짐작된다.
+   *   아침 = 해 뜨는 노랑, 점심 = 한낮의 하늘 파랑, 저녁 = 노을 주홍, 간식/야식 = 밤의 남보라
+   * -bg/-ink 는 끼니 고르는 칸(옅은 바탕 + 진한 글자), -line 은 끼니 카드의 테두리(면 위에서 3:1 이상).
+   */
   --slot-breakfast-bg: #FFF1C9;
   --slot-breakfast-ink: #7A5200;
-  --slot-lunch-bg: #DDF2E1;
-  --slot-lunch-ink: #17663A;
-  --slot-dinner-bg: #E5E1FB;
-  --slot-dinner-ink: #4A35B5;
-  --slot-snack-bg: #FBE1EA;
-  --slot-snack-ink: #A22A5C;
-  /* 끼니 카드의 테두리: 면 위에서 3:1 이상으로 보이는 중간 단계 */
   --slot-breakfast-line: #B97F00;
-  --slot-lunch-line: #2E9E5B;
-  --slot-dinner-line: #6A4CE2;
-  --slot-snack-line: #D6457F;
+  --slot-lunch-bg: #DCEEFB;
+  --slot-lunch-ink: #1F5F99;
+  --slot-lunch-line: #2E8FD8;
+  --slot-dinner-bg: #FDE3DC;
+  --slot-dinner-ink: #A33A2A;
+  --slot-dinner-line: #DE5B4A;
+  --slot-snack-bg: #E5E1FB;
+  --slot-snack-ink: #4A35B5;
+  --slot-snack-line: #5B4BC4;
 
   /* 달력 칸처럼 자리가 좁은 곳의 숫자 전용 */
   --font-tiny: 11px;
@@ -79,6 +87,7 @@
   /* 공간 밖(홈·설정·로그인)의 기본 강조색은 잉크색 */
   --color-accent: var(--color-text);
   --color-accent-ink: var(--color-text);
+  --color-accent-line: var(--color-text);
   --color-accent-weak: var(--color-sunken);
   --color-on-accent: #FFFFFF;
 
@@ -99,6 +108,7 @@
 [data-space='money'] {
   --color-accent: var(--color-money);
   --color-accent-ink: var(--color-money-ink);
+  --color-accent-line: var(--color-money-line);
   --color-accent-weak: var(--color-money-weak);
   --color-on-accent: #1A1D21;
 }
@@ -106,6 +116,7 @@
 [data-space='fit'] {
   --color-accent: var(--color-fit);
   --color-accent-ink: var(--color-fit-ink);
+  --color-accent-line: var(--color-fit-line);
   --color-accent-weak: var(--color-fit-weak);
   --color-on-accent: #1A1D21;
 }
@@ -123,6 +134,8 @@
 
   --color-money-ink: #4FD19C;
   --color-fit-ink: #FF9D5C;
+  --color-money-line: #7FD1AE;
+  --color-fit-line: #FFB088;
   --color-income-ink: #7FB0FF;
   --color-expense-ink: #FF8388;
   --color-money-weak: #15322A;
@@ -136,16 +149,16 @@
   --color-mark-weight: #A99BF5;
   --slot-breakfast-bg: #3A2F12;
   --slot-breakfast-ink: #FFD98A;
-  --slot-lunch-bg: #15322A;
-  --slot-lunch-ink: #6FDBA9;
-  --slot-dinner-bg: #2A2552;
-  --slot-dinner-ink: #BDB2FB;
-  --slot-snack-bg: #3F1F2D;
-  --slot-snack-ink: #FFA3C4;
   --slot-breakfast-line: #E0B040;
-  --slot-lunch-line: #4FD19C;
-  --slot-dinner-line: #9887EF;
-  --slot-snack-line: #F27BA8;
+  --slot-lunch-bg: #16303F;
+  --slot-lunch-ink: #8CCBF5;
+  --slot-lunch-line: #6CB8F0;
+  --slot-dinner-bg: #40211C;
+  --slot-dinner-ink: #FFA997;
+  --slot-dinner-line: #F58A78;
+  --slot-snack-bg: #2A2552;
+  --slot-snack-ink: #BDB2FB;
+  --slot-snack-line: #9887EF;
 
   --color-on-accent: #111315;
 

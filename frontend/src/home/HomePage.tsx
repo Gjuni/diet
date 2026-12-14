@@ -46,7 +46,7 @@ export function HomePage() {
             <Row label="이번 달 지출" tone="expense" value={fmtSigned('expense', h.money.month_expense)} />
             <Row label="이번 달 수입" tone="income" value={fmtSigned('income', h.money.month_income)} />
           </Rows>
-          <ButtonLink to="/money/calendar" state={{ add: true }} variant="primary" block>
+          <ButtonLink to="/money/calendar" variant="primary" block>
             지출 기록
           </ButtonLink>
         </Card>

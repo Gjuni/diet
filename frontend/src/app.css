@@ -197,7 +197,7 @@
 }
 
 /*
- * 끼니 색: 그 끼니에 먹은 것을 묶은 카드의 테두리가 끼니마다 다르다 (아침 노랑 · 점심 초록 · 저녁 보라 · 간식 분홍).
+ * 끼니 색: 그 끼니에 먹은 것을 묶은 카드의 테두리가 끼니마다 다르다 (아침 해 뜨는 노랑 · 점심 한낮의 하늘 파랑 · 저녁 노을 주홍 · 간식/야식 밤의 남보라).
  * 끼니를 바꾸면 테두리 색이 따라 바뀐다. 끼니 고르는 칸도 같은 색의 옅은 바탕을 쓴다.
  * 색만으로 알리지 않는다 — 칸에 끼니 이름이 적혀 있다.
  */
@@ -350,7 +350,7 @@
 }
 
 .food[data-open] {
-  border-color: var(--color-accent);
+  border-color: var(--color-accent-line);
 }
 
 .food__head {
@@ -482,8 +482,8 @@
 
 .stepper--on,
 .labelpick__all[aria-pressed='true'] {
-  border-color: var(--color-accent);
-  box-shadow: inset 0 0 0 1px var(--color-accent);
+  border-color: var(--color-accent-line);
+  box-shadow: inset 0 0 0 1px var(--color-accent-line);
 }
 
 .labelpick__all {
@@ -549,7 +549,7 @@
   gap: var(--space-2);
   margin: 0 var(--space-3) var(--space-3);
   padding: var(--space-2) var(--space-3);
-  border-left: 3px solid var(--color-accent);
+  border-left: 3px solid var(--color-accent-line);
   border-radius: var(--radius-sm);
   background: var(--color-accent-weak);
   font-size: var(--font-small);
@@ -578,7 +578,7 @@
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--color-control-border);
-  border-left: 3px solid var(--color-accent);
+  border-left: 3px solid var(--color-accent-line);
   border-radius: var(--radius-md);
   background: var(--color-surface);
 }
@@ -952,10 +952,22 @@
 }
 
 /*
- * 종목 찾기 화면: "종목 추가"를 누르면 화면 전체를 덮는다.
- * 입력 칸은 맨 위에 고정되고 그 아래 목록만 스크롤된다.
+ * 종목 추가 칸.
+ *  닫혀 있을 때: 화면 흐름 안의 검색 칸 하나.
+ *  누르면: 화면 전체를 덮는 찾기 화면이 된다. 입력 칸은 맨 위에 고정되고 "찾은 종목" 목록만 스크롤된다.
+ *  바깥 틀(.picker)이 원래 자리를 지키고 있어서, 열고 닫을 때 뒤의 내용이 밀리지 않는다.
  */
 .picker {
+  min-height: 48px;
+}
+
+.picker__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.picker__box--open {
   position: fixed;
   /* 키보드를 뺀, 실제로 보이는 영역에 맞춘다 (top·height 는 visualViewport 값으로 덮어쓴다) */
   top: 0;
@@ -970,12 +982,6 @@
   margin: 0 auto;
   padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-3) 0;
   background: var(--color-bg);
-}
-
-.picker__bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
 }
 
 .picker__panel {
@@ -1173,5 +1179,5 @@
   width: 100%;
   max-width: 36px;
   border-radius: 4px 4px 0 0;
-  background: var(--color-accent);
+  background: var(--color-accent-line);
 }

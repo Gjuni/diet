@@ -17,8 +17,6 @@ import { setGroups } from './workoutUtil';
 type Sheet =
   | { kind: 'new'; exercise: Exercise }
   | { kind: 'edit'; session: WorkoutSession }
-  /** 종목 찾기 화면 */
-  | { kind: 'pick' }
   /** 종목 추가 칸에 적은 이름으로 새 종목 만들기 → 만들면 바로 세트 입력으로 이어진다 */
   | { kind: 'create'; name: string }
   /** 종목 관리 (전체 종목 목록) 와 거기서 여는 수정 시트 */
@@ -35,9 +33,9 @@ type Sheet =
  * 운동 기록: 날짜마다 그날 한 종목만 보인다.
  *  - 오늘은 "운동 시작"으로 시간을 재고, "운동 종료"를 누르면 그날 운동이 정리된다(세트, 총 볼륨, 소모 칼로리).
  *  - 한 종목은 크게, 세트마다 무엇을 했는지 보여 준다. 합계(세트·볼륨·칼로리)는 맨 끝의 운동 정리에만 둔다.
- *  - 추가 버튼 둘은 그날 한 운동 목록 바로 아래에 나란히 둔다 (다음 기록이 붙을 자리. Hevy 같은 운동 기록 앱도 목록 끝에 둔다).
- *    "종목 추가"는 찾기 화면을 연다: 이름을 치면 예전에 했던 종목을 찾아 주고, 부위를 눌러 추천 종목에서 고를 수도 있다.
- *    "유산소"는 종류와 시간만 적는다 (세트·무게가 없다).
+ *  - 그날 한 운동 목록 바로 아래 한 줄에 종목 검색 칸(왼쪽)과 유산소 버튼(오른쪽)을 둔다 (다음 기록이 붙을 자리).
+ *    검색 칸을 누르면 찾기 화면이 된다: 이름을 치면 예전에 했던 종목을 찾아 주고, 없으면 그 이름으로 새 종목을 만든다.
+ *    부위를 눌러 추천 종목에서 고를 수도 있다. "유산소"는 종류와 시간만 적는다 (세트·무게가 없다).
  *  - 운동 종료를 잊었거나 시작을 누르지 않은 날은 운동 정리에서 운동 시간을 고친다.
  *  - 전체 종목 목록(이름 바꾸기·삭제·카테고리)은 "종목 관리"에 따로 둔다. 날마다 같은 목록이 쌓여 보이지 않게 하기 위해서다.
  */
@@ -73,7 +71,6 @@ export function WorkoutPage() {
 
   /** 추천 종목을 골랐을 때: 내 종목으로 만든 뒤(이미 있으면 그대로) 세트 입력으로 넘어간다 */
   const pickPreset = async (name: string) => {
-    setSheet(null);
     try {
       const { exercise } = await api<{ exercise: Exercise }>('/workouts/catalog/add', { method: 'POST', body: { name } });
       tree.reload();
@@ -126,7 +123,7 @@ export function WorkoutPage() {
             <Loading />
           ) : !day.data || sessions.length === 0 ? (
             <EmptyState title={date === today ? '오늘은 아직 운동 기록이 없어요' : '이날은 운동 기록이 없어요'}>
-              아래에서 종목을 추가하거나 유산소를 기록해 보세요.
+              아래에서 종목을 검색해 추가하거나, 유산소를 기록해 보세요.
             </EmptyState>
           ) : (
             <ul className="list">
@@ -156,10 +153,16 @@ export function WorkoutPage() {
             </ul>
           )}
         </Card>
+        {/* 목록 아래 한 줄: 왼쪽은 종목 검색 칸(누르면 찾기 화면), 오른쪽은 유산소 버튼 */}
         <div className="grid-2">
-          <Button onClick={() => setSheet({ kind: 'pick' })}>
-            <IconPlus size={18} /> 종목 추가
-          </Button>
+          <ExercisePicker
+            categories={categories}
+            catalog={catalog}
+            loggedIds={loggedIds}
+            onPick={pick}
+            onPickPreset={(name) => void pickPreset(name)}
+            onCreate={(name) => void create(name)}
+          />
           <Button onClick={() => setSheet({ kind: 'cardio' })}>
             <IconPlus size={18} /> 유산소
           </Button>
@@ -199,17 +202,6 @@ export function WorkoutPage() {
           date={sheet.session.local_date}
           session={sheet.session}
           kcalPerMin={kcalPerMin(sheet.session.exercise.id)}
-          onClose={() => setSheet(null)}
-        />
-      )}
-      {sheet?.kind === 'pick' && (
-        <ExercisePicker
-          categories={categories}
-          catalog={catalog}
-          loggedIds={loggedIds}
-          onPick={pick}
-          onPickPreset={(name) => void pickPreset(name)}
-          onCreate={(name) => void create(name)}
           onClose={() => setSheet(null)}
         />
       )}

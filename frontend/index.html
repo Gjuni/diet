@@ -16,8 +16,9 @@
     <script src="/theme.js"></script>
     <!--
       시작 화면: 앱의 스크립트를 받기 전부터 보여야 하므로 여기에 통째로 적는다 (그림은 SVG, 움직임은 CSS — 받아 올 파일이 없다).
-      흐름: 동전(짠)이 굴러 들어오고 아령(핏)이 떨어져 자리를 잡는다 → 둘 사이에 반짝임 → 이름이 한 글자씩 올라온다
-            → 한 줄 소개 → 진행 막대가 흐른다 (앱이 준비될 때까지 동전은 뒤집히고 아령은 들린다).
+      그림은 앱 아이콘과 같은 것: 얼굴이 있는 파란 공책(짠, 위에 동전)과 덤벨(핏), 노란 반짝임.
+      흐름: 공책이 옆에서 미끄러져 들어오고 덤벨이 떨어져 자리를 잡는다 → 반짝임이 톡 켜진다 → 이름이 한 글자씩 올라온다
+            → 한 줄 소개 → 진행 막대가 흐른다 (앱이 준비될 때까지 공책은 둥실거리며 눈을 깜빡이고, 동전은 뒤집히고, 덤벨은 들린다).
       앱이 준비되면 src/splash.ts 가 걷어 낸다. 움직임을 줄이도록 설정한 기기에서는 멈춘 그림으로 보인다.
     -->
     <style>
@@ -26,8 +27,11 @@
         --sp-text: #1a1d21;
         --sp-sub: #6b7280;
         --sp-track: #e5e7eb;
-        --sp-jjan: #0e7a4e;
-        --sp-fit: #a8490c;
+        /* 이름의 두 색과 진행 막대·바탕 빛은 파스텔 톤 (민트 · 살구). 공책 그림의 부드러운 색과 맞춘다 */
+        --sp-jjan: #3a9c76;
+        --sp-fit: #db7236;
+        --sp-mint: #8ed8b8;
+        --sp-peach: #ffc09c;
         position: fixed;
         inset: 0;
         z-index: 100;
@@ -44,8 +48,8 @@
         --sp-text: #f2f4f6;
         --sp-sub: #a3abb7;
         --sp-track: #2c3138;
-        --sp-jjan: #4fd19c;
-        --sp-fit: #ff9d5c;
+        --sp-jjan: #8ed8b8;
+        --sp-fit: #ffc09c;
       }
       #splash[data-state='leaving'] {
         opacity: 0;
@@ -61,18 +65,18 @@
         height: 300px;
         border-radius: 50%;
         filter: blur(60px);
-        opacity: 0.2;
+        opacity: 0.45;
         animation: sp-drift 7s ease-in-out infinite alternate;
       }
       #splash .sp-glow--a {
         top: 8%;
         left: -90px;
-        background: #1fa06b;
+        background: var(--sp-mint);
       }
       #splash .sp-glow--b {
         right: -90px;
         bottom: 10%;
-        background: #f07a2b;
+        background: var(--sp-peach);
         animation-delay: -3.5s;
       }
       #splash .sp-stage {
@@ -94,8 +98,14 @@
         stroke-dasharray: 104;
         animation: sp-draw 0.5s ease-out both;
       }
-      #splash .sp-coin-in {
-        animation: sp-coin-in 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+      #splash .sp-book-in {
+        animation: sp-book-in 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+      }
+      #splash .sp-book {
+        animation: sp-book 2.6s ease-in-out 1.1s infinite;
+      }
+      #splash .sp-eyes {
+        animation: sp-blink 3.4s ease-in-out 1.6s infinite;
       }
       #splash .sp-bell-in {
         animation: sp-bell-in 0.75s cubic-bezier(0.3, 0.7, 0.3, 1) 0.12s both;
@@ -106,8 +116,11 @@
       #splash .sp-bell {
         animation: sp-bell 1.5s ease-in-out 1.3s infinite;
       }
-      #splash .sp-spark {
-        animation: sp-spark 0.55s ease-out 0.72s both;
+      #splash .sp-star-in {
+        animation: sp-star-in 0.5s cubic-bezier(0.3, 1.5, 0.5, 1) 0.72s both;
+      }
+      #splash .sp-star {
+        animation: sp-star 1.8s ease-in-out 1.3s infinite;
       }
       #splash .sp-name {
         display: flex;
@@ -152,7 +165,7 @@
         inset: 0;
         width: 45%;
         border-radius: 2px;
-        background: linear-gradient(90deg, #1fa06b, #f07a2b);
+        background: linear-gradient(90deg, var(--sp-mint), var(--sp-peach));
         animation: sp-sweep 1.15s cubic-bezier(0.45, 0, 0.55, 1) 1s infinite;
       }
       @keyframes sp-drift {
@@ -165,10 +178,33 @@
           stroke-dashoffset: 104;
         }
       }
-      @keyframes sp-coin-in {
-        from {
+      @keyframes sp-book-in {
+        0% {
           opacity: 0;
-          transform: translateX(-90px) rotate(-420deg);
+          transform: translateX(-90px) rotate(-22deg);
+        }
+        65% {
+          opacity: 1;
+          transform: translateX(5px) rotate(4deg);
+        }
+      }
+      @keyframes sp-book {
+        0%,
+        100% {
+          transform: translateY(0) rotate(0deg);
+        }
+        50% {
+          transform: translateY(-5px) rotate(-2deg);
+        }
+      }
+      @keyframes sp-blink {
+        0%,
+        6%,
+        100% {
+          transform: scaleY(1);
+        }
+        3% {
+          transform: scaleY(0.1);
         }
       }
       @keyframes sp-bell-in {
@@ -203,17 +239,19 @@
           transform: translateY(-13px) rotate(-7deg);
         }
       }
-      @keyframes sp-spark {
-        0% {
+      @keyframes sp-star-in {
+        from {
           opacity: 0;
-          transform: scale(0.2);
+          transform: scale(0) rotate(-45deg);
         }
-        45% {
-          opacity: 1;
-        }
+      }
+      @keyframes sp-star {
+        0%,
         100% {
-          opacity: 0;
-          transform: scale(1.35);
+          transform: scale(1);
+        }
+        50% {
+          transform: scale(0.72);
         }
       }
       @keyframes sp-rise {
@@ -240,9 +278,6 @@
         #splash .sp-bar::after {
           animation: none !important;
         }
-        #splash .sp-spark {
-          opacity: 0;
-        }
       }
     </style>
   </head>
@@ -253,22 +288,46 @@
       <div class="sp-glow sp-glow--b"></div>
       <div class="sp-stage">
         <svg viewBox="0 0 176 110" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path class="sp-floor" d="M36 98h104" stroke="currentColor" stroke-opacity="0.14" stroke-width="3" />
-          <g class="sp-spark" stroke="#F2A600" stroke-width="3.2">
-            <path d="M88 30V20M77 35l-7-7M99 35l7-7" />
-          </g>
-          <g class="sp-coin-in">
-            <g class="sp-coin" stroke="#1FA06B" stroke-width="5">
-              <circle cx="58" cy="68" r="23" fill="#1FA06B" fill-opacity="0.16" />
-              <path d="M47 60l4.4 16 6.6-16 6.6 16 4.4-16M46 68h24" stroke-width="3.8" />
+          <path class="sp-floor" d="M36 104h104" stroke="currentColor" stroke-opacity="0.14" stroke-width="3" />
+          <!-- 공책: 파란 표지, 왼쪽 고리, 얼굴, 오른쪽 색인표, 위의 동전 -->
+          <g class="sp-book-in">
+            <g class="sp-book">
+              <rect x="91" y="40" width="8" height="14" rx="2.5" fill="#E5574F" />
+              <rect x="91" y="57" width="8" height="14" rx="2.5" fill="#F4B63F" />
+              <rect x="38" y="30" width="56" height="68" rx="7" fill="#4F8FD0" />
+              <rect x="46" y="30" width="48" height="68" rx="6" fill="#6AA6E0" />
+              <g stroke="#AEB6C2" stroke-width="2.6">
+                <path d="M43 41h-8a3.6 3.6 0 0 0 0 6.4h8M43 57h-8a3.6 3.6 0 0 0 0 6.4h8M43 73h-8a3.6 3.6 0 0 0 0 6.4h8" />
+              </g>
+              <rect x="52" y="43" width="35" height="25" rx="5" fill="#FFFFFF" />
+              <g class="sp-eyes" fill="#2B2F36">
+                <circle cx="61.5" cy="53" r="2.4" />
+                <circle cx="77.5" cy="53" r="2.4" />
+              </g>
+              <path d="M65.5 57.5q4 4 8 0" stroke="#2B2F36" stroke-width="2" />
+              <ellipse cx="57" cy="59" rx="2.8" ry="1.7" fill="#F5A3B5" />
+              <ellipse cx="82" cy="59" rx="2.8" ry="1.7" fill="#F5A3B5" />
+              <g class="sp-coin">
+                <circle cx="80" cy="29" r="9.5" fill="#F2B632" stroke="#D9982A" stroke-width="2" />
+                <path d="M75.8 26l1.7 6.2 2.5-6.2 2.5 6.2 1.7-6.2M75 29.2h10" stroke="#A86F12" stroke-width="1.6" />
+              </g>
             </g>
           </g>
-          <g class="sp-bell-in">
-            <g class="sp-bell" stroke="#F07A2B" stroke-width="5">
-              <path d="M106 68h26" />
-              <rect x="97" y="54" width="9" height="28" rx="3.5" fill="#F07A2B" fill-opacity="0.16" />
-              <rect x="132" y="54" width="9" height="28" rx="3.5" fill="#F07A2B" fill-opacity="0.16" />
-              <path d="M91 61v14M147 61v14" />
+          <!-- 반짝임 -->
+          <g class="sp-star-in">
+            <path class="sp-star" d="M114 14c1.3 6.6 3.2 8.5 9.8 9.8-6.6 1.3-8.5 3.2-9.8 9.8-1.3-6.6-3.2-8.5-9.8-9.8 6.6-1.3 8.5-3.2 9.8-9.8z" fill="#F7C948" />
+          </g>
+          <!-- 덤벨: 공책 앞에 비스듬히 -->
+          <g transform="translate(118 76) rotate(-26)">
+            <g class="sp-bell-in">
+              <g class="sp-bell">
+                <rect x="-17" y="-3" width="34" height="6" rx="2" fill="#B9C0CA" />
+                <rect x="-25" y="-13" width="9" height="26" rx="3.5" fill="#4B5058" />
+                <rect x="16" y="-13" width="9" height="26" rx="3.5" fill="#4B5058" />
+                <rect x="-31" y="-9.5" width="6" height="19" rx="2.5" fill="#383C43" />
+                <rect x="25" y="-9.5" width="6" height="19" rx="2.5" fill="#383C43" />
+                <path d="M-22.5 -8v7M18.5 -8v7" stroke="#7B828C" stroke-width="1.8" />
+              </g>
             </g>
           </g>
         </svg>

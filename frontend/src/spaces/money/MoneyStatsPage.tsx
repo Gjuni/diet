@@ -78,7 +78,7 @@ export function MoneyStatsPage() {
                     ariaLabel={`잔액 추이. 기간 끝 잔액 ${fmtKRW(s.totals.balance)}`}
                     labels={s.series.map((p) => longLabel(p, s.bucket))}
                     tickLabels={s.series.map((p) => shortLabel(p, s.bucket))}
-                    series={[{ name: '잔액', color: 'var(--color-money)', values: s.series.map((p) => p.balance) }]}
+                    series={[{ name: '잔액', color: 'var(--color-money-line)', values: s.series.map((p) => p.balance) }]}
                     format={fmtKRW}
                     tickFormat={fmtKRWShort}
                     includeZero

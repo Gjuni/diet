@@ -60,7 +60,7 @@ function WeightSection() {
       <ChartFrame
         title="체중"
         legend={[
-          { name: '체중', color: 'var(--color-fit)' },
+          { name: '체중', color: 'var(--color-fit-line)' },
           { name: '7일 평균', color: 'var(--color-text-sub)' },
         ]}
         table={{ head: ['날짜', '체중', '7일 평균'], rows: (w?.points ?? []).map((p) => [formatDateKo(p.date), kg(p.weight_kg), kg(p.ma7)]) }}
@@ -74,7 +74,7 @@ function WeightSection() {
               ariaLabel={w.latest_weight_kg === null ? '체중 기록이 없습니다' : `체중 변화. 최근 체중 ${kg(w.latest_weight_kg)}`}
               labels={w.points.map((p) => formatDateShort(p.date))}
               series={[
-                { name: '체중', color: 'var(--color-fit)', values: w.points.map((p) => p.weight_kg) },
+                { name: '체중', color: 'var(--color-fit-line)', values: w.points.map((p) => p.weight_kg) },
                 { name: '7일 평균', color: 'var(--color-text-sub)', values: w.points.map((p) => p.ma7), quiet: true },
               ]}
               format={kg}
@@ -113,7 +113,7 @@ function WeeklyCaloriesSection() {
             <BarChart
               ariaLabel={`이번 주 요일별 섭취 칼로리. 합계 ${n0(c.total_kcal)} kcal`}
               groups={c.days.map((d) => ({ label: d.weekday, title: `${formatDateKo(d.date)}`, values: [d.kcal], muted: d.is_future }))}
-              series={[{ name: '섭취', color: 'var(--color-fit)' }]}
+              series={[{ name: '섭취', color: 'var(--color-fit-line)' }]}
               format={(v) => n0(v)}
               refLine={c.target_kcal ? { value: c.target_kcal, label: `목표 ${n0(c.target_kcal)}` } : null}
             />
