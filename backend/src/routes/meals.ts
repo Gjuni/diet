@@ -120,7 +120,7 @@ mealsRouter.post('/analyze', analyzeLimiter, upload.single('image'), async (req,
     let job = await jobs.submit(userId, file.buffer, mimeType);
     const wait = Math.min(25, Math.max(0, Number(req.query.wait) || 0));
     if (wait > 0 && !FINAL_JOB_STATUS.has(job.status)) {
-      job = { ...(await jobs.waitFor(userId, job.id, wait * 1000)), deduplicated: job.deduplicated };
+      job = await jobs.waitFor(userId, job.id, wait * 1000);
     }
     res.status(FINAL_JOB_STATUS.has(job.status) ? 200 : 202).json({ job });
   } finally {

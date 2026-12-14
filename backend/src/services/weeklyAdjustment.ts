@@ -5,14 +5,14 @@ import { pool, query, queryOne, type Db } from '../db.js';
 import { minTargetKcal, round1, type MacroRatio } from '../lib/nutrition.js';
 import { addDays, ageOn, clock, kstStartOfDay, todayKst, weekStartOf } from '../lib/time.js';
 import { applyAdjustmentGuards, guardNotesText, type GuardNote } from './adjustmentGuard.js';
-import { coachSystemPrompt, GeminiError, generateJson, getCoachKeyPool, type GeminiDeps } from './gemini.js';
+import { coachSystemPrompt, GeminiError, generateJson, getCoachKeyPool } from './gemini.js';
 import { collectFacts, GUIDELINE_FACTS, ungroundedNumbers, withFacts } from './grounding.js';
-import { energyOf, ratioOf, type ProfileRow } from './profileService.js';
+import { energyOf, getLatestWeight, getProfile, ratioOf, type ProfileRow } from './profileService.js';
 import { mean } from './statsCalc.js';
 import { workoutDailySums } from './workoutService.js';
 
 // -----------------------------------------------------------------------------
-// AI 입력 만들기 (최근 4주 = 이번 주 월요일 직전 28일)
+// AI 입력 만들기 (최근 2주 = 이번 주 월요일 직전 14일)
 // -----------------------------------------------------------------------------
 export interface WeeklyInput {
   week_start: string;
@@ -84,7 +84,7 @@ const r1 = (v: number | null) => (v === null ? null : round1(v));
 export const RECORD_WEEKS = 2;
 
 export async function buildWeeklyInput(db: Db, userId: string, weekStart: string): Promise<WeeklyInput | null> {
-  const profile = await queryOne<ProfileRow>(db, `SELECT * FROM user_profiles WHERE user_id = $1`, [userId]);
+  const profile = await getProfile(db, userId);
   if (!profile) return null;
   const from = addDays(weekStart, -7 * RECORD_WEEKS);
   const to = addDays(weekStart, -1);
@@ -178,13 +178,7 @@ export async function buildWeeklyInput(db: Db, userId: string, weekStart: string
 
   const today = todayKst(clock.now());
   const latestWeight = [...daily].reverse().find((d) => d.weight_kg !== null)?.weight_kg ?? null;
-  const fallbackWeight = await queryOne<{ weight_kg: number }>(
-    db,
-    `SELECT weight_kg FROM daily_logs WHERE user_id = $1 AND weight_kg IS NOT NULL AND local_date <= $2
-      ORDER BY local_date DESC LIMIT 1`,
-    [userId, today],
-  );
-  const currentWeight = latestWeight ?? fallbackWeight?.weight_kg ?? profile.start_weight_kg;
+  const currentWeight = latestWeight ?? (await getLatestWeight(db, userId, today)) ?? profile.start_weight_kg;
   const age = ageOn(profile.birth_date, today);
   const energy = energyOf(profile, currentWeight, today);
   const recentAdjustments = await query<{ week_start: string; adjustment_kcal: number; status: string }>(
@@ -284,14 +278,14 @@ export async function processUserWeekly(
   client: pg.PoolClient,
   userId: string,
   weekStart: string,
-  opts: { deps?: GeminiDeps; finalAttempt?: boolean } = {},
+  opts: { finalAttempt?: boolean } = {},
 ): Promise<ProcessOutcome> {
   const input = await buildWeeklyInput(client, userId, weekStart);
   if (!input) return 'skipped';
 
   // 주간 조정은 코치의 일이다: 코치용 키 풀과 모델(추론 수준 high), 코치의 원칙 위에서 판단한다
   const coach = config.gemini.coach;
-  const pool_ = opts.deps?.pool ?? getCoachKeyPool();
+  const pool_ = getCoachKeyPool();
   let ai: AiWeekly | null = null;
   let errorCode: string | null = null;
   let attempts = 0;
@@ -326,7 +320,7 @@ ${JSON.stringify(input)}`,
             ],
             responseSchema: WEEKLY_RESPONSE_SCHEMA as unknown as Record<string, unknown>,
           },
-          { ...opts.deps, pool: pool_ },
+          { pool: pool_ },
         );
         attempts += r.attempts;
         tokensIn = (tokensIn ?? 0) + (r.tokensIn ?? 0);
@@ -362,7 +356,6 @@ ${JSON.stringify(input)}`,
     let notes: GuardNote[];
     let adjustment = 0;
     let newTarget = p.target_kcal;
-    let ratio = prevRatio;
     if (ai) {
       const g = applyAdjustmentGuards({
         prevTargetKcal: p.target_kcal,
@@ -371,19 +364,17 @@ ${JSON.stringify(input)}`,
         sex: p.sex,
         bmr,
         missingDaysLastWeek: input.missing_days_last_week,
-        prevMacroRatio: prevRatio,
         // 사용자가 정한 주간 감량 폭보다 많이 줄이지 않는다 (입력을 만든 뒤 바꿨을 수 있으니 최신 값으로)
         maxReductionKcal: p.weekly_reduction_kcal,
       });
       status = 'applied';
       adjustment = g.adjustmentKcal;
       newTarget = g.newTargetKcal;
-      ratio = g.macroRatio;
       notes = g.notes;
       // 설명 문장의 숫자가 기록에도 없고 확정된 목표와도 다르면(안전장치가 값을 바꿨거나 지어낸 숫자) 그 문장은 쓰지 않는다
       const facts = withFacts(
         collectFacts(input),
-        { kcal: [p.target_kcal, g.newTargetKcal, g.adjustmentKcal, g.minTargetKcal, p.weekly_reduction_kcal], '%': Object.values(g.macroRatio) },
+        { kcal: [p.target_kcal, g.newTargetKcal, g.adjustmentKcal, g.minTargetKcal, p.weekly_reduction_kcal], '%': Object.values(prevRatio) },
         GUIDELINE_FACTS,
       );
       const bad = ungroundedNumbers(ai.reason, facts);
@@ -412,7 +403,7 @@ ${JSON.stringify(input)}`,
         newTarget,
         ai ? Math.round(ai.adjustment_kcal) : null,
         JSON.stringify(prevRatio),
-        JSON.stringify(ratio),
+        JSON.stringify(prevRatio), // 탄단지 비율은 사용자가 정한 값이다. 주간 조정은 칼로리만 바꾼다
         reason,
         ai?.confidence ?? null,
         status,
@@ -423,12 +414,7 @@ ${JSON.stringify(input)}`,
     );
     if (!inserted) return 'skipped' as const; // 이미 처리됨 (중복 실행)
     if (status === 'applied') {
-      await query(
-        client,
-        `UPDATE user_profiles SET target_kcal = $2, target_carbs_pct = $3, target_protein_pct = $4, target_fat_pct = $5
-          WHERE user_id = $1`,
-        [userId, newTarget, ratio.carbs, ratio.protein, ratio.fat],
-      );
+      await query(client, `UPDATE user_profiles SET target_kcal = $2 WHERE user_id = $1`, [userId, newTarget]);
     }
     return status;
   });
@@ -469,12 +455,10 @@ export interface WeeklyRunSummary {
  *  - 키가 모두 소진/혼잡하면 남은 사용자는 "미룸(deferred)" → 같은 날 재시도 배치에서 처리.
  *    마지막 실행(finalAttempt)에서도 실패하면 조정 0 으로 기록한다.
  */
-export async function runWeeklyAdjustments(
-  opts: { now?: Date; deps?: GeminiDeps; finalAttempt?: boolean } = {},
-): Promise<WeeklyRunSummary> {
-  const now = opts.now ?? clock.now();
+export async function runWeeklyAdjustments(opts: { finalAttempt?: boolean } = {}): Promise<WeeklyRunSummary> {
+  const now = clock.now();
   const weekStart = weekStartOf(todayKst(now));
-  const keyPool = opts.deps?.pool ?? getCoachKeyPool();
+  const keyPool = getCoachKeyPool();
   const summary: WeeklyRunSummary = {
     week_start: weekStart,
     locked: false,
@@ -523,7 +507,7 @@ export async function runWeeklyAdjustments(
           while (!stop && queue.length > 0) {
             const userId = queue.shift()!;
             try {
-              const r = await processUserWeekly(client, userId, weekStart, { deps: opts.deps, finalAttempt: opts.finalAttempt });
+              const r = await processUserWeekly(client, userId, weekStart, { finalAttempt: opts.finalAttempt });
               summary[r] += 1;
               if (r === 'deferred' && !opts.finalAttempt && keyPool.isExhausted('batch')) {
                 // 오늘 쓸 수 있는 키가 없다 → 나머지도 미루고 종료

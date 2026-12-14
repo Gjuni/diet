@@ -15,7 +15,7 @@ export function Card({ title, action, flush, className, children, ...rest }: Car
   return (
     <section className={['card', flush && 'card--flush', className].filter(Boolean).join(' ')} {...rest}>
       {(title || action) && (
-        <div className="card__head" style={flush ? { padding: 'var(--space-4) var(--space-4) 0' } : undefined}>
+        <div className="card__head">
           {title ? <h2>{title}</h2> : <span />}
           {action}
         </div>

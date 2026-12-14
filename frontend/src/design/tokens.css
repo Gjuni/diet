@@ -9,8 +9,11 @@
  *    - on-accent: 같은 이유로 대표색 면 위의 글자는 흰색이 아니라 잉크색이다.
  *    - *-line: 대표색(파스텔)은 면을 칠하는 색이라 흰 바탕의 가는 선·막대·차트 선으로는 흐리다.
  *              선·진행 막대·차트에는 같은 색상의 중간 단계(면 위에서 3:1 이상)를 쓴다.
+ *    - outline: 면(카드·상단 바·하단 탭)의 가장자리 선. 면 안의 가는 구분선(border)보다 한 단 진하다.
+ *              밝은 테마에서는 면보다 어두운 선, 어두운 테마에서는 반대로 면보다 밝은 선이다.
  *    대비는 `npm run check:contrast` 가 계산해서 검사한다.
- * 3) 현재 공간에 따라 --color-accent 가 바뀐다 → 같은 컴포넌트가 공간 색을 따라간다.
+ * 3) 바탕은 새하얀 색이 아니라 크림색이다 (눈이 부시다는 의견 → 바탕은 베이지, 면은 따뜻한 흰색, 글자는 따뜻한 먹색).
+ * 4) 현재 공간에 따라 --color-accent 가 바뀐다 → 같은 컴포넌트가 공간 색을 따라간다.
  */
 :root {
   /* ---- 명세 토큰 ---- */
@@ -18,11 +21,11 @@
   --color-fit: #FFC09C; /* 파스텔 살구 (전: #F07A2B) */
   --color-income: #5590EE; /* 부드러운 파랑 (전: #2E7CF6) */
   --color-expense: #E8666A; /* 부드러운 빨강 (전: #E5484D) */
-  --color-bg: #F7F8FA;
-  --color-surface: #FFFFFF;
-  --color-text: #1A1D21;
-  --color-text-sub: #6B7280;
-  --color-border: #E5E7EB;
+  --color-bg: #F3EEE4; /* 크림 (전: #F7F8FA) */
+  --color-surface: #FDFBF6; /* 따뜻한 흰색 (전: #FFFFFF) */
+  --color-text: #24211C;
+  --color-text-sub: #6A6457;
+  --color-border: #E3DACA;
   --radius-sm: 8px;
   --radius-md: 12px;
   --radius-lg: 20px;
@@ -37,23 +40,29 @@
   --font-num: 28px;
 
   /* ---- 파생 토큰 ---- */
-  --color-money-ink: #0E7A4E;
-  --color-fit-ink: #A8490C;
-  --color-money-line: #3A9C76;
-  --color-fit-line: #DB7236;
+  --color-outline: #CFC5B3;
+  --color-money-ink: #0C7449;
+  --color-fit-ink: #A3460A;
+  --color-money-line: #36956F;
+  --color-fit-line: #D4692C;
   --color-income-ink: #1D5FD1;
   --color-expense-ink: #C9292F;
-  --color-money-weak: #E2F3EA;
-  --color-fit-weak: #FDEADB;
-  --color-sunken: #EEF0F3;
-  --color-control-border: #858C97;
-  --color-scrim: rgba(26, 29, 33, 0.48);
-  --color-notice-bg: #FFF4D6;
+  --color-money-weak: #DAEFE1;
+  --color-fit-weak: #FBE3D0;
+  /* 공간에 들어가면 상단 바와 그 아래가 이 색으로 물든다 (어두운 테마에서는 한 단 가라앉힌 색) */
+  --color-money-wash: #DAEFE1;
+  --color-fit-wash: #FBE3D0;
+  --color-sunken: #EAE4D7;
+  --color-control-border: #8B8372;
+  --color-scrim: rgba(36, 33, 28, 0.48);
+  --color-notice-bg: #FBEDC2;
   --color-notice-ink: #6B4A00;
-  --shadow-raised: 0 8px 28px rgba(26, 29, 33, 0.18);
+  --shadow-raised: 0 8px 28px rgba(36, 33, 28, 0.18);
 
   /* 핏 달력의 "체중 잰 날" 표시: 운동한 날(주황 계열)과 색각 이상에서도 구분되는 보라 */
   --color-mark-weight: #6A4CE2;
+  /* 짠 달력의 "고정 지출이 있는 날" 점: 수입(파랑)·지출(빨강) 숫자와 겹치지 않는 보라 */
+  --color-mark-fixed: #6A4CE2;
 
   /*
    * 끼니 색: 하루 동안 하늘이 바뀌는 순서로 정했다 → 색만 봐도 어느 끼니인지 짐작된다.
@@ -62,7 +71,7 @@
    */
   --slot-breakfast-bg: #FFF1C9;
   --slot-breakfast-ink: #7A5200;
-  --slot-breakfast-line: #B97F00;
+  --slot-breakfast-line: #B57C00;
   --slot-lunch-bg: #DCEEFB;
   --slot-lunch-ink: #1F5F99;
   --slot-lunch-line: #2E8FD8;
@@ -89,6 +98,7 @@
   --color-accent-ink: var(--color-text);
   --color-accent-line: var(--color-text);
   --color-accent-weak: var(--color-sunken);
+  --color-accent-wash: var(--color-bg);
   --color-on-accent: #FFFFFF;
 
   /* 차트 범주색: 색각 이상에서도 이웃 조각이 구분되는 순서로 검증한 6색 (수입 파랑·지출 빨강과 겹치지 않게 선택) */
@@ -98,9 +108,9 @@
   --chart-4: #EE7FAC;
   --chart-5: #008A17;
   --chart-6: #6A4CE2;
-  --chart-other: #9AA1AC;
-  --chart-grid: #E7E9ED;
-  --chart-axis: #C2C7CF;
+  --chart-other: #A39C8E;
+  --chart-grid: #E6DFD1;
+  --chart-axis: #C6BDAC;
 
   color-scheme: light;
 }
@@ -110,6 +120,7 @@
   --color-accent-ink: var(--color-money-ink);
   --color-accent-line: var(--color-money-line);
   --color-accent-weak: var(--color-money-weak);
+  --color-accent-wash: var(--color-money-wash);
   --color-on-accent: #1A1D21;
 }
 
@@ -118,6 +129,7 @@
   --color-accent-ink: var(--color-fit-ink);
   --color-accent-line: var(--color-fit-line);
   --color-accent-weak: var(--color-fit-weak);
+  --color-accent-wash: var(--color-fit-wash);
   --color-on-accent: #1A1D21;
 }
 
@@ -130,7 +142,8 @@
   --color-surface: #1B1E22;
   --color-text: #F2F4F6;
   --color-text-sub: #A3ABB7;
-  --color-border: #2C3138;
+  --color-border: #2F343B;
+  --color-outline: #454C56;
 
   --color-money-ink: #4FD19C;
   --color-fit-ink: #FF9D5C;
@@ -140,6 +153,8 @@
   --color-expense-ink: #FF8388;
   --color-money-weak: #15322A;
   --color-fit-weak: #3B2414;
+  --color-money-wash: #12271F;
+  --color-fit-wash: #2B1C12;
   --color-sunken: #24282E;
   --color-control-border: #7A8390;
   --color-scrim: rgba(0, 0, 0, 0.6);
@@ -147,6 +162,7 @@
   --color-notice-ink: #FFD98A;
   --shadow-raised: 0 8px 28px rgba(0, 0, 0, 0.5);
   --color-mark-weight: #A99BF5;
+  --color-mark-fixed: #A99BF5;
   --slot-breakfast-bg: #3A2F12;
   --slot-breakfast-ink: #FFD98A;
   --slot-breakfast-line: #E0B040;

@@ -44,7 +44,6 @@ export interface ProfileInput {
   goal_weight_kg: number;
   activity_level: ActivityLevel;
   goal_type: GoalType;
-  macro_ratio?: MacroRatio;
 }
 
 export interface Metrics {
@@ -174,7 +173,7 @@ export async function upsertProfile(
 ): Promise<ProfileRow> {
   const existing = await queryOne<ProfileRow>(db, `SELECT * FROM user_profiles WHERE user_id = $1 FOR UPDATE`, [userId]);
   const latestWeight = existing ? await getLatestWeight(db, userId, opts.today) : null;
-  const ratio = input.macro_ratio ?? (existing ? ratioOf(existing) : { carbs: 40, protein: 30, fat: 30 });
+  const ratio = existing ? ratioOf(existing) : { carbs: 40, protein: 30, fat: 30 };
 
   let targetKcal = existing?.target_kcal;
   if (!existing || opts.recalculateTarget) {

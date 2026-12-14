@@ -458,7 +458,7 @@ export async function changePassword(
 
 // -----------------------------------------------------------------------------
 // 회원 탈퇴 (데이터 삭제)
-//  - 개인 기록(식사/체중/운동/가계부/프로필/조정 이력/AI 로그/토큰)은 모두 삭제한다.
+//  - 개인 기록(식사/체중/운동/가계부·고정 지출/프로필/조정 이력/AI 로그/토큰)은 모두 삭제한다.
 //  - users 행은 deleted_at 표시 + 이메일/닉네임/비밀번호를 무작위 값으로 덮어써 개인정보를 남기지 않는다.
 // -----------------------------------------------------------------------------
 export async function deleteAccount(userId: string, password: string): Promise<void> {
@@ -470,10 +470,11 @@ export async function deleteAccount(userId: string, password: string): Promise<v
   await withTransaction((db) => closeAccount(db, userId));
 }
 
-/** 계정의 기록을 모두 지운다 (식사·운동·가계부·체중·주간 조정·AI 사용 기록·가져오기 이력). 계정과 프로필은 건드리지 않는다 */
+/** 계정의 기록을 모두 지운다 (식사·운동·가계부·고정 지출·체중·주간 조정·AI 사용 기록·가져오기 이력). 계정과 프로필은 건드리지 않는다 */
 export async function purgeUserRecords(db: Db, userId: string): Promise<void> {
   await query(db, `DELETE FROM meals WHERE user_id = $1`, [userId]);
   // 가계부·운동: 참조하는 쪽(기록 → 종목/카테고리)부터 지운다. 세트는 세션과 함께 지워진다(CASCADE).
+  await query(db, `DELETE FROM money.fixed_expenses WHERE user_id = $1`, [userId]);
   await query(db, `DELETE FROM money.records WHERE user_id = $1`, [userId]);
   await query(db, `DELETE FROM money.categories WHERE user_id = $1`, [userId]);
   await query(db, `DELETE FROM workout_sessions WHERE user_id = $1`, [userId]);

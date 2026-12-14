@@ -12,8 +12,6 @@ import { BACKEND_ROOT } from '../config.js';
  */
 export interface FoodDbEntry {
   name: string;
-  /** 대표 이름 ("김밥_참치" 의 "김밥"). 이름과 같으면 null */
-  rep: string | null;
   group: string;
   /** 자료의 종류: 가정식(분석값) / 외식(분석값) / 외식(재료량으로 계산) / 급식(재료량으로 계산) / 업체가 낸 값 */
   origin: string;
@@ -73,6 +71,9 @@ function permutations<T>(list: T[]): T[][] {
   return list.flatMap((x, i) => permutations([...list.slice(0, i), ...list.slice(i + 1)]).map((rest) => [x, ...rest]));
 }
 
+/** 이름이 이만큼은 겹쳐야 후보로 올린다 */
+const MIN_SCORE = 0.4;
+
 const bigramsOf = (key: string) => {
   const set = new Set<string>();
   for (let i = 0; i < key.length - 1; i++) set.add(key.slice(i, i + 2));
@@ -126,7 +127,7 @@ export class FoodDb {
    * 이름이 비슷한 음식 (비슷한 순). 글자 두 개씩 묶어 겹치는 정도로 본다.
    * 같은 음식이라는 보장은 없다 — "소불고기"에 "불고기_돼지고기"가 나올 수 있다.
    */
-  candidates(name: string, limit = 6, minScore = 0.4): FoodDbEntry[] {
+  candidates(name: string, limit = 6): FoodDbEntry[] {
     const key = nameKey(name);
     if (key.length < 2) return [];
     const q = bigramsOf(key);
@@ -134,8 +135,8 @@ export class FoodDb {
     for (const it of this.items) {
       let score = Math.max(...it.bigrams.map((b) => dice(q, b)));
       // 한쪽 이름이 다른 쪽에 통째로 들어 있으면 (비빔밥 ⊂ 돌솥비빔밥) 후보로 올린다
-      if (it.keys.some((k) => (k.length >= 2 && key.includes(k)) || k.includes(key))) score = Math.max(score, 0.5) + 0.1;
-      if (score >= minScore) scored.push({ it, score });
+      if (it.keys.some((k) => key.includes(k) || k.includes(key))) score = Math.max(score, 0.5) + 0.1;
+      if (score >= MIN_SCORE) scored.push({ it, score });
     }
     scored.sort((a, b) => b.score - a.score || a.it.rank - b.it.rank || a.it.entry.name.length - b.it.entry.name.length);
     return scored.slice(0, limit).map((s) => s.it.entry);
@@ -152,7 +153,7 @@ export function getFoodDb(): FoodDb {
   const file = path.join(BACKEND_ROOT, 'data', 'foods.json');
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { foods: Row[] };
-    shared = new FoodDb(raw.foods.map(([name, rep, group, origin, kcal, carbs, protein, fat, serving_g]) => ({ name, rep, group, origin, kcal, carbs, protein, fat, serving_g })));
+    shared = new FoodDb(raw.foods.map(([name, , group, origin, kcal, carbs, protein, fat, serving_g]) => ({ name, group, origin, kcal, carbs, protein, fat, serving_g })));
   } catch (err) {
     console.warn(`[food-db] ${file} 을 읽지 못했습니다: ${(err as Error).message}`);
     shared = new FoodDb([]);

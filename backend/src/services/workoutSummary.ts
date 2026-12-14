@@ -1,8 +1,8 @@
-import { pool, query, queryOne, withTransaction } from '../db.js';
+import { isUniqueViolation, pool, query, queryOne, withTransaction } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { ageOn, clock, kstDateTime, toKstDate, todayKst } from '../lib/time.js';
 import type { Sex } from '../lib/nutrition.js';
-import { workoutCoach, type WorkoutIntensity } from './coach.js';
+import { workoutCoach } from './coach.js';
 import { getLatestWeight, getProfile } from './profileService.js';
 import { loadSessionsForDate } from './workoutService.js';
 
@@ -53,7 +53,7 @@ export async function startTimer(userId: string): Promise<ActiveTimer> {
     return { started_at: row!.started_at, local_date: row!.local_date };
   } catch (err) {
     // 진행 중인 타이머는 사용자당 하나 (부분 UNIQUE 인덱스)
-    if ((err as { code?: string })?.code === '23505') throw conflict('이미 운동 중이에요. 먼저 운동을 종료해 주세요.', 'TIMER_ACTIVE');
+    if (isUniqueViolation(err)) throw conflict('이미 운동 중이에요. 먼저 운동을 종료해 주세요.', 'TIMER_ACTIVE');
     throw err;
   }
 }
@@ -334,13 +334,10 @@ export interface WorkoutSummary {
   total_sets: number;
   volume_kg: number;
   kcal: number;
-  /** 예전 기록에만 값이 있다 (지금은 AI 가 강도를 정하지 않는다) */
-  intensity: WorkoutIntensity | null;
   /** 코치의 한마디 (없으면 null) */
   note: string | null;
   /** ai = 코치의 한마디가 있다, rule = 없다. 소모 칼로리는 어느 쪽이든 공식 값이다 */
   source: 'ai' | 'rule';
-  updated_at: Date;
 }
 
 interface SummaryRow {
@@ -349,13 +346,11 @@ interface SummaryRow {
   total_sets: number;
   volume_kg: number;
   kcal: number;
-  intensity: WorkoutIntensity | null;
   note: string | null;
   source: 'ai' | 'rule';
-  updated_at: Date;
 }
 
-const SUMMARY_COLUMNS = 'local_date, duration_sec, total_sets, volume_kg, kcal, intensity, note, source, updated_at';
+const SUMMARY_COLUMNS = 'local_date, duration_sec, total_sets, volume_kg, kcal, note, source';
 
 const serialize = (r: SummaryRow): WorkoutSummary => ({
   date: r.local_date,
@@ -363,10 +358,8 @@ const serialize = (r: SummaryRow): WorkoutSummary => ({
   total_sets: r.total_sets,
   volume_kg: r.volume_kg,
   kcal: r.kcal,
-  intensity: r.intensity,
   note: r.note,
   source: r.source,
-  updated_at: r.updated_at,
 });
 
 export async function getSummary(userId: string, date: string): Promise<WorkoutSummary | null> {
@@ -418,11 +411,11 @@ export async function summarizeDay(userId: string, date: string): Promise<Workou
 
   const row = await queryOne<SummaryRow>(
     pool,
-    `INSERT INTO workout_summaries (user_id, local_date, duration_sec, total_sets, volume_kg, kcal, kcal_rule, intensity, note, source)
-     VALUES ($1, $2, $3, $4, $5, $6, $6, NULL, $7, $8)
+    `INSERT INTO workout_summaries (user_id, local_date, duration_sec, total_sets, volume_kg, kcal, kcal_rule, note, source)
+     VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8)
      ON CONFLICT (user_id, local_date) DO UPDATE SET
        duration_sec = EXCLUDED.duration_sec, total_sets = EXCLUDED.total_sets, volume_kg = EXCLUDED.volume_kg,
-       kcal = EXCLUDED.kcal, kcal_rule = EXCLUDED.kcal_rule, intensity = EXCLUDED.intensity, note = EXCLUDED.note, source = EXCLUDED.source
+       kcal = EXCLUDED.kcal, kcal_rule = EXCLUDED.kcal_rule, note = EXCLUDED.note, source = EXCLUDED.source
      RETURNING ${SUMMARY_COLUMNS}`,
     [userId, date, durationSec, totals.sets, totals.volume_kg, burn.kcal, ai?.note ?? null, ai ? 'ai' : 'rule'],
   );

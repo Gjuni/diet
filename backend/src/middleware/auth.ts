@@ -14,8 +14,6 @@ function bearer(req: Request): string | null {
 
 interface AuthUserRow {
   id: string;
-  email: string;
-  nickname: string;
   token_version: number;
   deleted_at: Date | null;
 }
@@ -23,7 +21,7 @@ interface AuthUserRow {
 async function loadUser(userId: string, tokenVersion: number): Promise<AuthUserRow> {
   const user = await queryOne<AuthUserRow>(
     pool,
-    `SELECT id, email, nickname, token_version, deleted_at FROM users WHERE id = $1`,
+    `SELECT id, token_version, deleted_at FROM users WHERE id = $1`,
     [userId],
   );
   // tokenVersion 이 다르면 (모든 기기 로그아웃 / 비밀번호 변경) 기존 access token 은 즉시 무효
@@ -45,7 +43,7 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     throw unauthorized('인증 정보가 올바르지 않습니다.', 'TOKEN_INVALID');
   }
   const user = await loadUser(payload.userId, payload.tokenVersion);
-  req.auth = { userId: user.id, email: user.email, nickname: user.nickname };
+  req.auth = { userId: user.id };
   next();
 }
 

@@ -10,6 +10,7 @@ import {
   itemNutrition,
   isValidPer100,
   normalizePer100,
+  round1,
   type Category,
   type MacroTotals,
   type Per100g,
@@ -184,16 +185,15 @@ export interface LabelView {
   consistent: boolean;
 }
 
-const r1 = (v: number) => Math.round((v + Number.EPSILON) * 10) / 10;
 type RawColumn = NonNullable<RawLabel['per_serving']>;
 const okColumn = (c: RawLabel['per_serving']): c is RawColumn =>
   !!c && [c.carbs_g, c.protein_g, c.fat_g].every((v) => Number.isFinite(v) && v >= 0) && c.carbs_g + c.protein_g + c.fat_g > 0;
 const okGrams = (g: number | null | undefined): g is number => typeof g === 'number' && Number.isFinite(g) && g > 0 && g <= MAX_GRAMS;
 const viewColumn = (c: RawColumn): LabelColumn => ({
-  carbs_g: r1(c.carbs_g),
-  protein_g: r1(c.protein_g),
-  fat_g: r1(c.fat_g),
-  kcal: typeof c.kcal === 'number' && Number.isFinite(c.kcal) && c.kcal >= 0 ? r1(c.kcal) : null,
+  carbs_g: round1(c.carbs_g),
+  protein_g: round1(c.protein_g),
+  fat_g: round1(c.fat_g),
+  kcal: typeof c.kcal === 'number' && Number.isFinite(c.kcal) && c.kcal >= 0 ? round1(c.kcal) : null,
 });
 
 /**
@@ -258,10 +258,10 @@ export function resolveLabel(raw: RawLabel | null | undefined): { per100: Per100
   const options: LabelOption[] = [];
   if (servingG) {
     const name = raw.serving_name?.replace(/\s+/g, ' ').trim().slice(0, 12) || '1회 제공량';
-    options.push({ kind: 'serving', name, grams: r1(servingG), per_100g: servingP ?? fallback, printed: servingP ? serving : null });
+    options.push({ kind: 'serving', name, grams: round1(servingG), per_100g: servingP ?? fallback, printed: servingP ? serving : null });
   }
   if (totalG && (!servingG || Math.abs(totalG - servingG) > 0.05)) {
-    options.push({ kind: 'total', name: '총 내용량', grams: r1(totalG), per_100g: totalP ?? fallback, printed: totalP ? total : null });
+    options.push({ kind: 'total', name: '총 내용량', grams: round1(totalG), per_100g: totalP ?? fallback, printed: totalP ? total : null });
   }
 
   // 읽은 숫자끼리 대조
@@ -413,11 +413,6 @@ export interface FoodAnalysisRun {
   model: string;
 }
 
-/**
- * 음식 사진(또는 영양성분표 사진) 1장 분석 (DB 와 무관한 순수 실행부).
- *  - 키 풀 / 스트리밍 / failover / hedging 은 generateJson 이 담당
- *  - 응답 JSON 이 스키마·값 범위 검증에 실패하면 1회 더 요청 (그래도 실패하면 수동 입력 안내)
- */
 // -----------------------------------------------------------------------------
 // 음식 사진: 100g당 값을 식약처 자료에서 찾아 넣는다
 // -----------------------------------------------------------------------------
@@ -529,6 +524,11 @@ export async function fillFromFoodDb(
   return out;
 }
 
+/**
+ * 음식 사진(또는 영양성분표 사진) 1장 분석 (DB 와 무관한 순수 실행부).
+ *  - 키 풀 / 스트리밍 / failover / hedging 은 generateJson 이 담당
+ *  - 응답 JSON 이 스키마·값 범위 검증에 실패하면 1회 더 요청 (그래도 실패하면 수동 입력 안내)
+ */
 export async function runFoodAnalysis(
   image: Buffer,
   mimeType: string,

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useToast } from '../../design';
 import { captureVideoFrame } from '../../lib/image';
 
 /**
@@ -17,7 +18,7 @@ export function InAppCamera({
 }: {
   onCapture: (jpeg: Blob) => void;
   /** 카메라를 쓸 수 없을 때 (권한 거부/미지원) */
-  onFallback: (reason: string) => void;
+  onFallback: () => void;
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -25,6 +26,7 @@ export function InAppCamera({
   const [message, setMessage] = useState('');
   const [flash, setFlash] = useState(false);
   const [busy, setBusy] = useState(false);
+  const toast = useToast();
 
   useEffect(() => {
     let cancelled = false;
@@ -32,7 +34,7 @@ export function InAppCamera({
       if (!navigator.mediaDevices?.getUserMedia) {
         setState('error');
         setMessage('이 브라우저에서는 앱 안 카메라를 쓸 수 없어요. 앨범에서 고르거나 기본 카메라를 써 주세요.');
-        onFallback('unsupported');
+        onFallback();
         return;
       }
       try {
@@ -62,7 +64,7 @@ export function InAppCamera({
                 ? '카메라를 켜지 못했어요. 앨범에서 고르거나 기본 카메라를 써 주세요.'
                 : '카메라는 HTTPS 주소에서만 쓸 수 있어요.';
         setMessage(msg);
-        onFallback(name || 'error');
+        onFallback();
       }
     })();
     return () => {
@@ -87,7 +89,7 @@ export function InAppCamera({
       onCapture(blob);
     } catch {
       setBusy(false);
-      setMessage('촬영하지 못했어요. 다시 눌러 주세요.');
+      toast('촬영하지 못했어요. 다시 눌러 주세요.');
     }
   };
 

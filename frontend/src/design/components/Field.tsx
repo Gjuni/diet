@@ -59,13 +59,11 @@ export function Switch({
   description,
   checked,
   onChange,
-  disabled,
 }: {
   label: ReactNode;
   description?: ReactNode;
   checked: boolean;
   onChange: (checked: boolean) => void;
-  disabled?: boolean;
 }) {
   return (
     <label className="switch">
@@ -73,7 +71,7 @@ export function Switch({
         <span style={{ fontWeight: 500 }}>{label}</span>
         {description && <span className="small sub" style={{ display: 'block' }}>{description}</span>}
       </span>
-      <input type="checkbox" role="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <input type="checkbox" role="switch" checked={checked} onChange={(e) => onChange(e.target.checked)} />
     </label>
   );
 }

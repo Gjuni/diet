@@ -79,7 +79,6 @@ export interface TargetAdvice {
   message: string;
   /** ai = 코치가 쓴 추천, rule = 코치를 부를 수 없어 공식으로 계산한 추천 */
   source: 'ai' | 'rule';
-  basis: { bmr_kcal: number; tdee_kcal: number; bmr_source: 'input' | 'formula'; tdee_source: 'input' | 'formula'; min_target_kcal: number };
 }
 
 /** 코치가 끼니에 남긴 한마디. status 가 pending 이면 만드는 중 */
@@ -252,10 +251,8 @@ export interface AnalysisJob {
   id: string;
   status: JobStatus;
   queue_position: number | null;
-  image_purged: boolean;
   result: { is_food: boolean; items: AnalyzedItem[]; model: string } | null;
   error: { code: string; message: string; manual_entry_suggested: true } | null;
-  deduplicated?: boolean;
 }
 
 export interface WeightStats {
@@ -319,6 +316,16 @@ export interface MoneyCategory {
   name: string;
   color: string | null;
   sort_order: number;
+  /** "고정 지출" 카테고리 (지울 수 없다) */
+  is_fixed: boolean;
+}
+
+/** 고정 지출 항목: 매달 day 일에 amount 원 */
+export interface FixedExpense {
+  id: number;
+  name: string;
+  amount: number;
+  day: number;
 }
 
 export interface MoneyRecord {
@@ -357,6 +364,8 @@ export interface MoneyCalendarResponse {
   prev: MoneyTotals & { month: string };
   /** 이번 달을 볼 때만: 전월 1일 ~ 같은 일자까지의 합계 */
   prev_same_period: (MoneyTotals & { through: string }) | null;
+  /** 이 달에 고정 지출이 있는 날 (달력에 점으로 찍는다). 아직 오지 않은 날의 금액은 합계에 없다 */
+  fixed: Array<{ date: string; name: string }>;
 }
 
 export type StatRange = '1w' | '1m' | '3m' | '1y';
@@ -451,13 +460,10 @@ export interface WorkoutSummary {
   volume_kg: number;
   /** 소모 칼로리(순 소모) 추정치. 공식으로 계산한 값이다 */
   kcal: number;
-  /** 예전 기록에만 값이 있다 */
-  intensity: 'light' | 'moderate' | 'vigorous' | null;
   /** 코치의 한마디 */
   note: string | null;
   /** ai = 코치의 한마디가 있다, rule = 없다 */
   source: 'ai' | 'rule';
-  updated_at: string;
 }
 
 /** 그날의 소모 칼로리(순 소모)와 계산 내역. 내역의 합이 kcal 이다 */

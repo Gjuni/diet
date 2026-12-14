@@ -11,7 +11,7 @@ import { runWeeklyAdjustments } from '../services/weeklyAdjustment.js';
  *  - 월요일 23:05 KST: 마지막 실행 — 그래도 실패하면 조정 0 으로 기록
  *  - 매일 04:00 KST: 만료 토큰 / 오래된 분석 작업 기록 정리
  * 서버를 여러 대 띄워도 advisory lock + UNIQUE(user_id, week_start) 로 사용자당 1회만 반영된다.
- * 외부 cron 을 쓰려면 ENABLE_SCHEDULER=false 로 끄고 `npm run job:weekly:prod` 를 호출한다 (README).
+ * 외부 cron 을 쓰려면 ENABLE_SCHEDULER=false 로 끄고 `npm run job:weekly:prod` 를 호출한다.
  */
 export function startScheduler() {
   const weekly = (finalAttempt: boolean) => () => {

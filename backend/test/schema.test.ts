@@ -47,6 +47,8 @@ describe('db:init — 빈 DB', () => {
     );
     expect(tables.map((t) => t.name)).toEqual([
       'money.categories',
+      'money.fixed_expense_runs',
+      'money.fixed_expenses',
       'money.records',
       'public.ai_usage_logs',
       'public.daily_logs',

@@ -1,7 +1,5 @@
 export interface AuthContext {
   userId: string;
-  email: string;
-  nickname: string;
 }
 
 declare global {

@@ -19,8 +19,7 @@ export type RevokeReason =
   | 'logout'
   | 'logout_all'
   | 'reuse_detected'
-  | 'password_changed'
-  | 'account_deleted';
+  | 'password_changed';
 
 export interface RefreshTokenRecord {
   id: string;
@@ -96,7 +95,7 @@ export async function issueRefreshToken(
 }
 
 export type RotateResult =
-  | { status: 'rotated'; token: string; record: RefreshTokenRecord; previous: RefreshTokenRecord }
+  | { status: 'rotated'; token: string; record: RefreshTokenRecord }
   | { status: 'invalid' }
   | { status: 'expired'; userId: string }
   | { status: 'reuse_detected'; userId: string; familyId: string; revokedCount: number };
@@ -132,5 +131,5 @@ export async function rotateRefreshToken(
     maxFamilyDays,
   });
   await repo.markRotated(current.id, next.record.id, now);
-  return { status: 'rotated', token: next.token, record: next.record, previous: current };
+  return { status: 'rotated', token: next.token, record: next.record };
 }

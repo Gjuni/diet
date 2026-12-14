@@ -3,6 +3,7 @@ import { pool, queryOne } from '../db.js';
 import { clock, todayKst } from '../lib/time.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
 import { dayTotals } from '../services/mealService.js';
+import { syncFixedExpenses } from '../services/fixedExpenses.js';
 import { rangeTotals } from '../services/moneyService.js';
 import { loadSessionsForDate } from '../services/workoutService.js';
 
@@ -41,6 +42,8 @@ homeRouter.get('/today', async (req, res) => {
   const moneyEnabled = user?.money_enabled ?? true;
   let money: { today_income: number; today_expense: number; month_income: number; month_expense: number } | null = null;
   if (moneyEnabled) {
+    // 오늘이 날짜인 고정 지출은 먼저 지출로 기록한다 → 오늘 쓴 돈에 들어간다
+    await syncFixedExpenses(pool, userId, today);
     const [day, month] = await Promise.all([
       rangeTotals(pool, userId, today, today),
       rangeTotals(pool, userId, monthStart, today),

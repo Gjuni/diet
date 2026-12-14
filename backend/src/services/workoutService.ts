@@ -1,4 +1,4 @@
-import { query, queryOne, type Db } from '../db.js';
+import { isUniqueViolation, query, queryOne, type Db } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { toKstTime } from '../lib/time.js';
 import type { Measure } from './defaults.js';
@@ -8,7 +8,6 @@ import type { Measure } from './defaults.js';
  *  - 카테고리 > 종목 > 세션(종목 1회 수행) > 세트
  *  - 종목의 measure 가 세트에 적는 값을 정한다: weight_reps(무게×횟수) / reps(횟수) / duration(초)
  *  - 세션이 생긴 날은 하루 단위 운동 여부(daily_logs.exercised)를 자동으로 켜고, 마지막 세션이 사라지면 끈다.
- *    세션을 지워도 자동으로 끄지는 않는다 (사용자가 직접 끈다).
  */
 
 export const MAX_SETS = 50;
@@ -57,10 +56,6 @@ export interface SessionRow {
   exercise_deleted: boolean;
   category_id: number;
   category_name: string;
-}
-
-function isUniqueViolation(err: unknown): boolean {
-  return (err as { code?: string })?.code === '23505';
 }
 
 const round2 = (v: number) => Math.round(v * 100) / 100;
@@ -148,14 +143,14 @@ export async function createCategory(db: Db, userId: string, name: string) {
   }
 }
 
-export async function updateCategory(db: Db, userId: string, id: number, patch: { name?: string; sort_order?: number }) {
+export async function updateCategory(db: Db, userId: string, id: number, patch: { name: string }) {
   const current = await findOwnCategory(db, userId, id, true);
   if (!current || current.deleted_at) throw notFound('카테고리를 찾을 수 없습니다.');
   try {
     const row = await queryOne<WorkoutCategoryRow>(
       db,
-      `UPDATE workout_categories SET name = $2, sort_order = $3 WHERE id = $1 RETURNING id, name, sort_order, deleted_at`,
-      [id, patch.name ?? current.name, patch.sort_order ?? current.sort_order],
+      `UPDATE workout_categories SET name = $2 WHERE id = $1 RETURNING id, name, sort_order, deleted_at`,
+      [id, patch.name],
     );
     return { id: row!.id, name: row!.name, sort_order: row!.sort_order };
   } catch (err) {

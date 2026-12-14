@@ -3,7 +3,6 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useApi } from '../../api/hooks';
 import type { MoneyCategory, MoneyRecord } from '../../api/types';
 import { activeSlot, IconCalendar, IconChart, IconList, IconPlus, TabBar, useTabSwipe, type TabSlot } from '../../design';
-import { BrandLoading, useEntryHold } from '../../layout/BrandLoading';
 import { RecordSheet } from './RecordSheet';
 
 interface MoneyCtx {
@@ -70,12 +69,8 @@ export function MoneyLayout() {
     if (next && 'to' in next) navigate(next.to);
   });
 
-  // 짠으로 막 들어왔을 때만 잠깐 로딩 화면을 보여 준다 (그 사이 아래 화면은 자료를 받아 온다)
-  const entering = useEntryHold();
-
   return (
     <Ctx.Provider value={value}>
-      {entering && <BrandLoading label="짠을 여는 중" />}
       <div ref={swipe.pageRef} className="tabpage" {...swipe.pageProps}>
         <Outlet />
       </div>

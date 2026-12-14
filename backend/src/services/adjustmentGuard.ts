@@ -1,4 +1,4 @@
-import { minTargetKcal, type MacroRatio, type Sex } from '../lib/nutrition.js';
+import { minTargetKcal, type Sex } from '../lib/nutrition.js';
 
 /**
  * 주간 칼로리 조정 서버 안전장치 (AI 결과보다 항상 우선 적용)
@@ -8,7 +8,7 @@ import { minTargetKcal, type MacroRatio, type Sex } from '../lib/nutrition.js';
  *  3) 최소 목표 칼로리: 여성 1,200 / 남성 1,500 이상, 그리고 BMR 이상 (최소값이 조정 폭 제한보다 우선).
  *     사용자가 스스로 그보다 낮은 목표를 정해 둔 경우에는 끌어올리지는 않고, 더 내리지만 않는다.
  *  4) AI 호출 실패 → 이번 주 조정은 0
- *  5) 탄단지 비율은 정수, 각 10~70%, 합 100 일 때만 반영. 아니면 기존 비율 유지
+ *  탄단지 비율은 사용자가 설정에서 정한 값이다. 주간 조정은 칼로리만 바꾼다.
  */
 export const MAX_WEEKLY_STEP_KCAL = 250;
 export const LOW_DATA_MISSING_DAYS = 3;
@@ -32,7 +32,6 @@ export interface GuardInput {
   sex: Sex;
   bmr: number;
   missingDaysLastWeek: number;
-  prevMacroRatio: MacroRatio;
   /** 사용자가 정한 주간 감량 칼로리. 주면 이보다 많이 줄이지 않는다 (0 = 줄이지 않음) */
   maxReductionKcal?: number;
 }
@@ -40,7 +39,6 @@ export interface GuardInput {
 export interface GuardResult {
   adjustmentKcal: number;
   newTargetKcal: number;
-  macroRatio: MacroRatio;
   minTargetKcal: number;
   notes: GuardNote[];
 }
@@ -52,7 +50,7 @@ export function applyAdjustmentGuards(input: GuardInput): GuardResult {
   const prev = input.prevTargetKcal;
 
   if (input.aiAdjustmentKcal === null || !Number.isFinite(input.aiAdjustmentKcal)) {
-    return { adjustmentKcal: 0, newTargetKcal: prev, macroRatio: input.prevMacroRatio, minTargetKcal: floor, notes: ['ai_failed'] };
+    return { adjustmentKcal: 0, newTargetKcal: prev, minTargetKcal: floor, notes: ['ai_failed'] };
   }
 
   const notes: GuardNote[] = [];
@@ -94,8 +92,7 @@ export function applyAdjustmentGuards(input: GuardInput): GuardResult {
     notes.push('capped_maximum');
   }
 
-  // 탄단지 비율은 사용자가 설정에서 정한 값이다 → 주간 조정은 칼로리만 바꾸고 비율은 그대로 둔다
-  return { adjustmentKcal: target - prev, newTargetKcal: target, macroRatio: input.prevMacroRatio, minTargetKcal: floor, notes };
+  return { adjustmentKcal: target - prev, newTargetKcal: target, minTargetKcal: floor, notes };
 }
 
 /** 사용자에게 보여줄 안전장치 설명 */

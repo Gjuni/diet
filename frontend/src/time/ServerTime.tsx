@@ -12,8 +12,7 @@ import { kstDate, kstHour, kstTime } from '../lib/date';
 interface Ctx {
   today: string;
   nowMs: () => number;
-  nowKst: () => { date: string; time: string; hour: number };
-  resync: () => Promise<void>;
+  nowKst: () => { time: string; hour: number };
 }
 
 const TimeContext = createContext<Ctx | null>(null);
@@ -57,11 +56,10 @@ export function ServerTimeProvider({ children }: { children: ReactNode }) {
       nowMs,
       nowKst: () => {
         const ms = nowMs();
-        return { date: kstDate(ms), time: kstTime(ms), hour: kstHour(ms) };
+        return { time: kstTime(ms), hour: kstHour(ms) };
       },
-      resync,
     }),
-    [today, nowMs, resync],
+    [today, nowMs],
   );
   return <TimeContext.Provider value={value}>{children}</TimeContext.Provider>;
 }

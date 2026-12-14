@@ -57,6 +57,11 @@ export async function queryOne<T extends Row = Row>(db: Db, text: string, params
 }
 
 /** 트랜잭션 헬퍼. fn 이 throw 하면 ROLLBACK, 아니면 COMMIT. */
+/** 고유 제약(UNIQUE)을 어겨서 난 오류인지 */
+export function isUniqueViolation(err: unknown): boolean {
+  return (err as { code?: string })?.code === '23505';
+}
+
 export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {

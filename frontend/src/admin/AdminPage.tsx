@@ -20,13 +20,12 @@ interface Overview {
   server: {
     env: string;
     node: string;
-    platform: string;
     cpu_count: number;
     load_avg: number[];
     uptime_sec: number;
     app_uptime_sec: number;
     memory: { total_bytes: number; available_bytes: number; app_bytes: number };
-    disk: { path: string; total_bytes: number; free_bytes: number } | null;
+    disk: { total_bytes: number; free_bytes: number } | null;
   };
   db: {
     size_bytes: number | null;
@@ -35,11 +34,10 @@ interface Overview {
   };
   users: { total: number; pending: number; new_7d: number; closed: number; signup_requires_approval: boolean };
   ai: {
-    today: string;
     limits_per_user: { analyze: number; coach_target: number; coach_meal: number; coach_workout: number };
-    by_kind_today: Array<{ kind: string; label: string; requests: number; succeeded: number; failed: number; tokens_in: number; tokens_out: number; avg_latency_ms: number | null }>;
-    last_7_days: Array<{ date: string; requests: number; failed: number; tokens: number }>;
-    keys: Array<{ name: string; requests: number; successes: number; rate_limited: number; failures: number; tokens: number; exhausted: boolean }>;
+    by_kind_today: Array<{ kind: string; label: string; requests: number; failed: number; tokens_in: number; tokens_out: number; avg_latency_ms: number | null }>;
+    last_7_days: Array<{ date: string; requests: number }>;
+    keys: Array<{ name: string; requests: number; successes: number; rate_limited: number; failures: number; exhausted: boolean }>;
     recent_failures: Array<{ at: string; label: string; error_code: string | null }>;
     top_users_today: Array<{ email: string; requests: number }>;
   };

@@ -50,7 +50,6 @@ const exerciseName = z
   .min(1, { message: '종목 이름을 입력해 주세요.' })
   .max(30, { message: '종목 이름은 30자 이하여야 합니다.' });
 const measure = z.enum(['weight_reps', 'reps', 'duration'], { message: '측정 방식을 선택해 주세요.' });
-const sortOrder = z.number().int().min(0).max(10_000);
 const memo = z.string().trim().max(200, { message: '메모는 200자 이하여야 합니다.' }).nullable().optional();
 
 // 값의 범위는 종목의 측정 방식에 따라 서비스(normalizeSets)가 검증한다.
@@ -65,9 +64,7 @@ const setsSchema = z
   .max(MAX_SETS, { message: `세트는 ${MAX_SETS}개까지 입력할 수 있습니다.` });
 
 const createCategorySchema = z.object({ name: categoryName });
-const patchCategorySchema = z
-  .object({ name: categoryName.optional(), sort_order: sortOrder.optional() })
-  .refine((v) => Object.values(v).some((x) => x !== undefined), { message: '변경할 내용이 없습니다.' });
+const patchCategorySchema = z.object({ name: categoryName });
 
 const createExerciseSchema = z.object({ category_id: numericId, name: exerciseName, measure: measure.optional() });
 const patchExerciseSchema = z
@@ -179,7 +176,7 @@ workoutsRouter.delete('/exercises/:id', async (req, res) => {
  */
 workoutsRouter.get('/days/:date', async (req, res) => {
   const { userId } = getAuth(req);
-  const date = parseDateParam(req.params.date, { forbidFuture: true });
+  const date = parseDateParam(req.params.date);
   const [day, summary, timer] = await Promise.all([loadSessionsForDate(pool, userId, date), getSummary(userId, date), getActiveTimer(userId)]);
   // burn: 그날의 소모 칼로리와 계산 내역. 저장해 둔 값이 아니라 지금의 기록으로 계산한다 → 타이머를 쓰지 않아도, 기록을 고쳐도 바로 맞는다.
   const burn = await burnOf(userId, date, day.sessions);
@@ -217,7 +214,7 @@ workoutsRouter.delete('/timer', async (req, res) => {
 /** POST /api/workouts/days/:date/summary — 기록을 고친 뒤 그날의 운동 정리를 다시 계산한다 */
 workoutsRouter.post('/days/:date/summary', coachLimiter, async (req, res) => {
   const { userId } = getAuth(req);
-  const date = parseDateParam(req.params.date, { forbidFuture: true });
+  const date = parseDateParam(req.params.date);
   res.json({ date, summary: await summarizeDay(userId, date) });
 });
 
@@ -227,7 +224,7 @@ workoutsRouter.post('/days/:date/summary', coachLimiter, async (req, res) => {
  */
 workoutsRouter.put('/days/:date/duration', coachLimiter, async (req, res) => {
   const { userId } = getAuth(req);
-  const date = parseDateParam(req.params.date, { forbidFuture: true });
+  const date = parseDateParam(req.params.date);
   const maxMin = MAX_TIMER_SEC / 60;
   const body = parse(
     z.object({

@@ -5,8 +5,8 @@ import { IconChart, IconTable } from './Icons';
 export interface LegendItem {
   name: string;
   color: string;
-  /** line = 선, box = 막대·조각, dash = 기준선 */
-  shape?: 'line' | 'box' | 'dash';
+  /** line = 선, box = 막대·조각 */
+  shape?: 'line' | 'box';
 }
 
 export interface TableData {
@@ -77,7 +77,7 @@ export function ChartFrame({
               {legend.map((l) => (
                 <li key={l.name} className="legend__item">
                   <span
-                    className={`legend__key${l.shape === 'box' ? ' legend__key--box' : l.shape === 'dash' ? ' legend__key--dash' : ''}`}
+                    className={`legend__key${l.shape === 'box' ? ' legend__key--box' : ''}`}
                     style={{ ['--key' as string]: l.color }}
                     aria-hidden="true"
                   />

@@ -36,9 +36,10 @@ afterAll(async () => {
 });
 
 describe('가계부 카테고리', () => {
-  it('가입하면 기본 카테고리가 만들어진다 (수입 2, 지출 4, 색 포함)', () => {
+  it('가입하면 기본 카테고리가 만들어진다 (수입 2, 지출 4 + 고정 지출, 색 포함)', () => {
     expect(aliceCats.filter((c) => c.kind === 'income').map((c) => c.name)).toEqual(['용돈', '월급']);
-    expect(aliceCats.filter((c) => c.kind === 'expense').map((c) => c.name)).toEqual(['식비', '교통비', '쇼핑', '카페']);
+    // 고정 지출 카테고리는 가계부를 처음 읽을 때 함께 만들어진다 (지울 수 없다)
+    expect(aliceCats.filter((c) => c.kind === 'expense').map((c) => c.name)).toEqual(['식비', '교통비', '쇼핑', '카페', '고정 지출']);
     for (const c of aliceCats) expect(c.color).toMatch(/^#[0-9A-F]{6}$/);
   });
 

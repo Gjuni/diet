@@ -5,7 +5,7 @@ import { pool, query, queryOne } from '../db.js';
 import { HttpError, notFound, tooManyRequests } from '../lib/errors.js';
 import { clock, todayKst } from '../lib/time.js';
 import { aiFailure, aiFailureInfo, runFoodAnalysis, type FoodAnalysis } from './foodAnalysis.js';
-import { getKeyPool, type GeminiDeps } from './gemini.js';
+import { getKeyPool } from './gemini.js';
 import { TempImageStore } from './tempImageStore.js';
 
 /**
@@ -27,35 +27,23 @@ interface JobRow {
   id: string;
   user_id: string;
   status: JobStatus;
-  image_sha256: string;
-  image_bytes: number;
   image_mime: string;
-  image_purged_at: Date | null;
   result: (FoodAnalysis & { model: string }) | null;
   error_code: string | null;
   error_message: string | null;
   attempts: number;
-  created_at: Date;
-  started_at: Date | null;
-  finished_at: Date | null;
   expires_at: Date;
 }
 
-const COLUMNS = `id, user_id, status, image_sha256, image_bytes, image_mime, image_purged_at, result,
-  error_code, error_message, attempts, created_at, started_at, finished_at, expires_at`;
+const COLUMNS = `id, user_id, status, image_mime, result, error_code, error_message, attempts, expires_at`;
 
 export interface JobView {
   id: string;
   status: JobStatus;
-  created_at: Date;
-  expires_at: Date;
-  finished_at: Date | null;
   /** 대기열 순번 (1 = 다음 차례). 처리 중이거나 다른 서버가 맡은 작업이면 null */
   queue_position: number | null;
-  image_purged: boolean;
   result: (FoodAnalysis & { model: string }) | null;
   error: { code: string; message: string; manual_entry_suggested: true } | null;
-  deduplicated?: boolean;
 }
 
 interface FinishPatch {
@@ -75,21 +63,16 @@ export class AnalysisJobService {
   private readonly queue: string[] = [];
   private readonly running = new Map<string, AbortController>();
   private readonly events = new EventEmitter();
-  private readonly gemini: GeminiDeps;
-  private readonly concurrencyOverride?: number;
   private sweepTimer?: ReturnType<typeof setInterval>;
 
-  constructor(opts: { gemini?: GeminiDeps; concurrency?: number; store?: TempImageStore } = {}) {
-    this.store = opts.store ?? new TempImageStore(config.analysis.tmpDir || undefined);
-    this.gemini = opts.gemini ?? {};
-    this.concurrencyOverride = opts.concurrency;
+  constructor() {
+    this.store = new TempImageStore(config.analysis.tmpDir || undefined);
     this.events.setMaxListeners(0);
   }
 
   private get concurrency(): number {
-    if (this.concurrencyOverride) return this.concurrencyOverride;
     if (config.analysis.workerConcurrency > 0) return config.analysis.workerConcurrency;
-    const keys = (this.gemini.pool ?? getKeyPool()).size;
+    const keys = getKeyPool().size;
     return Math.min(12, Math.max(2, keys * config.gemini.maxConcurrencyPerKey));
   }
 
@@ -113,9 +96,9 @@ export class AnalysisJobService {
         ORDER BY created_at DESC LIMIT 1`,
       [userId, sha, new Date(now.getTime() - config.analysis.dedupWindowSec * 1000)],
     );
-    if (dup) return { ...this.view(dup), deduplicated: true };
+    if (dup) return this.view(dup);
 
-    const pool_ = this.gemini.pool ?? getKeyPool();
+    const pool_ = getKeyPool();
     if (pool_.size === 0) throw aiFailure('not_configured');
     if (pool_.isExhausted('interactive')) throw aiFailure('quota_exhausted');
 
@@ -164,11 +147,7 @@ export class AnalysisJobService {
     return {
       id: r.id,
       status: r.status,
-      created_at: r.created_at,
-      expires_at: r.expires_at,
-      finished_at: r.finished_at,
       queue_position: r.status === 'queued' && pos >= 0 ? pos + 1 : null,
-      image_purged: r.image_purged_at !== null,
       result: r.status === 'succeeded' ? r.result : null,
       error: failure
         ? { code: failure.code, message: r.error_message ?? failure.message, manual_entry_suggested: true }
@@ -271,7 +250,6 @@ export class AnalysisJobService {
       }
       const remaining = job.expires_at.getTime() - Date.now();
       const run = await runFoodAnalysis(image, job.image_mime, {
-        ...this.gemini,
         signal: ctrl.signal,
         deadlineMs: Math.min(config.gemini.timeoutMs, remaining),
       });
@@ -316,7 +294,7 @@ export class AnalysisJobService {
     await this.store.purge(id);
     const message = p.status === 'succeeded' || p.status === 'canceled' ? null : aiFailureInfo(p.errorCode ?? null).message;
     const now = clock.now();
-    const row = await queryOne<JobRow & { user_id: string }>(
+    const row = await queryOne<JobRow>(
       pool,
       `UPDATE food_analysis_jobs
           SET status = $2, result = $3, error_code = $4, error_message = $5,

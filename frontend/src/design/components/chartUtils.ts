@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 
 /** 눈금: 1·2·2.5·5 배수의 깔끔한 간격으로 lo~hi 를 덮는다. */
-export function niceTicks(lo: number, hi: number, count = 3): { min: number; max: number; ticks: number[] } {
+export function niceTicks(lo: number, hi: number): { min: number; max: number; ticks: number[] } {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) return { min: 0, max: 1, ticks: [0, 1] };
   if (hi <= lo) hi = lo + (Math.abs(lo) || 1);
-  const raw = (hi - lo) / count;
+  const raw = (hi - lo) / 3;
   const mag = 10 ** Math.floor(Math.log10(raw));
   const norm = raw / mag;
   const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10) * mag;
@@ -18,9 +18,9 @@ export function niceTicks(lo: number, hi: number, count = 3): { min: number; max
 }
 
 /** 컨테이너의 실제 픽셀 폭. SVG 를 이 폭으로 그려 글자가 늘어나거나 줄지 않게 한다. */
-export function useWidth<T extends HTMLElement>(initial = 320) {
+export function useWidth<T extends HTMLElement>() {
   const ref = useRef<T>(null);
-  const [width, setWidth] = useState(initial);
+  const [width, setWidth] = useState(320);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;

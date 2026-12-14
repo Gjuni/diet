@@ -80,11 +80,13 @@ export function DonutChart({
   );
 }
 
-/** 값이 큰 순서로 max-1 개를 남기고 나머지는 '기타'로 묶는다 (도넛 조각 6개 제한). */
-export function foldSegments(segments: DonutSegment[], max = 6, otherColor = 'var(--chart-other)'): DonutSegment[] {
+/** 도넛 조각은 6개까지: 값이 큰 순서로 5개를 남기고 나머지는 '기타'로 묶는다. */
+const MAX_SEGMENTS = 6;
+
+export function foldSegments(segments: DonutSegment[]): DonutSegment[] {
   const sorted = [...segments].filter((s) => s.value > 0).sort((a, b) => b.value - a.value);
-  if (sorted.length <= max) return sorted;
-  const head = sorted.slice(0, max - 1);
-  const rest = sorted.slice(max - 1);
-  return [...head, { name: `기타 ${rest.length}개`, value: rest.reduce((a, s) => a + s.value, 0), color: otherColor }];
+  if (sorted.length <= MAX_SEGMENTS) return sorted;
+  const head = sorted.slice(0, MAX_SEGMENTS - 1);
+  const rest = sorted.slice(MAX_SEGMENTS - 1);
+  return [...head, { name: `기타 ${rest.length}개`, value: rest.reduce((a, s) => a + s.value, 0), color: 'var(--chart-other)' }];
 }

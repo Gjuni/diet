@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { activeSlot, IconCalendar, IconCamera, IconChart, IconDumbbell, TabBar, useTabSwipe, type TabItem } from '../../design';
-import { BrandLoading, useEntryHold } from '../../layout/BrandLoading';
 
 interface FitCtx {
   /** 식사·운동·체중이 바뀔 때마다 1씩 늘어난다 → 화면들이 이 값을 보고 다시 불러온다 */
@@ -34,12 +33,9 @@ export function FitLayout() {
   const value = useMemo(() => ({ revision, changed }), [revision, changed]);
   const slot = activeSlot(TABS, pathname);
   const swipe = useTabSwipe(ORDER, slot, (to) => navigate(TABS[to]!.to));
-  // 핏으로 막 들어왔을 때만 잠깐 로딩 화면을 보여 준다 (그 사이 아래 화면은 자료를 받아 온다)
-  const entering = useEntryHold();
 
   return (
     <Ctx.Provider value={value}>
-      {entering && <BrandLoading label="핏을 여는 중" />}
       <div ref={swipe.pageRef} className="tabpage" {...swipe.pageProps}>
         <Outlet />
       </div>

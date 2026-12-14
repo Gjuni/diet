@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
 
 interface ToastItem {
   id: number;
@@ -22,9 +22,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     window.setTimeout(() => setItems((prev) => prev.filter((t) => t.id !== id)), 2800);
   }, []);
 
-  const value = useMemo(() => toast, [toast]);
   return (
-    <ToastContext.Provider value={value}>
+    <ToastContext.Provider value={toast}>
       {children}
       <div className="toast-region" role="status" aria-live="polite">
         {items.map((t) => (

@@ -21,7 +21,7 @@ const weightSchema = z.object({
  */
 daysRouter.get('/:date', async (req, res) => {
   const { userId } = getAuth(req);
-  const date = parseDateParam(req.params.date, { forbidFuture: true });
+  const date = parseDateParam(req.params.date);
   const today = todayKst(clock.now());
 
   const [log, meals, totals, profile] = await Promise.all([
@@ -57,7 +57,7 @@ daysRouter.get('/:date', async (req, res) => {
 /** PUT /api/days/:date/weight — 하루 1개 값, 다시 입력하면 덮어쓴다 (20~300kg, 소수 첫째 자리) */
 daysRouter.put('/:date/weight', async (req, res) => {
   const { userId } = getAuth(req);
-  const date = parseDateParam(req.params.date, { forbidFuture: true });
+  const date = parseDateParam(req.params.date);
   const body = parse(weightSchema, req.body);
   const row = await queryOne<{ exercised: boolean; weight_kg: number | null }>(
     pool,

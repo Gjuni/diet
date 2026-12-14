@@ -40,7 +40,6 @@ const profileSchema = z.object({
     message: '활동 수준을 선택해 주세요.',
   }),
   goal_type: z.enum(['lose', 'maintain', 'gain'], { message: '목표를 선택해 주세요.' }),
-  macro_ratio: macroRatio.optional(),
   recalculate_target: z.boolean().optional(),
 });
 

@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useApi } from '../../api/hooks';
 import type { MoneyCalendarResponse, MoneyRecordsResponse } from '../../api/types';
-import { Button, Calendar, Card, EmptyState, ErrorNotice, Loading, MonthNav, Row, Rows } from '../../design';
+import { Button, Calendar, Card, EmptyState, ErrorNotice, IconChevronRight, Loading, MonthNav, Row, Rows } from '../../design';
 import { formatDateLong, isValidDate, isValidMonth } from '../../lib/date';
 import { fmtKRW, fmtKRWShort, fmtKRWTiny, fmtSigned } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
@@ -30,6 +30,12 @@ export function MoneyCalendarPage() {
   const list = useApi<MoneyRecordsResponse>(`/money/records?month=${month}`, [revision, today]);
 
   const byDate = useMemo(() => new Map((cal.data?.days ?? []).map((d) => [d.date, d])), [cal.data]);
+  // 고정 지출이 있는 날: 달력에 점만 찍는다. 금액은 그날이 되어 지출로 기록되면 위의 합계와 그날 칸에 들어간다
+  const fixedByDate = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const f of cal.data?.fixed ?? []) m.set(f.date, [...(m.get(f.date) ?? []), f.name]);
+    return m;
+  }, [cal.data]);
 
   // 고른 날: 주소의 d → 이번 달이면 오늘 → 지난 달이면 기록이 있는 마지막 날
   const paramDate = params.get('d') ?? undefined;
@@ -69,20 +75,35 @@ export function MoneyCalendarPage() {
           onSelect={select}
           describe={(date) => {
             const d = byDate.get(date);
-            if (!d) return '기록 없음';
-            return [d.income > 0 && `수입 ${fmtKRW(d.income)}`, d.expense > 0 && `지출 ${fmtKRW(d.expense)}`].filter(Boolean).join(', ');
+            const names = fixedByDate.get(date);
+            const parts = [d && d.income > 0 && `수입 ${fmtKRW(d.income)}`, d && d.expense > 0 && `지출 ${fmtKRW(d.expense)}`, names && `고정 지출 ${names.join(', ')}`].filter(Boolean);
+            return parts.length ? parts.join(', ') : '기록 없음';
           }}
           renderCell={(date) => {
             const d = byDate.get(date);
-            if (!d) return null;
+            const isFixed = fixedByDate.has(date);
+            if (!d && !isFixed) return null;
             return (
               <>
-                {d.income > 0 && <span className="cal__line income">+{fmtKRWTiny(d.income)}</span>}
-                {d.expense > 0 && <span className="cal__line expense">−{fmtKRWTiny(d.expense)}</span>}
+                {d && d.income > 0 && <span className="cal__line income">+{fmtKRWTiny(d.income)}</span>}
+                {d && d.expense > 0 && <span className="cal__line expense">−{fmtKRWTiny(d.expense)}</span>}
+                {isFixed && <span className="cal__mark-fixed" />}
               </>
             );
           }}
+          describeFuture={(date) => {
+            const names = fixedByDate.get(date);
+            return names ? `고정 지출 ${names.join(', ')}` : null;
+          }}
+          renderFuture={(date) => (fixedByDate.has(date) ? <span className="cal__mark-fixed" /> : null)}
         />
+        <div className="legend-marks">
+          <Link to="/money/settings" className="legend-link">
+            <i className="cal__mark-fixed" aria-hidden="true" />
+            고정 지출
+            <IconChevronRight size={14} />
+          </Link>
+        </div>
       </Card>
 
       {selected && (

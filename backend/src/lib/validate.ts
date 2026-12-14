@@ -69,10 +69,10 @@ export const decimal1 = (min: number, max: number, label: string) =>
     .max(max, { message: `${label}은(는) ${max} 이하여야 합니다.` })
     .transform((v) => Math.round(v * 10) / 10);
 
-/** 경로의 :date 검증 + (쓰기 요청이면) 미래 날짜 거부(403) */
-export function parseDateParam(value: unknown, opts: { forbidFuture: boolean }): string {
+/** 경로의 :date 검증 + 미래 날짜 거부(403) */
+export function parseDateParam(value: unknown): string {
   if (!isValidDateString(value)) throw badRequest('날짜 형식이 올바르지 않습니다 (YYYY-MM-DD).');
-  if (opts.forbidFuture && isFutureDate(value, clock.now())) throw futureDateForbidden();
+  if (isFutureDate(value, clock.now())) throw futureDateForbidden();
   return value;
 }
 

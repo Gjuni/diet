@@ -1,20 +1,24 @@
 import { useEffect, useState } from 'react';
 
-/** 화면에 들어올 때 로딩 화면을 보여 주는 가장 짧은 시간 (그림이 번쩍하고 사라지지 않게) */
-const ENTRY_HOLD_MS = 500;
-
-/** 화면에 막 들어왔는지: 들어온 뒤 잠깐(0.5초) 동안 true. 대시보드·짠·핏으로 넘어올 때 로딩 화면을 보여 주는 데 쓴다 */
-export function useEntryHold(): boolean {
-  const [held, setHeld] = useState(true);
+/**
+ * 기다림이 길어질 때만 true (0.4초 넘게 걸릴 때).
+ * 로딩 화면은 일부러 보여 주지 않는다: 금방 오는 자료에는 나오지 않고, 정말 오래 걸릴 때만 나온다.
+ */
+export function useSlow(waiting: boolean, afterMs = 400): boolean {
+  const [slow, setSlow] = useState(false);
   useEffect(() => {
-    const t = window.setTimeout(() => setHeld(false), ENTRY_HOLD_MS);
+    if (!waiting) {
+      setSlow(false);
+      return;
+    }
+    const t = window.setTimeout(() => setSlow(true), afterMs);
     return () => window.clearTimeout(t);
-  }, []);
-  return held;
+  }, [waiting, afterMs]);
+  return waiting && slow;
 }
 
 /**
- * 간단한 로딩 화면: 시작 화면(index.html)의 공책과 덤벨을 작게, 글자 없이 쓴다. 화면 정가운데에 놓인다.
+ * 간단한 로딩 화면 (자료가 늦게 올 때만): 시작 화면(index.html)의 공책과 덤벨을 작게, 글자 없이 쓴다. 화면 정가운데에 놓인다.
  * 공책은 둥실거리고 덤벨은 들린다. 아래의 가는 막대가 흐른다. (움직임을 줄이도록 설정한 기기에서는 멈춘 그림)
  * 상단 바와 하단 탭은 가리지 않고, 그 사이의 내용만 덮는다.
  */

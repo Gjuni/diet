@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
 import { BrandLoading } from '../layout/BrandLoading';
 import { useAuth } from './AuthContext';
 
@@ -11,9 +11,8 @@ export function Splash() {
 /** 로그인 + 프로필이 있어야 들어갈 수 있는 화면 */
 export function RequireApp({ children }: { children: ReactNode }) {
   const { status, me } = useAuth();
-  const loc = useLocation();
   if (status === 'loading') return <Splash />;
-  if (status === 'anon') return <Navigate to="/login" replace state={{ from: loc.pathname }} />;
+  if (status === 'anon') return <Navigate to="/login" replace />;
   if (!me?.profile) return <Navigate to="/setup" replace />;
   return <>{children}</>;
 }

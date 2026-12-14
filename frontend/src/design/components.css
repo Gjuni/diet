@@ -28,6 +28,9 @@
 
 .btn--primary {
   background: var(--color-accent);
+  /* 파스텔 면이 크림 바탕에 묻히지 않게 같은 색상의 진한 가장자리를 두른다 */
+  border-color: var(--color-accent-line);
+  border-color: color-mix(in srgb, var(--color-accent-line) 55%, var(--color-accent));
   color: var(--color-on-accent);
   font-weight: 700;
 }
@@ -110,8 +113,25 @@
   gap: var(--space-3);
   padding: var(--space-4);
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
+  /* 가장자리 선: 끼니 카드(2px 색 선)보다 가늘고 옅게, 그래도 바탕과 또렷이 나뉘게 */
+  border: 1.5px solid var(--color-outline);
   border-radius: var(--radius-md);
+}
+
+/* 공간 이름표가 붙은 카드(대시보드의 짠·핏): 가장자리와 머리띠가 그 공간의 색을 띤다 */
+.card[data-space] {
+  border-color: color-mix(in srgb, var(--color-accent-line) 45%, var(--color-outline));
+}
+
+.card__band {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: calc(var(--space-4) * -1) calc(var(--space-4) * -1) 0;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border-radius: calc(var(--radius-md) - 1.5px) calc(var(--radius-md) - 1.5px) 0 0;
+  background: var(--color-accent-weak);
 }
 
 .card--flush {
@@ -248,6 +268,21 @@
   background: var(--dot, var(--chart-other));
 }
 
+/* 카테고리 표식: 그 카테고리 색을 옅게 깐 칸에 이름 첫 글자 (내역·카테고리 목록) */
+.avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--color-sunken);
+  background: color-mix(in srgb, var(--dot, var(--chart-other)) 24%, var(--color-surface));
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+
 .list-head {
   display: flex;
   flex-wrap: wrap;
@@ -375,7 +410,7 @@ input[type='date'].input::-webkit-date-and-time-value {
 select.input {
   appearance: none;
   padding-right: 36px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%23858C97' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%238B8372' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 12px center;
 }
@@ -471,6 +506,7 @@ select.input {
   padding: 3px;
   border-radius: 10px;
   background: var(--color-sunken);
+  box-shadow: inset 0 0 0 1px var(--color-border);
 }
 
 .seg--block {
@@ -508,7 +544,7 @@ select.input {
   background: var(--color-surface);
   color: var(--color-text);
   font-weight: 700;
-  box-shadow: 0 0 0 1px var(--color-border);
+  box-shadow: 0 0 0 1px var(--color-outline);
 }
 
 /* 상단 바의 공간 전환: 고른 공간이 그 공간의 대표색으로 채워진다 */
@@ -535,7 +571,7 @@ select.input {
   width: calc((100% - 6px) / var(--seg-count, 1));
   border-radius: 7px;
   background: var(--seg-thumb, var(--color-surface));
-  box-shadow: 0 0 0 1px var(--color-border);
+  box-shadow: 0 0 0 1px var(--color-outline);
   transform: translateX(calc(var(--seg-index, 0) * 100%));
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease-out, opacity 160ms ease-out;
 }
@@ -599,10 +635,11 @@ select.input {
   inset: -4px 0;
 }
 
+/* 고른 칩: 공간 안에서는 그 공간의 색으로, 공간 밖에서는 먹색으로 채운다 */
 .chip[aria-checked='true'] {
-  border-color: var(--color-text);
-  background: var(--color-text);
-  color: var(--color-bg);
+  border-color: var(--color-accent-line);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
   font-weight: 700;
 }
 
@@ -620,7 +657,7 @@ select.input {
   padding: 0 max(var(--space-2), env(safe-area-inset-right)) env(safe-area-inset-bottom)
     max(var(--space-2), env(safe-area-inset-left));
   background: var(--color-surface);
-  border-top: 1px solid var(--color-border);
+  border-top: 1.5px solid var(--color-outline);
 }
 
 /*
@@ -664,7 +701,7 @@ select.input {
   width: min(72px, calc(100% - 12px));
   height: 52px;
   border-radius: 16px;
-  background: var(--color-accent-weak);
+  background: var(--color-accent);
 }
 
 .tabbar[data-active='false'] .tabbar__indicator {
@@ -695,8 +732,9 @@ select.input {
   transition: color 160ms ease-out;
 }
 
+/* 지금 있는 탭: 공간 색으로 채운 알약 위의 글자 (버튼과 같은 조합) */
 .tabbar__tab[aria-current='page'] {
-  color: var(--color-accent-ink);
+  color: var(--color-on-accent);
   font-weight: 700;
 }
 
@@ -905,8 +943,15 @@ select.input {
   line-height: 1;
 }
 
+/* 일요일은 빨강, 토요일은 파랑 (달력에서 흔히 쓰는 색) */
+.cal__dow:nth-child(1),
 .cal__cell--sun .cal__day {
   color: var(--color-expense-ink);
+}
+
+.cal__dow:nth-child(7),
+.cal__cell--sat .cal__day {
+  color: var(--color-income-ink);
 }
 
 .cal__cell--today .cal__day {
@@ -958,6 +1003,22 @@ select.input {
   height: 8px;
   border-radius: 2px;
   background: var(--color-accent-ink);
+}
+
+/* 짠 달력: 고정 지출이 있는 날 (점만 찍는다). 칸 안에서는 날짜 숫자의 오른쪽 위에 붙어 금액 줄을 밀지 않는다 */
+.cal__mark-fixed {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-mark-fixed);
+}
+
+.cal__cell > .cal__mark-fixed {
+  position: absolute;
+  top: 4px;
+  left: calc(50% + 10px);
 }
 
 .cal__mark-weight {
@@ -1076,10 +1137,6 @@ select.input {
 .legend__key--box {
   height: 10px;
   width: 10px;
-}
-
-.legend__key--dash {
-  background: repeating-linear-gradient(90deg, var(--key) 0 4px, transparent 4px 7px);
 }
 
 .table-view {

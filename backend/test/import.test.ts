@@ -85,7 +85,8 @@ describe('POST /api/import/jjanfit — jjanfit.v2 샘플', () => {
 
     const cats = (await a.get('/money/categories')).body.categories as Array<{ kind: string; name: string; color: string }>;
     expect(cats.filter((c) => c.kind === 'income').map((c) => c.name)).toEqual(['용돈', '월급', '중고거래']);
-    expect(cats.filter((c) => c.kind === 'expense').map((c) => c.name)).toEqual(['식비', '교통비', '쇼핑', '카페', '병원', '미분류']);
+    // 고정 지출 카테고리는 가계부를 읽을 때 함께 만들어진다 (가져온 자료와는 무관)
+    expect(cats.filter((c) => c.kind === 'expense').map((c) => c.name).sort()).toEqual(['식비', '교통비', '쇼핑', '카페', '병원', '미분류', '고정 지출'].sort());
     for (const c of cats) expect(c.color).toMatch(/^#[0-9A-F]{6}$/);
   });
 

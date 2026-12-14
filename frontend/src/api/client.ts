@@ -10,12 +10,10 @@ import type { SessionResponse } from './types';
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
-  readonly details: Record<string, unknown>;
-  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
+  constructor(status: number, code: string, message: string) {
     super(message);
     this.status = status;
     this.code = code;
-    this.details = details;
   }
 }
 
@@ -42,13 +40,11 @@ async function parse(res: Response): Promise<unknown> {
 }
 
 function toError(res: Response, body: unknown): ApiError {
-  const e = (body as { error?: { code?: string; message?: string } & Record<string, unknown> })?.error;
-  const { code, message, ...rest } = e ?? {};
+  const { code, message } = (body as { error?: { code?: string; message?: string } })?.error ?? {};
   return new ApiError(
     res.status,
     code ?? `HTTP_${res.status}`,
     message ?? (res.status >= 500 ? '서버에 문제가 생겼어요. 잠시 후 다시 시도해 주세요.' : '요청을 처리하지 못했어요.'),
-    rest,
   );
 }
 

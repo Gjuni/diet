@@ -8,5 +8,5 @@
   if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   document.documentElement.dataset.theme = t;
   var meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', t === 'dark' ? '#111315' : '#F7F8FA');
+  if (meta) meta.setAttribute('content', t === 'dark' ? '#111315' : '#F3EEE4');
 })();

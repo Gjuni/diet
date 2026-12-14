@@ -1,11 +1,12 @@
 import type { DayResponse, DayTotals } from '../../api/types';
 import { Card } from '../../design';
 import { n0, n1 } from '../../lib/format';
+import { MACRO_COLOR } from './macroColor';
 
 const MACROS = [
-  ['탄수화물', 'carbs_g'],
-  ['단백질', 'protein_g'],
-  ['지방', 'fat_g'],
+  ['탄수화물', 'carbs_g', MACRO_COLOR.carbs],
+  ['단백질', 'protein_g', MACRO_COLOR.protein],
+  ['지방', 'fat_g', MACRO_COLOR.fat],
 ] as const;
 
 /** 하루 섭취 요약: 칼로리(목표 대비)와 탄수화물·단백질·지방 */
@@ -37,13 +38,13 @@ export function IntakeCard({ totals: t, targets: tg, title = '섭취' }: { total
         </div>
       )}
       <div className="macros">
-        {MACROS.map(([name, key]) => {
+        {MACROS.map(([name, key, color]) => {
           const target = tg?.[key];
           return (
             <div className="macro" key={key}>
               <span className="sub">{name}</span>
               <div className="meter meter--thin" aria-hidden="true">
-                <div className="meter__fill" style={{ width: target ? `${Math.min(100, (t[key] / target) * 100)}%` : '0%', background: 'var(--color-text-sub)' }} />
+                <div className="meter__fill" style={{ width: target ? `${Math.min(100, (t[key] / target) * 100)}%` : '0%', background: color }} />
               </div>
               <span className="macro__val">
                 {n1(t[key])}

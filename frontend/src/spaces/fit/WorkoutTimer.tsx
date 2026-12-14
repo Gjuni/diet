@@ -2,13 +2,12 @@ import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { WorkoutBurn, WorkoutSummary } from '../../api/types';
 import { Button, Card, ConfirmButton, IconEdit, useToast } from '../../design';
-import { fmtDuration, n0 } from '../../lib/format';
+import { n0 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
+import { minutesText } from './workoutUtil';
 
 const pad = (n: number) => String(n).padStart(2, '0');
-/** 운동 시간 표기: 분 단위로 반올림하고, 아주 짧아도 1분으로 적는다 */
-const minutesText = (sec: number) => fmtDuration(Math.max(60, Math.round(sec / 60) * 60));
 /** 경과 시간 표기: 12:05, 1:02:09 */
 export function clockText(sec: number): string {
   const s = Math.max(0, Math.floor(sec));

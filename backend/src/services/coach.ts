@@ -17,7 +17,7 @@ import { buildWeeklyInput } from './weeklyAdjustment.js';
  *  사진 분석과 다른 키 풀(GEMINI_COACH_API_KEYS)·다른 모델 설정(추론 수준 high)으로 도는 "전담 다이어트·운동 코치".
  *   1) 목표 칼로리 추천   — 사용자가 목표를 직접 정할 때 아래에 보여 주는 추천값과 의견 (화면에서 기다린다)
  *   2) 식단 피드백        — 끼니를 저장하면 뒤에서 살펴보고, 다음 끼니에 조절할 점이 있을 때만 한마디 남긴다
- *   3) 운동 정리          — 운동 종료를 누르면 소모 칼로리를 추정하고 한마디로 정리한다 (볼륨·세트는 기록에서 계산)
+ *   3) 운동 정리          — 운동 종료를 누르면 한마디로 정리한다 (소모 칼로리·볼륨·세트는 기록에서 계산)
  *   4) 주간 조정          — weeklyAdjustment.ts 가 같은 코치 설정으로 호출한다
  *
  *  AI 가 내놓은 숫자는 그대로 믿지 않는다: 추천값은 서버가 안전한 범위로 다시 자르고, 사용자 값의 위험도는
@@ -58,7 +58,6 @@ async function usedToday(userId: string, kind: CoachKind): Promise<number> {
 async function askCoach<T>(opts: {
   userId: string;
   kind: CoachKind;
-  task: CoachKind;
   instruction: string;
   payload: unknown;
   responseSchema: Record<string, unknown>;
@@ -94,7 +93,7 @@ async function askCoach<T>(opts: {
           thinkingLevel,
           maxOutputTokens: c.maxOutputTokens,
           temperature: c.temperature,
-          systemPrompt: coachSystemPrompt(opts.task),
+          systemPrompt: coachSystemPrompt(opts.kind),
           parts: [{ text: `${opts.instruction}\n\n${JSON.stringify(opts.payload)}` }],
           responseSchema: opts.responseSchema,
         },
@@ -163,7 +162,6 @@ export interface TargetAdvice {
   message: string;
   /** ai = 코치가 쓴 추천, rule = AI 를 쓸 수 없어 공식으로 계산한 추천 */
   source: 'ai' | 'rule';
-  basis: { bmr_kcal: number; tdee_kcal: number; bmr_source: 'input' | 'formula'; tdee_source: 'input' | 'formula'; min_target_kcal: number };
 }
 
 export const MAX_RECOMMENDED_WEEKLY_REDUCTION = 100;
@@ -254,8 +252,8 @@ const TARGET_RESPONSE_SCHEMA = {
 };
 
 const aiTargetSchema = z.object({
-  recommended_kcal: z.number().finite(),
-  recommended_weekly_reduction_kcal: z.number().finite(),
+  recommended_kcal: z.number(),
+  recommended_weekly_reduction_kcal: z.number(),
   level: z.enum(['ok', 'caution', 'danger']),
   message: z.string().trim().min(1).max(600),
 });
@@ -293,20 +291,12 @@ export async function targetAdvice(userId: string, proposal: TargetProposal): Pr
   const energy = energyOf({ ...profile, bmr_kcal_input: proposal.bmr_kcal, tdee_kcal_input: proposal.tdee_kcal }, weight, today);
   const ctx: AdviceContext = { sex: profile.sex, goal: profile.goal_type, bmr: energy.bmr, tdee: energy.tdee };
   const base = baselineTarget(ctx);
-  const basis: TargetAdvice['basis'] = {
-    bmr_kcal: Math.round(energy.bmr),
-    tdee_kcal: Math.round(energy.tdee),
-    bmr_source: energy.bmrSource,
-    tdee_source: energy.tdeeSource,
-    min_target_kcal: base.floor,
-  };
   const fallback: TargetAdvice = {
     recommended_kcal: base.target_kcal,
     recommended_weekly_reduction_kcal: base.weekly_reduction_kcal,
     level: proposalLevel(proposal, ctx),
     message: ruleMessage(proposal, ctx),
     source: 'rule',
-    basis,
   };
 
   if (!coachUsable()) return fallback;
@@ -321,7 +311,6 @@ export async function targetAdvice(userId: string, proposal: TargetProposal): Pr
   const ai = await askCoach({
     userId,
     kind: 'coach_target',
-    task: 'coach_target',
     instruction: '다음은 이 사용자의 정보와, 사용자가 지금 적어 둔 목표입니다. 규칙에 따라 추천값과 의견을 주세요.',
     payload,
     responseSchema: TARGET_RESPONSE_SCHEMA,
@@ -337,7 +326,7 @@ export async function targetAdvice(userId: string, proposal: TargetProposal): Pr
   });
   if (!ai) return fallback;
 
-  const advice: TargetAdvice = { ...sanitizeAdvice(ai, proposal, ctx), source: 'ai', basis };
+  const advice: TargetAdvice = { ...sanitizeAdvice(ai, proposal, ctx), source: 'ai' };
   adviceCache.set(cacheKey, { at: Date.now(), advice });
   if (adviceCache.size > 300) adviceCache.delete(adviceCache.keys().next().value!);
   return advice;
@@ -469,8 +458,6 @@ export function sanitizeMealFeedback(ai: z.infer<typeof aiMealSchema>): MealFeed
 }
 
 interface MealForCoach {
-  id: string;
-  user_id: string;
   local_date: string;
   meal_slot: string;
   eaten_at: Date;
@@ -578,7 +565,7 @@ export class MealCoachService {
       try {
         const meal = await queryOne<MealForCoach>(
           pool,
-          `SELECT id, user_id, local_date, meal_slot, eaten_at FROM meals WHERE id = $1 AND user_id = $2`,
+          `SELECT local_date, meal_slot, eaten_at FROM meals WHERE id = $1 AND user_id = $2`,
           [mealId, userId],
         );
         const profile = meal ? await getProfile(pool, userId) : null;
@@ -639,7 +626,6 @@ export class MealCoachService {
         const ai = await askCoach({
           userId,
           kind: 'coach_meal',
-          task: 'coach_meal',
           instruction: '다음은 사용자가 방금 기록한 끼니와 그날의 합계입니다. 규칙에 따라 살펴보세요.',
           payload,
           responseSchema: MEAL_RESPONSE_SCHEMA,
@@ -681,7 +667,6 @@ export function getMealCoach(): MealCoachService {
 // =============================================================================
 // 3) 운동 정리 (운동 종료를 눌렀을 때)
 // =============================================================================
-export type WorkoutIntensity = 'light' | 'moderate' | 'vigorous';
 
 export interface WorkoutCoachResult {
   note: string;
@@ -725,7 +710,6 @@ export async function workoutCoach(userId: string, payload: unknown): Promise<Wo
   const ai = await askCoach({
     userId,
     kind: 'coach_workout',
-    task: 'coach_workout',
     instruction: '다음은 사용자가 방금 끝낸 운동입니다. 규칙에 따라 한두 문장으로 정리하세요.',
     payload,
     responseSchema: WORKOUT_RESPONSE_SCHEMA,

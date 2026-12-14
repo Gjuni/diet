@@ -4,6 +4,7 @@ import { api, errorMessage } from '../../api/client';
 import type { MoneyCategory, MoneyKind } from '../../api/types';
 import { BottomSheet, Button, Card, ConfirmButton, EmptyState, Field, IconChevronLeft, IconChevronRight, IconPlus, Loading, SegmentedControl, useToast } from '../../design';
 import { useTheme } from '../../design/theme';
+import { FixedExpenseList } from './FixedExpenses';
 import { CATEGORY_PALETTE, categoryColor, KIND_LABEL } from './moneyUtil';
 import { useMoney } from './MoneyLayout';
 
@@ -45,12 +46,16 @@ export function MoneySettingsPage() {
             {list.map((c) => (
               <li key={c.id}>
                 <button type="button" className="list-item" onClick={() => setEditing({ mode: 'edit', category: c })}>
-                  <span className="dot" style={{ ['--dot' as string]: categoryColor(c.color, resolved) }} aria-hidden="true" />
+                  <span className="avatar" style={{ ['--dot' as string]: categoryColor(c.color, resolved) }} aria-hidden="true">
+                    {[...c.name][0]}
+                  </span>
                   <span className="list-item__main">
                     <span className="list-item__title">{c.name}</span>
                   </span>
                   <IconChevronRight size={20} style={{ color: 'var(--color-text-sub)' }} />
                 </button>
+                {/* 고정 지출 카테고리 안의 목록 (월세, 통신비 …). 카테고리는 지울 수 없고 이 안의 줄은 지울 수 있다 */}
+                {c.is_fixed && <FixedExpenseList />}
               </li>
             ))}
           </ul>
@@ -132,7 +137,7 @@ function CategorySheet({ editing, onClose }: { editing: NonNullable<Editing>; on
           ))}
         </div>
       </div>
-      {current && (
+      {current && !current.is_fixed && (
         <>
           <p className="small sub">지워도 이 카테고리로 남긴 기록은 그대로 보여요. 새 기록에는 고를 수 없게 돼요.</p>
           <ConfirmButton

@@ -2,14 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { applyAdjustmentGuards, guardNotesText, type GuardInput } from '../src/services/adjustmentGuard.js';
 import { validateWeeklyResponse } from '../src/services/weeklyAdjustment.js';
 
-const RATIO = { carbs: 40, protein: 30, fat: 30 };
 const base = (over: Partial<GuardInput>): GuardInput => ({
   prevTargetKcal: 2000,
   aiAdjustmentKcal: 0,
   sex: 'male',
   bmr: 1700,
   missingDaysLastWeek: 0,
-  prevMacroRatio: RATIO,
   ...over,
 });
 
@@ -104,7 +102,7 @@ describe('칼로리 조정 안전장치: 기록 누락 / AI 실패', () => {
 
   it('AI 호출이 실패하면 조정은 0 (최소값 보정도 하지 않음)', () => {
     const r = applyAdjustmentGuards(base({ aiAdjustmentKcal: null, prevTargetKcal: 1400, bmr: 1450 }));
-    expect(r).toEqual({ adjustmentKcal: 0, newTargetKcal: 1400, macroRatio: RATIO, minTargetKcal: 1500, notes: ['ai_failed'] });
+    expect(r).toEqual({ adjustmentKcal: 0, newTargetKcal: 1400, minTargetKcal: 1500, notes: ['ai_failed'] });
   });
 
   it('AI 의 new_target 이 조정량과 안 맞으면 조정량을 기준으로 하고 기록', () => {
@@ -114,12 +112,6 @@ describe('칼로리 조정 안전장치: 기록 누락 / AI 실패', () => {
   });
 });
 
-describe('탄단지 비율', () => {
-  it('주간 조정은 칼로리만 바꾼다. 비율은 사용자가 설정에서 정한 값 그대로다', () => {
-    expect(applyAdjustmentGuards(base({ aiAdjustmentKcal: -50, aiNewTargetKcal: 1950 })).macroRatio).toEqual(RATIO);
-    expect(applyAdjustmentGuards(base({ aiAdjustmentKcal: 0, aiNewTargetKcal: 2000 })).macroRatio).toEqual(RATIO);
-  });
-});
 
 describe('안내 문구 / AI 응답 스키마', () => {
   it('안전장치 설명', () => {
@@ -134,12 +126,11 @@ describe('안내 문구 / AI 응답 스키마', () => {
       validateWeeklyResponse({
         adjustment_kcal: -150,
         new_target_kcal: 1850,
-        macro_ratio: RATIO,
         reason: '지난주 평균 0.3% 감소로 목표보다 느렸어요.',
         confidence: 'medium',
       }),
     ).not.toBeNull();
     expect(validateWeeklyResponse({ adjustment_kcal: 'a' })).toBeNull();
-    expect(validateWeeklyResponse({ adjustment_kcal: 0, new_target_kcal: 2000, macro_ratio: RATIO, reason: '', confidence: 'low' })).toBeNull();
+    expect(validateWeeklyResponse({ adjustment_kcal: 0, new_target_kcal: 2000, reason: '', confidence: 'low' })).toBeNull();
   });
 });

@@ -42,7 +42,7 @@ function toPgResult(r: RawResult | undefined) {
   };
 }
 
-export type PglitePool = pg.Pool & { pglite: PGlite };
+export type PglitePool = pg.Pool;
 
 export async function createPglitePool(opts: { dataDir?: string } = {}): Promise<PglitePool> {
   const db = opts.dataDir ? await PGlite.create(opts.dataDir) : await PGlite.create();
@@ -80,7 +80,6 @@ export async function createPglitePool(opts: { dataDir?: string } = {}): Promise
 
   const poolToken = {};
   const pool = {
-    pglite: db,
     query: (text: string, params?: unknown[]) => run(poolToken, text, params),
     async connect() {
       const client = {

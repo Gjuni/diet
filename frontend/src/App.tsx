@@ -5,7 +5,7 @@ import { ApprovalPage, ChangePasswordPage, ForcedPasswordChangePage, ForgotPassw
 import { GuestOnly, RequireApp, RequireAuthNoProfile, RequireMoney } from './auth/guards';
 import { ProfileSetupPage } from './auth/ProfileSetupPage';
 import { ToastProvider } from './design';
-import { ThemeProvider } from './design/theme';
+import { ThemeProvider, useThemeColor } from './design/theme';
 import { HomePage } from './home/HomePage';
 import { AppShell, spaceOf } from './layout/AppShell';
 import { BrandLoading } from './layout/BrandLoading';
@@ -33,6 +33,7 @@ const AdminLoginPage = lazy(() => import('./admin/AdminPage').then((m) => ({ def
 function AppRoot() {
   const { pathname } = useLocation();
   const space = spaceOf(pathname);
+  useThemeColor(space);
   // 로그인 여부를 알아내 첫 화면을 그릴 수 있게 되면 시작 화면을 걷는다
   const { status } = useAuth();
   useEffect(() => {
@@ -65,7 +66,7 @@ function AppRoot() {
           </Route>
 
           <Route path="fit" element={<FitLayout />}>
-            {/* 핏에 들어오면 식단(오늘 섭취 + 사진 찍기)이 먼저 나온다 */}
+            {/* 핏에 들어오면 달력이 먼저 나온다 */}
             <Route index element={<Navigate to="/fit/calendar" replace />} />
             <Route path="calendar" element={<FitCalendarPage />} />
             <Route path="day/:date" element={<FitDayPage />} />

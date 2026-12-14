@@ -61,7 +61,6 @@ describe('종목 찾기 (운동 기록의 종목 추가 칸)', () => {
     expect(findExerciseByName(categories, ' 레그프레스 ')?.id).toBe(5);
     expect(findExerciseByName(categories, '레그')).toBeNull();
     expect(findExerciseByName(categories, '  ')).toBeNull();
-    expect(categories.map((c) => c.name)).toEqual(['가슴', '하체']);
   });
 });
 
@@ -103,7 +102,6 @@ describe('체중 차트의 가로축: 달력의 하루하루를 같은 간격으
   it('1주: 하루 간격으로 적고, 오늘은 굵게, 오른쪽 빈 날(내일)까지 적는다', () => {
     const a = weightAxis('2026-12-08', '2026-12-14');
     expect(a.dates).toEqual(['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15']);
-    expect(a.todayIndex).toBe(6);
     expect(a.ticks).toEqual([{ index: 0 }, { index: 1 }, { index: 2 }, { index: 3 }, { index: 4 }, { index: 5 }, { index: 6, strong: true }, { index: 7 }]);
   });
 
@@ -119,7 +117,7 @@ describe('체중 차트의 가로축: 달력의 하루하루를 같은 간격으
     const q = weightAxis('2026-09-16', '2026-12-14'); // 90일
     expect(q.ticks.map((t) => q.dates[t.index]).slice(-3)).toEqual(['2026-11-16', '2026-11-30', '2026-12-14']);
     expect(weightAxis('2025-12-15', '2026-12-14').ticks.length).toBeLessThanOrEqual(7);
-    expect(weightAxis('2026-12-14', '2026-12-14')).toEqual({ dates: ['2026-12-14', '2026-12-15'], todayIndex: 0, ticks: [{ index: 0, strong: true }, { index: 1 }] });
+    expect(weightAxis('2026-12-14', '2026-12-14')).toEqual({ dates: ['2026-12-14', '2026-12-15'], ticks: [{ index: 0, strong: true }, { index: 1 }] });
   });
 
   it('기록은 자기 날짜의 칸에 놓이고, 기록하지 않은 날은 비어 있다', () => {

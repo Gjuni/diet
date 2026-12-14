@@ -1,5 +1,8 @@
 // PWA 아이콘 PNG 생성: scripts/icon-source.png (정사각형 원본 그림) → public/icons/*.png
 //   node scripts/gen-icons.mjs
+// 그림을 고칠 때는 scripts/icon-source.svg 를 고치고 1024×1024 PNG 로 내보내 icon-source.png 를 바꾼다. 예:
+//   chrome --headless --screenshot=icon-source.png --window-size=1024,1024 icon-source.svg
+// 아이콘을 바꾼 뒤에는 public/sw.js 의 CACHE 이름을 올린다 (아이콘은 캐시를 먼저 쓰기 때문에, 올리지 않으면 예전 그림이 남는다).
 // 외부 라이브러리 없이 zlib 만으로 PNG 를 읽고 쓴다. 원본은 8비트 RGB/RGBA, 인터레이스 없는 PNG 여야 한다.
 // 원본을 바꾸려면 icon-source.png 를 교체하고 다시 실행한다 (512px 이상이면 큰 아이콘이 더 선명하다).
 import fs from 'node:fs';

@@ -36,7 +36,6 @@ export type GeminiErrorCode =
   | 'network'
   | 'empty_response'
   | 'invalid_json'
-  | 'schema_mismatch'
   | 'aborted';
 
 export class GeminiError extends Error {
@@ -107,7 +106,6 @@ export interface GeminiResult {
   model: string;
   tokensIn: number | null;
   tokensOut: number | null;
-  latencyMs: number;
   keyId: string;
   /** 보낸 HTTP 요청 수 (failover / hedging 포함) */
   attempts: number;
@@ -519,7 +517,7 @@ function startAttempt(
       lease.release({ kind: 'success', latencyMs, tokensIn: r.tokensIn, tokensOut: r.tokensOut });
       return {
         ok: true,
-        result: { text: r.text, model: req.model ?? config.gemini.model, tokensIn: r.tokensIn, tokensOut: r.tokensOut, latencyMs, keyId: lease.keyId },
+        result: { text: r.text, model: req.model ?? config.gemini.model, tokensIn: r.tokensIn, tokensOut: r.tokensOut, keyId: lease.keyId },
       };
     },
     (e: unknown): AttemptOutcome => {

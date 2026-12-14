@@ -1,6 +1,7 @@
 // 디자인 토큰의 색 대비 검사 (WCAG 2.x 대비율).  npm run check:contrast
 //   글자: 4.5:1 이상 / 입력 칸 테두리·차트 표식 같은 UI 요소: 3:1 이상
 // src/design/tokens.css 를 직접 읽어 계산하므로, 토큰을 바꾸면 여기서 바로 걸린다.
+// 토큰 값을 따로 적어 둔 곳(주소창 색, 시작 화면 바탕)이 토큰과 같은지도 함께 본다.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -43,6 +44,10 @@ const pairs = (onAccent) => [
   ['--color-text-sub', '--color-bg', TEXT, '보조 글자 / 바탕'],
   ['--color-text-sub', '--color-surface', TEXT, '보조 글자 / 면'],
   ['--color-text', '--color-sunken', TEXT, '전환 컨트롤의 글자 / 들어간 면'],
+  ['--color-text', '--color-money-wash', TEXT, '본문 / 짠의 물든 바탕'],
+  ['--color-text', '--color-fit-wash', TEXT, '본문 / 핏의 물든 바탕'],
+  ['--color-text-sub', '--color-money-wash', TEXT, '보조 글자 / 짠의 물든 바탕'],
+  ['--color-text-sub', '--color-fit-wash', TEXT, '보조 글자 / 핏의 물든 바탕'],
   ['--color-money-ink', '--color-surface', TEXT, '짠 글자색 / 면'],
   ['--color-money-ink', '--color-bg', TEXT, '짠 글자색 / 바탕'],
   ['--color-fit-ink', '--color-surface', TEXT, '핏 글자색 / 면'],
@@ -69,6 +74,7 @@ const pairs = (onAccent) => [
   ['--color-income', '--color-surface', UI, '수입 막대 / 면'],
   ['--color-expense', '--color-surface', UI, '지출 막대 / 면'],
   ['--color-mark-weight', '--color-surface', UI, '달력의 체중 잰 날 표시 / 면'],
+  ['--color-mark-fixed', '--color-surface', UI, '달력의 고정 지출 점 / 면'],
   ['--slot-breakfast-line', '--color-bg', UI, '끼니 카드 테두리: 아침 / 바탕'],
   ['--slot-lunch-line', '--color-bg', UI, '끼니 카드 테두리: 점심 / 바탕'],
   ['--slot-dinner-line', '--color-bg', UI, '끼니 카드 테두리: 저녁 / 바탕'],
@@ -90,6 +96,34 @@ for (const [name, vars, onAccent] of [
     console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${r.toFixed(2).padStart(5)} (>= ${min})  ${label}  ${a} / ${b}`);
   }
 }
-// 참고: 핏 대표색(#F07A2B)은 밝은 면에서 2.8:1 이라 글자·얇은 표식으로는 쓰지 않는다 (글자는 --color-fit-ink).
+// 참고: 대표색(--color-money, --color-fit)은 파스텔이라 밝은 면에서 글자·얇은 표식으로는 쓰지 않는다 (글자는 -ink, 선은 -line).
+
+// 토큰 값을 따로 적어 둔 곳: CSS 변수를 읽을 수 없는 자리(주소창 색, 앱이 뜨기 전의 시작 화면)라 같은 값을 한 번 더 적었다.
+console.log('\n토큰과 같은 값이어야 하는 곳');
+const read = (file) => fs.readFileSync(path.resolve(import.meta.dirname, '..', file), 'utf8');
+const same = (label, actual, expected) => {
+  const ok = actual?.toLowerCase() === expected.toLowerCase();
+  if (!ok) failed += 1;
+  console.log(`  ${ok ? 'PASS' : 'FAIL'}  ${label}  ${actual} ${ok ? '=' : '≠'} ${expected}`);
+};
+const themeTsx = read('src/design/theme.tsx');
+for (const [mode, vars] of [['light', light], ['dark', dark]]) {
+  const line = themeTsx.match(new RegExp(`${mode}: \\{ none: '(#\\w+)', money: '(#\\w+)', fit: '(#\\w+)' \\}`));
+  same(`theme.tsx 주소창 색 (${mode}, 공간 밖)`, line?.[1], resolve(vars, '--color-bg'));
+  same(`theme.tsx 주소창 색 (${mode}, 짠)`, line?.[2], resolve(vars, '--color-money-wash'));
+  same(`theme.tsx 주소창 색 (${mode}, 핏)`, line?.[3], resolve(vars, '--color-fit-wash'));
+}
+const themeJs = read('public/theme.js').match(/'dark' \? '(#\w+)' : '(#\w+)'/);
+same('theme.js 주소창 색 (dark)', themeJs?.[1], resolve(dark, '--color-bg'));
+same('theme.js 주소창 색 (light)', themeJs?.[2], resolve(light, '--color-bg'));
+const html = read('index.html');
+same('index.html theme-color', html.match(/name="theme-color" content="(#\w+)"/)?.[1], resolve(light, '--color-bg'));
+const spBg = [...html.matchAll(/--sp-bg: (#\w+);/g)].map((m) => m[1]);
+same('index.html 시작 화면 바탕 (light)', spBg[0], resolve(light, '--color-bg'));
+same('index.html 시작 화면 바탕 (dark)', spBg[1], resolve(dark, '--color-bg'));
+const manifest = JSON.parse(read('public/manifest.webmanifest'));
+same('manifest background_color', manifest.background_color, resolve(light, '--color-bg'));
+same('manifest theme_color', manifest.theme_color, resolve(light, '--color-bg'));
+
 console.log(failed ? `\n실패 ${failed}건` : '\n모두 통과');
 process.exit(failed ? 1 : 0);

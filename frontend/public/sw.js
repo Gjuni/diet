@@ -4,7 +4,7 @@
  *  - /api 요청과 사진 업로드는 절대 캐시하지 않는다 (개인 데이터 / 이미지 미보관 원칙).
  *  - 데이터를 오프라인에서 쓰고 나중에 올리는 기능은 없다.
  */
-const CACHE = 'jjanfit-shell-v2';
+const CACHE = 'jjanfit-shell-v3';
 const SHELL = ['/', '/index.html', '/theme.js', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 self.addEventListener('install', (event) => {

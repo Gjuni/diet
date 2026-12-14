@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#F7F8FA" />
+    <meta name="theme-color" content="#F3EEE4" />
     <meta name="color-scheme" content="light dark" />
     <meta name="description" content="쓴 돈은 짠에, 먹고 운동한 것은 핏에. 가계부와 운동·식단 기록을 한곳에서." />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -19,17 +19,18 @@
       그림은 앱 아이콘과 같은 것: 얼굴이 있는 파란 공책(짠, 위에 동전)과 덤벨(핏), 노란 반짝임.
       흐름: 공책이 옆에서 미끄러져 들어오고 덤벨이 떨어져 자리를 잡는다 → 반짝임이 톡 켜진다 → 이름이 한 글자씩 올라온다
             → 한 줄 소개 → 진행 막대가 흐른다 (앱이 준비될 때까지 공책은 둥실거리며 눈을 깜빡이고, 동전은 뒤집히고, 덤벨은 들린다).
-      앱이 준비되면 src/splash.ts 가 걷어 낸다. 움직임을 줄이도록 설정한 기기에서는 멈춘 그림으로 보인다.
+      이 화면이 곧 로딩 화면이다. 앱이 먼저 준비돼도 이 흐름을 끝까지 보여 준 다음 src/splash.ts 가 걷어 낸다.
+      움직임을 줄이도록 설정한 기기에서는 멈춘 그림으로 보인다.
     -->
     <style>
       #splash {
-        --sp-bg: #f7f8fa;
-        --sp-text: #1a1d21;
-        --sp-sub: #6b7280;
-        --sp-track: #e5e7eb;
+        --sp-bg: #f3eee4;
+        --sp-text: #24211c;
+        --sp-sub: #6a6457;
+        --sp-track: #e3daca;
         /* 이름의 두 색과 진행 막대·바탕 빛은 파스텔 톤 (민트 · 살구). 공책 그림의 부드러운 색과 맞춘다 */
-        --sp-jjan: #3a9c76;
-        --sp-fit: #db7236;
+        --sp-jjan: #36956f;
+        --sp-fit: #d4692c;
         --sp-mint: #8ed8b8;
         --sp-peach: #ffc09c;
         position: fixed;

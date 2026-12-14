@@ -72,9 +72,9 @@ export function payloadHash(payload: Obj): string {
   return crypto.createHash('sha256').update(stableStringify(data), 'utf8').digest('hex');
 }
 
-function chunks<T>(list: T[], size = CHUNK): T[][] {
+function chunks<T>(list: T[]): T[][] {
   const out: T[][] = [];
-  for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+  for (let i = 0; i < list.length; i += CHUNK) out.push(list.slice(i, i + CHUNK));
   return out;
 }
 

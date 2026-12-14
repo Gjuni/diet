@@ -9,7 +9,6 @@ export interface AxisTick {
 export interface WeightAxis {
   /** from 부터 오늘까지 하루씩, 그 뒤에 아직 오지 않은 날(오른쪽 여백) 몇 개 */
   dates: string[];
-  todayIndex: number;
   ticks: AxisTick[];
 }
 
@@ -31,7 +30,7 @@ export function weightAxis(from: string, to: string): WeightAxis {
   const ticks: AxisTick[] = [];
   for (let i = todayIndex; i >= 0; i -= step) ticks.unshift(i === todayIndex ? { index: i, strong: true } : { index: i });
   if (step === 1) for (let i = todayIndex + 1; i < dates.length; i++) ticks.push({ index: i });
-  return { dates, todayIndex, ticks };
+  return { dates, ticks };
 }
 
 /** 날짜별 값을 가로축의 칸에 맞춰 놓는다 (기록이 없는 날은 null) */

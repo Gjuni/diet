@@ -4,7 +4,7 @@ import { api, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
 import type { AnalysisJob, DayResponse, MealItem, MealSlot } from '../../api/types';
 import { Button, Card, EmptyState, ErrorNotice, Field, IconButton, IconCamera, IconChevronLeft, IconEdit, IconImage, IconPlus, Loading, useToast } from '../../design';
-import { MAX_UPLOAD_BYTES, SLOT_LABEL, SLOTS } from '../../lib/constants';
+import { SLOT_LABEL, SLOTS } from '../../lib/constants';
 import { formatDateLong, isValidDate, isValidTime, kstIso, mealSlotForHour } from '../../lib/date';
 import { resizeFile } from '../../lib/image';
 import { useServerTime } from '../../time/ServerTime';
@@ -210,11 +210,6 @@ export function MealNewPage() {
     async (raw: Blob) => {
       try {
         const jpeg = raw.type === 'image/jpeg' && raw.size < SEND_AS_IS_BYTES ? raw : await resizeFile(raw);
-        if (jpeg.size > MAX_UPLOAD_BYTES) {
-          setAnalysisError('사진 용량이 10MB 를 넘어요. 더 작은 사진을 골라 주세요.');
-          setStage('analyzing');
-          return;
-        }
         imageRef.current = jpeg;
         setPreviewUrl(URL.createObjectURL(jpeg));
         await runAnalysis(jpeg);

@@ -4,14 +4,7 @@ import type { CatalogGroup, Exercise, WorkoutCategory, WorkoutSummary } from '..
 import { BottomSheet, Button, Chips, Field, useToast } from '../../design';
 import { fmtDuration, n0 } from '../../lib/format';
 import { useFit } from './FitLayout';
-import { CARDIO_GROUP, normalizeName } from './workoutUtil';
-
-/** 숫자만 받는 칸의 값 → 정수 (비었으면 null, 숫자가 아니면 NaN) */
-const toInt = (text: string): number | null => {
-  const t = text.trim();
-  if (t === '') return null;
-  return /^\d+$/.test(t) ? Number(t) : NaN;
-};
+import { CARDIO_GROUP, normalizeName, toInt } from './workoutUtil';
 
 /** 자주 쓰는 길이를 한 번에 넣는 버튼 줄 */
 function QuickMinutes({ values, value, onPick }: { values: number[]; value: string; onPick: (min: number) => void }) {

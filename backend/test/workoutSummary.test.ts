@@ -144,7 +144,7 @@ describe('운동 타이머와 그날의 운동 정리', () => {
     expect(stopped.status).toBe(200);
     expect(stopped.body.date).toBe('2026-11-20');
     // 50분, 스쿼트 4세트, 볼륨 60 × 10 × 4 = 2,400kg → 4 × 4.43 × 1.6 = 28 + 볼륨 6 = 34. 잰 시간은 칼로리에 쓰지 않는다
-    expect(stopped.body.summary).toMatchObject({ date: '2026-11-20', duration_sec: 3000, total_sets: 4, volume_kg: 2400, kcal: 34, source: 'rule', intensity: null, note: null });
+    expect(stopped.body.summary).toMatchObject({ date: '2026-11-20', duration_sec: 3000, total_sets: 4, volume_kg: 2400, kcal: 34, source: 'rule', note: null });
 
     const day = (await a.get('/workouts/days/2026-11-20')).body;
     expect(day.active_timer).toBeNull();
@@ -222,7 +222,6 @@ describe('운동 타이머와 그날의 운동 정리', () => {
       total_sets: 20,
       volume_kg: 12800,
       kcal: 174,
-      intensity: null,
       source: 'ai',
       note: '하체 위주로 20세트를 채웠어요. 다음에는 등 운동을 더해 보세요.',
     });

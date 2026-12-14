@@ -6,6 +6,7 @@ import { isValidTime } from '../../lib/date';
 import { fmtDuration, n0 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
+import { toInt } from './workoutUtil';
 
 interface Draft {
   weight: string;
@@ -88,7 +89,7 @@ export function SessionSheet({
   const preview = toPayload(measure, drafts);
   const volume = preview.sets.reduce((a, s) => a + (s.weight_kg ?? 0) * (s.reps ?? 0), 0);
   const totalSec = preview.sets.reduce((a, s) => a + (s.duration_sec ?? 0), 0);
-  const typedKcal = kcal.trim() === '' ? null : /^\d+$/.test(kcal.trim()) ? Number(kcal.trim()) : NaN;
+  const typedKcal = toInt(kcal);
   const estimate = measure === 'duration' && kcalPerMin != null && totalSec > 0 ? Math.round((kcalPerMin * totalSec) / 60) : null;
 
   const save = async () => {

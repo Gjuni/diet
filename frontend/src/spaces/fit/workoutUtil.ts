@@ -64,6 +64,16 @@ export function choseong(text: string): string {
 /** 비교용: 띄어쓰기를 없애고 소문자로 */
 export const normalizeName = (text: string) => text.replace(/\s+/g, '').toLowerCase();
 
+/** 운동 시간 표기: 분 단위로 반올림하고, 아주 짧아도 1분으로 적는다 */
+export const minutesText = (sec: number) => fmtDuration(Math.max(60, Math.round(sec / 60) * 60));
+
+/** 숫자만 받는 칸의 값 → 정수 (비었으면 null, 숫자가 아니면 NaN) */
+export const toInt = (text: string): number | null => {
+  const t = text.trim();
+  if (t === '') return null;
+  return /^\d+$/.test(t) ? Number(t) : NaN;
+};
+
 const ONLY_CHOSEONG = /^[ㄱ-ㅎ]+$/;
 
 /**

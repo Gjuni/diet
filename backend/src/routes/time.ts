@@ -10,7 +10,6 @@ export const timeRouter = Router();
 timeRouter.get('/', (_req, res) => {
   const now = clock.now();
   const date = toKstDate(now);
-  res.set('Cache-Control', 'no-store');
   res.json({
     timezone: KST_TIMEZONE,
     now_utc: now.toISOString(),

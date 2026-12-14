@@ -61,3 +61,36 @@ CREATE INDEX IF NOT EXISTS records_category_idx        ON money.records (categor
 
 CREATE OR REPLACE TRIGGER trg_money_records_updated_at
   BEFORE UPDATE ON money.records FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- -----------------------------------------------------------------------------
+-- 고정 지출: 매달 정해진 날에 정해진 금액이 빠져나가는 지출 (월세, 통신비, 구독료 …)
+--   * money.categories.is_fixed: "고정 지출" 카테고리. 사용자마다 하나이고 지울 수 없다 (앱이 막는다).
+--   * money.fixed_expenses: 항목 (이름 · 금액 · 매달 며칠). starts_on(등록한 날) 이후의 날짜부터 적용한다.
+--   * money.fixed_expense_runs: 그 항목을 그 달에 지출 기록으로 만들었다는 표시 (한 달에 한 번). due_date = 기록한 날짜.
+--     만들어진 기록을 사용자가 지워도 표시는 남는다 → 다시 만들지 않는다.
+-- -----------------------------------------------------------------------------
+ALTER TABLE money.categories ADD COLUMN IF NOT EXISTS is_fixed boolean NOT NULL DEFAULT false;
+CREATE UNIQUE INDEX IF NOT EXISTS categories_user_fixed_key ON money.categories (user_id) WHERE is_fixed;
+
+CREATE TABLE IF NOT EXISTS money.fixed_expenses (
+  id            bigserial   PRIMARY KEY,
+  user_id       uuid        NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  name          text        NOT NULL,
+  amount        bigint      NOT NULL,
+  day_of_month  integer     NOT NULL,
+  starts_on     date        NOT NULL,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT fixed_expenses_name_len CHECK (char_length(btrim(name)) BETWEEN 1 AND 20),
+  CONSTRAINT fixed_expenses_amount   CHECK (amount > 0 AND amount <= 100000000000),
+  CONSTRAINT fixed_expenses_day      CHECK (day_of_month BETWEEN 1 AND 31)
+);
+
+CREATE INDEX IF NOT EXISTS fixed_expenses_user_idx ON money.fixed_expenses (user_id);
+
+CREATE TABLE IF NOT EXISTS money.fixed_expense_runs (
+  fixed_id   bigint NOT NULL REFERENCES money.fixed_expenses(id) ON DELETE CASCADE,
+  month      text   NOT NULL,
+  due_date   date   NOT NULL,
+  PRIMARY KEY (fixed_id, month),
+  CONSTRAINT fixed_expense_runs_month CHECK (month ~ '^[0-9]{4}-[0-9]{2}$')
+);

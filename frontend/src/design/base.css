@@ -154,6 +154,15 @@ video {
   margin: 0 auto;
   display: flex;
   flex-direction: column;
+  /* 공간 밖(대시보드·설정): 상단 바 아래에 짠(민트)과 핏(살구)의 옅은 빛이 양쪽에서 번진다 */
+  background:
+    radial-gradient(75% 260px at 0% 56px, var(--color-money-wash), transparent) no-repeat,
+    radial-gradient(75% 260px at 100% 56px, var(--color-fit-wash), transparent) no-repeat;
+}
+
+/* 공간 안(짠·핏): 그 공간의 옅은 색이 위에서부터 물들었다가 바탕색으로 풀린다 → 어느 공간인지 색으로도 안다 */
+.shell--tabbed {
+  background: linear-gradient(to bottom, var(--color-accent-wash), transparent 340px) no-repeat;
 }
 
 .topbar {
@@ -167,7 +176,11 @@ video {
   padding: env(safe-area-inset-top) max(var(--space-2), env(safe-area-inset-right)) 0
     max(var(--space-4), env(safe-area-inset-left));
   background: var(--color-bg);
-  border-bottom: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-outline);
+}
+
+.shell--tabbed .topbar {
+  background: var(--color-accent-wash);
 }
 
 .topbar__home {
@@ -268,6 +281,10 @@ video {
   flex-direction: column;
   gap: var(--space-6);
   padding: calc(var(--space-6) * 2 + env(safe-area-inset-top)) var(--space-4) var(--space-6);
+  /* 시작 화면과 같은 두 빛: 왼쪽 위의 민트(짠), 오른쪽 위의 살구(핏) */
+  background:
+    radial-gradient(80% 320px at 0% 0%, var(--color-money-wash), transparent) no-repeat,
+    radial-gradient(80% 320px at 100% 0%, var(--color-fit-wash), transparent) no-repeat;
 }
 
 @media (prefers-reduced-motion: reduce) {

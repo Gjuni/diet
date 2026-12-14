@@ -1,4 +1,4 @@
-import { query, queryOne, type Db } from '../db.js';
+import { isUniqueViolation, query, queryOne, type Db } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { addDays, addMonths, monthRange, toKstTime, weekStartOf, type StatRange } from '../lib/time.js';
 import { nextCategoryColor, type MoneyKind } from './defaults.js';
@@ -15,12 +15,13 @@ export const MAX_CATEGORIES_PER_KIND = 50;
 
 export interface CategoryRow {
   id: number;
-  user_id: string;
   kind: MoneyKind;
   name: string;
   color: string | null;
   sort_order: number;
   deleted_at: Date | null;
+  /** "고정 지출" 카테고리 (사용자마다 하나, 지울 수 없다) */
+  is_fixed: boolean;
 }
 
 export interface RecordRow {
@@ -36,7 +37,7 @@ export interface RecordRow {
   category_deleted: boolean;
 }
 
-const CATEGORY_COLUMNS = `id, user_id, kind, name, color, sort_order, deleted_at`;
+const CATEGORY_COLUMNS = `id, kind, name, color, sort_order, deleted_at, is_fixed`;
 
 const RECORD_SELECT = `
   SELECT r.id, r.kind, r.category_id, r.amount, r.memo, r.occurred_at, r.local_date,
@@ -45,7 +46,7 @@ const RECORD_SELECT = `
     JOIN money.categories c ON c.id = r.category_id`;
 
 export function serializeCategory(c: CategoryRow) {
-  return { id: c.id, kind: c.kind, name: c.name, color: c.color, sort_order: c.sort_order };
+  return { id: c.id, kind: c.kind, name: c.name, color: c.color, sort_order: c.sort_order, is_fixed: c.is_fixed };
 }
 
 export function serializeRecord(r: RecordRow) {
@@ -68,10 +69,6 @@ export interface Totals {
 }
 
 const totalsOf = (income: number, expense: number): Totals => ({ income, expense, balance: income - expense });
-
-function isUniqueViolation(err: unknown): boolean {
-  return (err as { code?: string })?.code === '23505';
-}
 
 // -----------------------------------------------------------------------------
 // 카테고리
@@ -127,20 +124,15 @@ export async function updateCategory(
   db: Db,
   userId: string,
   id: number,
-  patch: { name?: string; color?: string | null; sort_order?: number },
+  patch: { name?: string; color?: string | null },
 ): Promise<CategoryRow> {
   const current = await findOwnCategory(db, userId, id, true);
   if (!current || current.deleted_at) throw notFound('카테고리를 찾을 수 없습니다.');
   try {
     const row = await queryOne<CategoryRow>(
       db,
-      `UPDATE money.categories SET name = $2, color = $3, sort_order = $4 WHERE id = $1 RETURNING ${CATEGORY_COLUMNS}`,
-      [
-        id,
-        patch.name ?? current.name,
-        patch.color === undefined ? current.color : (patch.color?.toUpperCase() ?? null),
-        patch.sort_order ?? current.sort_order,
-      ],
+      `UPDATE money.categories SET name = $2, color = $3 WHERE id = $1 RETURNING ${CATEGORY_COLUMNS}`,
+      [id, patch.name ?? current.name, patch.color === undefined ? current.color : (patch.color?.toUpperCase() ?? null)],
     );
     return row!;
   } catch (err) {
@@ -149,8 +141,10 @@ export async function updateCategory(
   }
 }
 
-/** soft delete. 이 카테고리로 쓴 기록은 그대로 남는다. */
+/** soft delete. 이 카테고리로 쓴 기록은 그대로 남는다. "고정 지출" 카테고리는 지울 수 없다. */
 export async function deleteCategory(db: Db, userId: string, id: number, now: Date): Promise<void> {
+  const current = await findOwnCategory(db, userId, id);
+  if (current?.is_fixed && !current.deleted_at) throw conflict('고정 지출 카테고리는 지울 수 없습니다.', 'CATEGORY_PROTECTED');
   const rows = await query(
     db,
     `UPDATE money.categories SET deleted_at = $3 WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL RETURNING id`,
@@ -169,7 +163,7 @@ export async function assertUsableCategory(
   categoryId: number,
   kind: MoneyKind,
   allowDeletedId?: number,
-): Promise<CategoryRow> {
+): Promise<void> {
   const c = await findOwnCategory(db, userId, categoryId);
   if (!c || (c.deleted_at && c.id !== allowDeletedId)) {
     throw badRequest('카테고리를 찾을 수 없습니다.', 'INVALID_CATEGORY', { field: 'category_id' });
@@ -181,7 +175,6 @@ export async function assertUsableCategory(
       { field: 'category_id' },
     );
   }
-  return c;
 }
 
 // -----------------------------------------------------------------------------

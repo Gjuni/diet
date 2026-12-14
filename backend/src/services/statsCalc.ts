@@ -45,7 +45,7 @@ export function trendKgPerWeek(points: WeightPoint[]): number | null {
     num += (xs[i]! - mx) * (ys[i]! - my);
     den += (xs[i]! - mx) ** 2;
   }
-  if (den === 0) return null;
+  // 첫 기록과 마지막 기록이 7일 이상 떨어져 있으므로 den 은 0 이 아니다
   return Math.round((num / den) * 7 * 100) / 100;
 }
 

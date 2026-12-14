@@ -174,14 +174,13 @@ describe('POST /api/coach/target-advice', () => {
       recommended_kcal: 2210,
       recommended_weekly_reduction_kcal: 0,
       level: 'danger',
-      basis: { bmr_kcal: 1749, tdee_kcal: 2711, bmr_source: 'formula', min_target_kcal: 1749 },
     });
     expect((await app.as(alice).get('/me')).body.profile.target_kcal).toBe(before);
   });
 
   it('화면에 적은 기초대사량 / 활동대사량으로 계산한다', async () => {
     const r = await app.as(alice).post('/coach/target-advice', { ...proposal, target_kcal: 1900, weekly_reduction_kcal: 0, bmr_kcal: 1500, tdee_kcal: 2300 });
-    expect(r.body.advice).toMatchObject({ recommended_kcal: 1840, level: 'ok', basis: { bmr_kcal: 1500, tdee_kcal: 2300, bmr_source: 'input', tdee_source: 'input', min_target_kcal: 1500 } });
+    expect(r.body.advice).toMatchObject({ recommended_kcal: 1840, level: 'ok' });
   });
 
   it('코치(AI)의 추천: 전담 코치 프롬프트 + 높은 추론 수준으로 묻고, 숫자는 서버가 다시 자른다', async () => {

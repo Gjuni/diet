@@ -109,7 +109,7 @@ export function ExercisePicker({
     // 바깥 틀은 원래 자리를 지킨다 → 찾기 화면이 열려도 아래 내용이 당겨 올라오지 않는다
     <div className="picker">
       <div
-        className={`picker__box${open ? ' picker__box--open' : ''}`}
+        className={open ? 'picker__box--open' : undefined}
         style={open && box ? { top: box.top, height: box.height } : undefined}
         role={open ? 'dialog' : undefined}
         aria-label={open ? '종목 찾기' : undefined}
@@ -173,16 +173,6 @@ export function ExercisePicker({
             <p className="picker__head">{name ? '찾은 종목' : inGroup ? `${group} 종목` : hasAny ? '예전에 했던 종목' : '종목'}</p>
             {nothing && <p className="picker__empty">{name ? '같은 이름의 종목이 없어요.' : '아직 종목이 없어요. 이름을 적으면 새 종목으로 추가할 수 있어요.'}</p>}
             <ul className="list">
-              {canCreate && nothing && (
-                <li>
-                  <button type="button" className="list-item picker__create" onClick={create}>
-                    <IconPlus size={20} />
-                    <span className="list-item__main">
-                      <span className="list-item__title">'{name}' 새 종목으로 추가</span>
-                    </span>
-                  </button>
-                </li>
-              )}
               {suggestions.map(({ exercise: e, categoryName }) => (
                 <li key={e.id}>
                   <button type="button" className="list-item" onClick={() => pick(e)}>
@@ -210,7 +200,7 @@ export function ExercisePicker({
                   </button>
                 </li>
               ))}
-              {canCreate && !nothing && (
+              {canCreate && (
                 <li>
                   <button type="button" className="list-item picker__create" onClick={create}>
                     <IconPlus size={20} />

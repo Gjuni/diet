@@ -12,11 +12,11 @@ export function EmptyState({ title, children, action }: { title: string; childre
 }
 
 /** 불러오는 중. 스크린리더에도 알린다. */
-export function Loading({ label = '불러오는 중' }: { label?: string }) {
+export function Loading() {
   return (
     <div className="loading" role="status">
       <span className="spinner" aria-hidden="true" />
-      <span>{label}</span>
+      <span>불러오는 중</span>
     </div>
   );
 }

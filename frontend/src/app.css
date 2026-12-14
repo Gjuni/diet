@@ -179,7 +179,7 @@
 }
 
 /*
- * 간단한 로딩 화면 (대시보드·짠·핏으로 들어올 때, 화면을 받아 오는 동안): 공책은 둥실, 덤벨은 들썩, 아래 막대가 흐른다.
+ * 간단한 로딩 화면 (화면 코드나 자료를 받아 오느라 기다림이 길어질 때만): 공책은 둥실, 덤벨은 들썩, 아래 막대가 흐른다.
  * 화면 정가운데에 놓고 내용 자리를 덮는다. 상단 바(20)와 하단 탭(30)은 그 위에 그대로 보인다.
  */
 .brand-loading {
@@ -259,6 +259,34 @@
   .brand-loading__bar::after {
     animation: none;
   }
+}
+
+/* 짠: "고정 지출" 카테고리 안의 목록. 카테고리 이름에 맞춰 들여 쓰고 면을 한 단 낮춰 "그 안"임을 보인다 */
+.fixed-list {
+  border-top: 1px solid var(--color-border);
+  background: var(--color-sunken);
+}
+
+.fixed-item {
+  min-height: 48px;
+  padding-left: calc(var(--space-4) + 34px + var(--space-3));
+}
+
+.fixed-item__day {
+  flex: none;
+  min-width: 34px;
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-small);
+  font-weight: 600;
+  color: var(--color-text-sub);
+}
+
+.fixed-item--add {
+  gap: var(--space-1);
+  font-size: var(--font-small);
+  font-weight: 600;
+  color: var(--color-accent-ink);
 }
 
 /* ---------------------------------------------------------------------------
@@ -376,7 +404,7 @@
 
 /* 확인 화면에서는 카드 밖에 따로 놓인다 */
 .meal__total--box {
-  border: 1px solid var(--color-border);
+  border: 1.5px solid var(--color-outline);
   border-radius: var(--radius-md);
   background: var(--color-surface);
 }
@@ -424,7 +452,7 @@
 }
 
 .food {
-  border: 1px solid var(--color-border);
+  border: 1.5px solid var(--color-outline);
   border-radius: var(--radius-md);
   background: var(--color-surface);
   /* hidden 으로 자르면 그 안에서는 머리가 화면에 붙지 않는다 */
@@ -727,7 +755,8 @@
   width: 100%;
   min-height: 88px;
   padding: var(--space-4);
-  border: 0;
+  border: 1px solid var(--color-accent-line);
+  border-color: color-mix(in srgb, var(--color-accent-line) 55%, var(--color-accent));
   border-radius: var(--radius-md);
   background: var(--color-accent);
   color: var(--color-on-accent);
@@ -935,9 +964,9 @@
 }
 
 .chip[aria-pressed='true'] {
-  border-color: var(--color-text);
-  background: var(--color-text);
-  color: var(--color-bg);
+  border-color: var(--color-accent-line);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
   font-weight: 700;
 }
 
@@ -1166,10 +1195,19 @@
   color: var(--color-text-sub);
 }
 
-.legend-marks span {
+.legend-marks span,
+.legend-link {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+/* 범례가 곧 목록으로 가는 길 (짠 달력의 "고정 지출"). 누르는 자리는 위아래로 넓힌다 */
+.legend-link {
+  margin: -10px 0;
+  padding: 10px 0;
+  color: inherit;
+  text-decoration: none;
 }
 
 /* ---------------------------------------------------------------------------

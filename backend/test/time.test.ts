@@ -72,20 +72,20 @@ describe('KST 날짜 경계 (UTC 저장 → KST 날짜 판단)', () => {
     setNow('2026-11-16T14:59:59Z');
     expect(() => assertNotFuture('2026-11-17')).toThrowError(HttpError);
     try {
-      parseDateParam('2026-11-17', { forbidFuture: true });
+      parseDateParam('2026-11-17');
     } catch (e) {
       expect((e as HttpError).status).toBe(403);
       expect((e as HttpError).code).toBe('FUTURE_DATE');
     }
     setNow('2026-11-16T15:00:00Z');
     expect(() => assertNotFuture('2026-11-17')).not.toThrow();
-    expect(parseDateParam('2026-11-17', { forbidFuture: true })).toBe('2026-11-17');
+    expect(parseDateParam('2026-11-17')).toBe('2026-11-17');
   });
 
   it('잘못된 날짜 형식은 400', () => {
     for (const bad of ['2026-13-01', '2026-02-30', '20261116', 'abc']) {
       try {
-        parseDateParam(bad, { forbidFuture: false });
+        parseDateParam(bad);
         expect.unreachable();
       } catch (e) {
         expect((e as HttpError).status).toBe(400);

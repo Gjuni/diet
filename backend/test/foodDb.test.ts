@@ -7,7 +7,6 @@ import { answerChunks, sse } from './helpers/fakeGemini.js';
 
 const entry = (name: string, kcal: number, carbs: number, protein: number, fat: number, extra: Partial<FoodDbEntry> = {}): FoodDbEntry => ({
   name,
-  rep: null,
   group: '밥류',
   origin: '가정식(분석값)',
   kcal,
@@ -19,14 +18,14 @@ const entry = (name: string, kcal: number, carbs: number, protein: number, fat: 
 });
 const DB = new FoodDb([
   entry('김밥', 140, 20, 4.8, 4.6, { serving_g: 230 }),
-  entry('김밥_참치', 174, 20.3, 7, 7.2, { rep: '김밥', serving_g: 250 }),
+  entry('김밥_참치', 174, 20.3, 7, 7.2, { serving_g: 250 }),
   entry('돌솥 비빔밥', 101, 17.5, 3.4, 1.8, { origin: '외식(재료량으로 계산)', serving_g: 575 }),
   entry('돼지고기볶음(제육볶음)', 195, 4.7, 12.2, 14.2, { group: '볶음류', serving_g: 250 }),
   entry('달걀말이', 193, 1.5, 17.2, 13.2, { group: '구이류' }),
   entry('소불고기', 170, 4.3, 16.4, 9.7, { group: '구이류', serving_g: 200 }),
   entry('오리불고기', 220, 5, 15, 15, { group: '구이류' }),
   entry('붕어찜', 110, 3, 15, 4, { group: '찜류' }),
-  entry('커피_아메리카노 아이스(ICED)', 2, 0.4, 0, 0, { rep: '커피', group: '음료 및 차류', origin: '업체가 낸 값', serving_g: 355 }),
+  entry('커피_아메리카노 아이스(ICED)', 2, 0.4, 0, 0, { group: '음료 및 차류', origin: '업체가 낸 값', serving_g: 355 }),
   // 같은 이름이 두 자료에 있으면 분석한 값을 쓴다
   entry('비빔밥', 112, 17.7, 3.7, 2.7, { origin: '급식(재료량으로 계산)' }),
   entry('비빔밥', 142, 18.8, 6.9, 4.3, { origin: '가정식(분석값)', serving_g: 450 }),

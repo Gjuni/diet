@@ -172,11 +172,11 @@ function availableMemory(): number {
   return os.freemem();
 }
 
-async function diskOf(dir: string): Promise<{ path: string; total_bytes: number; free_bytes: number } | null> {
+async function diskOf(dir: string): Promise<{ total_bytes: number; free_bytes: number } | null> {
   try {
     const root = path.parse(path.resolve(dir)).root || '/';
     const s = await fs.promises.statfs(root);
-    return { path: root, total_bytes: s.blocks * s.bsize, free_bytes: s.bavail * s.bsize };
+    return { total_bytes: s.blocks * s.bsize, free_bytes: s.bavail * s.bsize };
   } catch {
     return null;
   }
@@ -238,10 +238,9 @@ export async function overview() {
          FROM ai_usage_logs WHERE local_date = $1 GROUP BY kind ORDER BY 2 DESC`,
       [today],
     ),
-    query<{ date: string; requests: number; failed: number; tokens: number }>(
+    query<{ date: string; requests: number }>(
       pool,
-      `SELECT local_date AS date, count(*)::int AS requests, count(*) FILTER (WHERE NOT success)::int AS failed,
-              coalesce(sum(coalesce(tokens_in, 0) + coalesce(tokens_out, 0)), 0)::int AS tokens
+      `SELECT local_date AS date, count(*)::int AS requests
          FROM ai_usage_logs WHERE local_date BETWEEN $1 AND $2 GROUP BY local_date ORDER BY local_date`,
       [weekAgo, today],
     ),
@@ -256,9 +255,9 @@ export async function overview() {
         WHERE a.local_date = $1 GROUP BY u.email ORDER BY 2 DESC LIMIT 5`,
       [today],
     ),
-    query<{ key_id: string; requests: number; successes: number; rate_limited: number; failures: number; tokens_in: number; tokens_out: number; daily_exhausted_at: Date | null }>(
+    query<{ key_id: string; requests: number; successes: number; rate_limited: number; failures: number; daily_exhausted_at: Date | null }>(
       pool,
-      `SELECT key_id, requests, successes, rate_limited, failures, tokens_in, tokens_out, daily_exhausted_at
+      `SELECT key_id, requests, successes, rate_limited, failures, daily_exhausted_at
          FROM gemini_key_usage WHERE usage_date = $1`,
       [quotaDayKey(now.getTime(), config.gemini.quotaTimeZone)],
     ),
@@ -278,22 +277,20 @@ export async function overview() {
         successes: row?.successes ?? 0,
         rate_limited: row?.rate_limited ?? 0,
         failures: row?.failures ?? 0,
-        tokens: (row?.tokens_in ?? 0) + (row?.tokens_out ?? 0),
         /** 오늘 무료 한도를 다 쓴 키 */
         exhausted: Boolean(row?.daily_exhausted_at),
       };
     }),
   );
 
-  const days: Array<{ date: string; requests: number; failed: number; tokens: number }> = [];
-  for (let d = weekAgo; d <= today; d = addDays(d, 1)) days.push(daily.find((x) => x.date === d) ?? { date: d, requests: 0, failed: 0, tokens: 0 });
+  const days: Array<{ date: string; requests: number }> = [];
+  for (let d = weekAgo; d <= today; d = addDays(d, 1)) days.push(daily.find((x) => x.date === d) ?? { date: d, requests: 0 });
 
   return {
     generated_at: now,
     server: {
       env: config.nodeEnv,
       node: process.version,
-      platform: `${os.type()} ${os.release()}`,
       cpu_count: os.cpus().length,
       load_avg: os.loadavg().map((v) => Math.round(v * 100) / 100),
       /** 서버(운영체제)가 켜진 뒤 지난 시간 / 백엔드가 시작된 뒤 지난 시간 */
@@ -309,7 +306,6 @@ export async function overview() {
     },
     users: { ...(users ?? { total: 0, pending: 0, new_7d: 0, closed: 0 }), signup_requires_approval: config.signupRequiresApproval },
     ai: {
-      today,
       /** 사용자 한 명이 하루에 쓸 수 있는 횟수 */
       limits_per_user: {
         analyze: config.analyzeDailyLimit,
@@ -317,7 +313,7 @@ export async function overview() {
         coach_meal: config.gemini.coach.mealFeedbackDailyLimit,
         coach_workout: config.gemini.coach.workoutSummaryDailyLimit,
       },
-      by_kind_today: byKind.map((k) => ({ ...k, label: KIND_LABEL[k.kind] ?? k.kind, failed: k.requests - k.succeeded })),
+      by_kind_today: byKind.map(({ succeeded, ...k }) => ({ ...k, label: KIND_LABEL[k.kind] ?? k.kind, failed: k.requests - succeeded })),
       last_7_days: days,
       keys,
       recent_failures: errors.map((e) => ({ at: e.at, label: KIND_LABEL[e.kind] ?? e.kind, error_code: e.error_code })),

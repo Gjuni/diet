@@ -8,6 +8,7 @@ import { formatDateKo, formatDateShort } from '../../lib/date';
 import { fmtDuration, n0, n1, signed } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
+import { MACRO_COLOR } from './macroColor';
 import { onAxis, weightAxis } from './weightAxis';
 
 type WeightRange = '1w' | '1m' | '3m' | 'all';
@@ -88,7 +89,7 @@ function WeightSection() {
               format={kg}
               tickFormat={(v) => n1(v)}
               endLabel="beside"
-              refLine={w.goal_weight_kg !== null && w.points.length > 0 ? { value: w.goal_weight_kg, label: `목표 ${kg(w.goal_weight_kg)}`, extendDomain: false } : null}
+              refLine={w.goal_weight_kg !== null && w.points.length > 0 ? { value: w.goal_weight_kg, label: `목표 ${kg(w.goal_weight_kg)}` } : null}
             />
             <Rows>
               {w.goal_weight_kg !== null && <Row label="목표 체중" value={kg(w.goal_weight_kg)} />}
@@ -146,9 +147,9 @@ function MacroSection() {
   // 비율은 kcal 기준 (탄수화물·단백질 4kcal/g, 지방 9kcal/g)
   const segments = m
     ? [
-        { name: '탄수화물', value: m.totals.carbs_g * 4, color: 'var(--chart-3)' },
-        { name: '단백질', value: m.totals.protein_g * 4, color: 'var(--chart-2)' },
-        { name: '지방', value: m.totals.fat_g * 9, color: 'var(--chart-6)' },
+        { name: '탄수화물', value: m.totals.carbs_g * 4, color: MACRO_COLOR.carbs },
+        { name: '단백질', value: m.totals.protein_g * 4, color: MACRO_COLOR.protein },
+        { name: '지방', value: m.totals.fat_g * 9, color: MACRO_COLOR.fat },
       ]
     : [];
   return (

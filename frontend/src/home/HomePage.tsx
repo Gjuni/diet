@@ -4,21 +4,20 @@ import { useAuth } from '../auth/AuthContext';
 import { ButtonLink, Card, ErrorNotice, IconCoin, IconDumbbell, Row, Rows } from '../design';
 import { formatDateKo, formatDateLong } from '../lib/date';
 import { fmtKRW, fmtSigned, n0, n1 } from '../lib/format';
-import { BrandLoading, useEntryHold } from '../layout/BrandLoading';
+import { BrandLoading, useSlow } from '../layout/BrandLoading';
 import { useServerTime } from '../time/ServerTime';
 
 /**
  * 홈(대시보드): 오늘 하루를 두 장으로 요약한다 (짠 = 쓴 돈, 핏 = 먹고 움직인 것).
  * 숫자는 각 공간 화면과 같은 집계에서 나온다 (GET /api/home/today).
- * 들어올 때 화면 가운데에 공책과 덤벨의 짧은 로딩 화면이 먼저 보이고, 자료가 오면 두 장이 나온다.
+ * 자료가 늦게 올 때만 화면 가운데에 공책과 덤벨의 로딩 화면이 보인다.
  */
 export function HomePage() {
   const { me } = useAuth();
   const { today } = useServerTime();
   const res = useApi<HomeToday>('/home/today', [today]);
-  const held = useEntryHold();
-  const showLoading = !res.error && (res.loading || held);
-  const h = showLoading ? null : res.data;
+  const showLoading = useSlow(res.loading);
+  const h = res.data;
 
   return (
     <>
@@ -31,7 +30,7 @@ export function HomePage() {
 
       {h?.money && (
         <Card data-space="money" aria-label="짠: 오늘 쓴 돈">
-          <div className="split">
+          <div className="card__band">
             <span className="tag tag--accent">
               <IconCoin size={16} />짠
             </span>
@@ -58,7 +57,7 @@ export function HomePage() {
 
       {h && (
         <Card data-space="fit" aria-label="핏: 오늘 먹고 움직인 것">
-          <div className="split">
+          <div className="card__band">
             <span className="tag tag--accent">
               <IconDumbbell size={16} />핏
             </span>
