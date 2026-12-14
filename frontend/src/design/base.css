@@ -270,12 +270,6 @@ video {
   padding: calc(var(--space-6) * 2 + env(safe-area-inset-top)) var(--space-4) var(--space-6);
 }
 
-.splash {
-  min-height: 100dvh;
-  display: grid;
-  place-items: center;
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

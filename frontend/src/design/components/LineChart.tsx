@@ -16,8 +16,10 @@ export interface LineSeries {
  *  - 점 사이는 직선으로만 잇는다 (곡선 보간은 없는 값을 만들어 낸다).
  *  - 격자·축은 가는 실선, 기준선(목표)만 점선.
  *  - 첫 계열의 마지막 값에만 직접 라벨을 붙이고, 나머지는 툴팁·표가 맡는다.
- *    라벨은 선과 겹치지 않는 자리에 둔다: 'beside' 는 마지막 점의 오른쪽(그만큼 오른쪽 여백을 비워 둔다),
- *    'auto' 는 점의 위나 아래 가운데 선이 들어오지 않는 쪽. 글자 둘레에는 면 색의 테두리가 있어 선이 지나가도 읽힌다.
+ *    라벨은 선과 겹치지 않는 자리에 둔다: 'beside' 는 마지막 점의 오른쪽, 'auto' 는 점의 위나 아래 가운데 선이 들어오지 않는 쪽.
+ *    글자 둘레에는 면 색의 테두리가 있어 선이 지나가도 읽힌다.
+ *  - trailing 을 주면 가로축 오른쪽 끝에 값이 없는 칸(예: 내일)이 하나 더 생긴다. 'beside' 라벨은 그 빈 칸에 놓인다
+ *    → 격자와 가로축은 그림 폭을 끝까지 쓰고(한쪽으로 쏠려 보이지 않는다), 마지막 점 오른쪽에 글자 자리가 생긴다.
  */
 export function LineChart({
   labels,
@@ -29,6 +31,7 @@ export function LineChart({
   includeZero = false,
   height = 184,
   endLabel = 'auto',
+  trailing,
   ariaLabel,
 }: {
   /** 칸마다의 이름 (툴팁·표에 쓰는 긴 이름) */
@@ -47,6 +50,8 @@ export function LineChart({
   height?: number;
   /** 마지막 값의 라벨 자리. beside = 점의 오른쪽 (짧은 값에 쓴다), auto = 점의 위나 아래 */
   endLabel?: 'beside' | 'auto';
+  /** 가로축 오른쪽 끝에 두는 빈 칸과 그 눈금 이름 (예: 내일 날짜). 그 칸에는 값이 없다 */
+  trailing?: { label: string } | null;
   ariaLabel: string;
 }) {
   const { ref, width } = useWidth<HTMLDivElement>();
@@ -72,15 +77,19 @@ export function LineChart({
   const endWidth = Math.ceil(tickWidth(endText) * 1.14) + 2;
   const beside = endLabel === 'beside' && endValue !== null;
 
-  // 세로축 눈금은 그림 왼쪽의 자기 자리에 둔다 (선·점과 겹치지 않게). 라벨을 점 옆에 둘 때는 오른쪽에 그 자리를 비운다.
-  const M = { top: 22, right: beside ? Math.max(14, endWidth + 14) : 14, bottom: 22, left: gutterFor(scale.ticks.map(tickFormat)) };
+  // 세로축 눈금은 그림 왼쪽의 자기 자리에 둔다 (선·점과 겹치지 않게).
+  // 라벨을 점 옆에 두는데 빈 칸(trailing)이 없으면 오른쪽 여백에 그 자리를 비운다.
+  const M = { top: 22, right: beside && !trailing ? Math.max(14, endWidth + 14) : 14, bottom: 22, left: gutterFor(scale.ticks.map(tickFormat)) };
   const plotW = Math.max(10, width - M.left - M.right);
   const plotH = height - M.top - M.bottom;
-  const xOf = (i: number) => M.left + (n <= 1 ? plotW / 2 : (i / (n - 1)) * plotW);
+  // 오른쪽 끝의 빈 칸: 다른 칸과 같은 너비를 기본으로, 옆에 적는 라벨이 들어갈 만큼은 넓힌다 (그림 폭의 절반을 넘지 않게)
+  const gap = trailing ? Math.min(plotW / 2, Math.max(plotW / Math.max(1, n), beside ? endWidth + 14 - M.right : 0)) : 0;
+  const dataW = plotW - gap;
+  const xOf = (i: number) => M.left + (n <= 1 ? dataW / 2 : (i / (n - 1)) * dataW);
   const yOf = (v: number) => M.top + plotH - ((v - scale.min) / (scale.max - scale.min)) * plotH;
 
   const sel = useIndexSelection(n, xOf);
-  const every = labelEvery(n, plotW);
+  const every = labelEvery(n, dataW);
   const hasData = series.some((s) => s.values.some((v) => v !== null));
 
   // 마지막 값 라벨의 자리
@@ -143,6 +152,11 @@ export function LineChart({
               </text>
             )
           ) : null,
+        )}
+        {trailing && (
+          <text className="chart__tick" x={M.left + plotW} y={height - 6} textAnchor="end">
+            {trailing.label}
+          </text>
         )}
         {series.map((s) => {
           const pts = s.values.map((v, i) => (v === null ? null : ([xOf(i), yOf(v)] as const))).filter((p) => p !== null);

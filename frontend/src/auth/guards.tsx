@@ -1,14 +1,11 @@
 import type { ReactNode } from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { Loading } from '../design';
+import { BrandLoading } from '../layout/BrandLoading';
 import { useAuth } from './AuthContext';
 
+/** 로그인 여부를 확인하는 동안: 공책과 덤벨의 간단한 로딩 화면 */
 export function Splash() {
-  return (
-    <div className="splash">
-      <Loading label="짠핏을 여는 중" />
-    </div>
-  );
+  return <BrandLoading label="짠핏을 여는 중" />;
 }
 
 /** 로그인 + 프로필이 있어야 들어갈 수 있는 화면 */

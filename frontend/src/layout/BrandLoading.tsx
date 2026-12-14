@@ -1,12 +1,28 @@
+import { useEffect, useState } from 'react';
+
+/** 화면에 들어올 때 로딩 화면을 보여 주는 가장 짧은 시간 (그림이 번쩍하고 사라지지 않게) */
+const ENTRY_HOLD_MS = 500;
+
+/** 화면에 막 들어왔는지: 들어온 뒤 잠깐(0.5초) 동안 true. 대시보드·짠·핏으로 넘어올 때 로딩 화면을 보여 주는 데 쓴다 */
+export function useEntryHold(): boolean {
+  const [held, setHeld] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => setHeld(false), ENTRY_HOLD_MS);
+    return () => window.clearTimeout(t);
+  }, []);
+  return held;
+}
+
 /**
- * 대시보드로 들어올 때 잠깐 보이는 로딩 화면. 시작 화면(index.html)의 공책과 덤벨을 작게, 글자 없이 쓴다.
+ * 간단한 로딩 화면: 시작 화면(index.html)의 공책과 덤벨을 작게, 글자 없이 쓴다. 화면 정가운데에 놓인다.
  * 공책은 둥실거리고 덤벨은 들린다. 아래의 가는 막대가 흐른다. (움직임을 줄이도록 설정한 기기에서는 멈춘 그림)
+ * 상단 바와 하단 탭은 가리지 않고, 그 사이의 내용만 덮는다.
  */
-export function HomeLoading() {
+export function BrandLoading({ label = '불러오는 중' }: { label?: string }) {
   return (
-    <div className="home-loading" role="status" aria-label="대시보드를 불러오는 중">
+    <div className="brand-loading" role="status" aria-label={label}>
       <svg viewBox="0 0 132 92" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <g className="home-loading__book">
+        <g className="brand-loading__book">
           <rect x="73" y="26" width="8" height="13" rx="2.5" fill="#E5574F" />
           <rect x="73" y="42" width="8" height="13" rx="2.5" fill="#F4B63F" />
           <rect x="22" y="16" width="54" height="64" rx="7" fill="#4F8FD0" />
@@ -20,7 +36,7 @@ export function HomeLoading() {
           <ellipse cx="64.5" cy="44" rx="2.6" ry="1.6" fill="#F5A3B5" />
         </g>
         <g transform="translate(98 60) rotate(-26)">
-          <g className="home-loading__bell">
+          <g className="brand-loading__bell">
             <rect x="-16" y="-3" width="32" height="6" rx="2" fill="#B9C0CA" />
             <rect x="-24" y="-12" width="9" height="24" rx="3.5" fill="#4B5058" />
             <rect x="15" y="-12" width="9" height="24" rx="3.5" fill="#4B5058" />
@@ -29,7 +45,7 @@ export function HomeLoading() {
           </g>
         </g>
       </svg>
-      <span className="home-loading__bar" />
+      <span className="brand-loading__bar" />
     </div>
   );
 }

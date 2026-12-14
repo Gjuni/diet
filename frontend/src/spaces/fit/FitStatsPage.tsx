@@ -4,7 +4,7 @@ import { useApi } from '../../api/hooks';
 import type { Adjustment, MacroRatioStats, StatRange, WeeklyCalories, WeightStats, WorkoutStatsResponse } from '../../api/types';
 import { BarChart, Card, ChartFrame, ConfirmButton, DonutChart, EmptyState, ErrorNotice, LineChart, Loading, Row, Rows, SegmentedControl, useToast } from '../../design';
 import { useAuth } from '../../auth/AuthContext';
-import { formatDateKo, formatDateShort } from '../../lib/date';
+import { addDays, formatDateKo, formatDateShort } from '../../lib/date';
 import { fmtDuration, n0, n1, signed } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
@@ -79,8 +79,10 @@ function WeightSection() {
               ]}
               format={kg}
               tickFormat={(v) => n1(v)}
-              // 마지막 체중은 점의 오른쪽에 적는다 (점을 잇는 선과 겹치지 않게)
+              // 가로축 끝에 내일 칸을 하나 더 둔다 (아직 기록이 없는 자리). 마지막 체중은 그 칸, 점의 오른쪽에 적는다
+              // → 점을 잇는 선과 겹치지 않고, 그림이 한쪽으로 쏠리지 않는다
               endLabel="beside"
+              trailing={{ label: formatDateShort(addDays(today, 1)) }}
               refLine={w.goal_weight_kg !== null && w.points.length > 0 ? { value: w.goal_weight_kg, label: `목표 ${kg(w.goal_weight_kg)}`, extendDomain: false } : null}
             />
             <Rows>

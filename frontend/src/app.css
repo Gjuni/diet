@@ -178,35 +178,42 @@
   font-size: var(--font-small);
 }
 
-/* 대시보드로 들어올 때의 짧은 로딩 화면: 공책은 둥실, 덤벨은 들썩, 아래 막대가 흐른다 */
-.home-loading {
+/*
+ * 간단한 로딩 화면 (대시보드·짠·핏으로 들어올 때, 화면을 받아 오는 동안): 공책은 둥실, 덤벨은 들썩, 아래 막대가 흐른다.
+ * 화면 정가운데에 놓고 내용 자리를 덮는다. 상단 바(20)와 하단 탭(30)은 그 위에 그대로 보인다.
+ */
+.brand-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
   display: grid;
+  place-content: center;
   justify-items: center;
   gap: var(--space-4);
-  padding: var(--space-6) 0;
+  background: var(--color-bg);
 }
 
-.home-loading svg {
+.brand-loading svg {
   width: 132px;
   height: 92px;
   overflow: visible;
 }
 
-.home-loading__book,
-.home-loading__bell {
+.brand-loading__book,
+.brand-loading__bell {
   transform-box: fill-box;
   transform-origin: center;
 }
 
-.home-loading__book {
-  animation: home-loading-book 1.2s ease-in-out infinite;
+.brand-loading__book {
+  animation: brand-loading-book 1.2s ease-in-out infinite;
 }
 
-.home-loading__bell {
-  animation: home-loading-bell 1.2s ease-in-out -0.6s infinite;
+.brand-loading__bell {
+  animation: brand-loading-bell 1.2s ease-in-out -0.6s infinite;
 }
 
-.home-loading__bar {
+.brand-loading__bar {
   position: relative;
   width: 96px;
   height: 4px;
@@ -215,29 +222,29 @@
   background: var(--color-sunken);
 }
 
-.home-loading__bar::after {
+.brand-loading__bar::after {
   content: '';
   position: absolute;
   inset: 0;
   width: 45%;
   border-radius: 2px;
   background: linear-gradient(90deg, var(--color-money), var(--color-fit));
-  animation: home-loading-sweep 1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+  animation: brand-loading-sweep 1s cubic-bezier(0.45, 0, 0.55, 1) infinite;
 }
 
-@keyframes home-loading-book {
+@keyframes brand-loading-book {
   50% {
     transform: translateY(-5px) rotate(-2deg);
   }
 }
 
-@keyframes home-loading-bell {
+@keyframes brand-loading-bell {
   50% {
     transform: translateY(-9px) rotate(-6deg);
   }
 }
 
-@keyframes home-loading-sweep {
+@keyframes brand-loading-sweep {
   from {
     transform: translateX(-110%);
   }
@@ -247,9 +254,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .home-loading__book,
-  .home-loading__bell,
-  .home-loading__bar::after {
+  .brand-loading__book,
+  .brand-loading__bell,
+  .brand-loading__bar::after {
     animation: none;
   }
 }

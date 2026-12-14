@@ -4,10 +4,11 @@ import { AuthProvider, useAuth } from './auth/AuthContext';
 import { ApprovalPage, ChangePasswordPage, ForcedPasswordChangePage, ForgotPasswordPage, LoginPage, SignupPage } from './auth/AuthPages';
 import { GuestOnly, RequireApp, RequireAuthNoProfile, RequireMoney } from './auth/guards';
 import { ProfileSetupPage } from './auth/ProfileSetupPage';
-import { Loading, ToastProvider } from './design';
+import { ToastProvider } from './design';
 import { ThemeProvider } from './design/theme';
 import { HomePage } from './home/HomePage';
 import { AppShell, spaceOf } from './layout/AppShell';
+import { BrandLoading } from './layout/BrandLoading';
 import { SettingsPage } from './settings/SettingsPage';
 import { FitCalendarPage } from './spaces/fit/FitCalendarPage';
 import { FitDayPage } from './spaces/fit/FitDayPage';
@@ -44,8 +45,8 @@ function AppRoot() {
         <Route path="/signup" element={<GuestOnly><SignupPage /></GuestOnly>} />
         <Route path="/approval" element={<GuestOnly><ApprovalPage /></GuestOnly>} />
         {/* 관리자: 일반 로그인(/login)과 주소가 다르다. 일반 계정의 로그인 여부와 상관없이 열린다 */}
-        <Route path="/adminLogin" element={<Suspense fallback={<Loading />}><AdminLoginPage /></Suspense>} />
-        <Route path="/admin" element={<Suspense fallback={<Loading />}><AdminPage /></Suspense>} />
+        <Route path="/adminLogin" element={<Suspense fallback={<BrandLoading />}><AdminLoginPage /></Suspense>} />
+        <Route path="/admin" element={<Suspense fallback={<BrandLoading />}><AdminPage /></Suspense>} />
         <Route path="/password/forgot" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />
         <Route path="/password/reset" element={<ForcedPasswordChangePage />} />
         <Route path="/setup" element={<RequireAuthNoProfile><ProfileSetupPage /></RequireAuthNoProfile>} />
@@ -59,7 +60,7 @@ function AppRoot() {
             <Route index element={<Navigate to="/money/calendar" replace />} />
             <Route path="calendar" element={<MoneyCalendarPage />} />
             <Route path="records" element={<MoneyRecordsPage />} />
-            <Route path="stats" element={<Suspense fallback={<Loading />}><MoneyStatsPage /></Suspense>} />
+            <Route path="stats" element={<Suspense fallback={<BrandLoading />}><MoneyStatsPage /></Suspense>} />
             <Route path="settings" element={<MoneySettingsPage />} />
           </Route>
 
@@ -70,7 +71,7 @@ function AppRoot() {
             <Route path="day/:date" element={<FitDayPage />} />
             <Route path="meal/new" element={<MealNewPage />} />
             <Route path="workout" element={<WorkoutPage />} />
-            <Route path="stats" element={<Suspense fallback={<Loading />}><FitStatsPage /></Suspense>} />
+            <Route path="stats" element={<Suspense fallback={<BrandLoading />}><FitStatsPage /></Suspense>} />
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { ApiError } from '../api/client';
-import { Button, Card, ConfirmButton, ErrorNotice, Field, Loading, Row, Rows, useToast } from '../design';
+import { Button, Card, ConfirmButton, ErrorNotice, Field, Row, Rows, useToast } from '../design';
+import { BrandLoading } from '../layout/BrandLoading';
 import { n0, n1 } from '../lib/format';
 import { adminSession, useAdminToken } from './adminSession';
 
@@ -240,7 +241,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
   };
 
   if (error && !overview) return <main className="admin"><ErrorNotice message={error} onRetry={() => void load()} /></main>;
-  if (!overview || !users) return <main className="admin"><Loading /></main>;
+  if (!overview || !users) return <BrandLoading label="관리자 화면을 불러오는 중" />;
 
   const { server, db, ai } = overview;
   const mem = server.memory;
