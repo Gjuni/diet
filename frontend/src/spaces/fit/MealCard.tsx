@@ -65,7 +65,7 @@ export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string;
   };
 
   return (
-    <Card flush aria-label={`${SLOT_LABEL[meal.meal_slot]} ${meal.time_kst}`}>
+    <Card flush className="meal" data-slot={meal.meal_slot} aria-label={`${SLOT_LABEL[meal.meal_slot]} ${meal.time_kst}`}>
       <div className="meal__head">
         <input
           className="input"
@@ -75,7 +75,7 @@ export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string;
           onChange={(e) => setTime(e.target.value)}
           onBlur={() => time !== meal.time_kst && isValidTime(time) && patchMeal({ eaten_at: kstIso(date, time) })}
         />
-        <select className="input slot-select" data-slot={meal.meal_slot} value={meal.meal_slot} aria-label="끼니" onChange={(e) => patchMeal({ meal_slot: e.target.value as MealSlot })}>
+        <select className="input slot-select" value={meal.meal_slot} aria-label="끼니" onChange={(e) => patchMeal({ meal_slot: e.target.value as MealSlot })}>
           {SLOTS.map((s) => (
             <option key={s} value={s}>
               {SLOT_LABEL[s]}

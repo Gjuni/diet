@@ -59,6 +59,11 @@
   --slot-dinner-ink: #4A35B5;
   --slot-snack-bg: #FBE1EA;
   --slot-snack-ink: #A22A5C;
+  /* 끼니 카드의 테두리: 면 위에서 3:1 이상으로 보이는 중간 단계 */
+  --slot-breakfast-line: #B97F00;
+  --slot-lunch-line: #2E9E5B;
+  --slot-dinner-line: #6A4CE2;
+  --slot-snack-line: #D6457F;
 
   /* 달력 칸처럼 자리가 좁은 곳의 숫자 전용 */
   --font-tiny: 11px;
@@ -137,6 +142,10 @@
   --slot-dinner-ink: #BDB2FB;
   --slot-snack-bg: #3F1F2D;
   --slot-snack-ink: #FFA3C4;
+  --slot-breakfast-line: #E0B040;
+  --slot-lunch-line: #4FD19C;
+  --slot-dinner-line: #9887EF;
+  --slot-snack-line: #F27BA8;
 
   --color-on-accent: #111315;
 

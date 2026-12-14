@@ -101,21 +101,17 @@ const patchSessionSchema = z
 // -----------------------------------------------------------------------------
 
 /**
- * GET /api/workouts/categories — 카테고리와 종목 트리.
- * 시간으로 적는 종목에는 kcal_per_min(1분의 순 소모, 내 체중 기준)이 붙는다 → 화면이 "30분 → 약 N kcal" 을 미리 보여 준다.
+ * GET /api/workouts/categories — 카테고리와 종목 트리 + 추천 종목(catalog, 부위별).
+ *  - 시간으로 적는 종목에는 kcal_per_min(1분의 순 소모, 내 체중 기준)이 붙는다 → 화면이 "30분 → 약 N kcal" 을 미리 보여 준다.
+ *  - 추천 종목 가운데 이미 내 종목인 것은 owned_id 가 있다. 운동 화면이 둘을 함께 쓰므로 한 번에 준다.
  */
 workoutsRouter.get('/categories', async (req, res) => {
   const { userId } = getAuth(req);
   const [tree, perMin] = await Promise.all([listCategoryTree(pool, userId), kcalPerMinuteFor(userId)]);
   res.json({
     categories: tree.map((c) => ({ ...c, exercises: c.exercises.map((e) => ({ ...e, kcal_per_min: e.measure === 'duration' ? perMin(e.name) : null })) })),
+    catalog: catalogView(tree.flatMap((c) => c.exercises), perMin),
   });
-});
-
-/** GET /api/workouts/catalog — 추천 종목 (부위별). 이미 내 종목인 것은 owned_id 가 있다 */
-workoutsRouter.get('/catalog', async (req, res) => {
-  const { userId } = getAuth(req);
-  res.json({ groups: await catalogView(pool, userId, await kcalPerMinuteFor(userId)) });
 });
 
 /** POST /api/workouts/catalog/add — 추천 종목을 내 종목으로 만든다 (있으면 그대로 돌려준다) */
@@ -204,7 +200,8 @@ workoutsRouter.post('/timer/start', async (req, res) => {
 
 /**
  * POST /api/workouts/timer/stop — 운동 종료. 시작한 날의 운동을 정리해 돌려준다.
- *   운동 시간·세트·총 볼륨은 기록에서 계산하고, 소모 칼로리만 코치(AI)가 추정한다 (못 쓰면 공식 값).
+ *   운동 시간·세트·총 볼륨·소모 칼로리는 기록에서 계산하고, 코치(AI)는 한마디만 쓴다.
+ *   timer_sec / long: 방금 잰 시간과, 그것이 너무 길어 종료를 잊은 것으로 보이는지.
  */
 workoutsRouter.post('/timer/stop', coachLimiter, async (req, res) => {
   const { userId } = getAuth(req);

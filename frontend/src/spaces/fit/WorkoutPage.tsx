@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
 import type { CatalogGroup, Exercise, WorkoutCategory, WorkoutDayResponse, WorkoutSession } from '../../api/types';
-import { Button, Card, EmptyState, ErrorNotice, IconButton, IconChevronLeft, IconChevronRight, Loading, useToast } from '../../design';
+import { Button, Card, EmptyState, ErrorNotice, IconButton, IconChevronLeft, IconChevronRight, IconPlus, Loading, useToast } from '../../design';
 import { addDays, formatDateLong, isValidDate } from '../../lib/date';
 import { useServerTime } from '../../time/ServerTime';
 import { CardioSheet, DurationSheet } from './CardioSheet';
@@ -17,6 +17,8 @@ import { setGroups } from './workoutUtil';
 type Sheet =
   | { kind: 'new'; exercise: Exercise }
   | { kind: 'edit'; session: WorkoutSession }
+  /** 종목 찾기 화면 */
+  | { kind: 'pick' }
   /** 종목 추가 칸에 적은 이름으로 새 종목 만들기 → 만들면 바로 세트 입력으로 이어진다 */
   | { kind: 'create'; name: string }
   /** 종목 관리 (전체 종목 목록) 와 거기서 여는 수정 시트 */
@@ -33,9 +35,9 @@ type Sheet =
  * 운동 기록: 날짜마다 그날 한 종목만 보인다.
  *  - 오늘은 "운동 시작"으로 시간을 재고, "운동 종료"를 누르면 그날 운동이 정리된다(세트, 총 볼륨, 소모 칼로리).
  *  - 한 종목은 크게, 세트마다 무엇을 했는지 보여 준다. 합계(세트·볼륨·칼로리)는 맨 끝의 운동 정리에만 둔다.
- *  - 종목은 위의 칸에 이름을 적어 추가한다. 예전에 했던 종목은 치는 대로 찾아 주고, 없으면 새 종목으로 만든다.
- *    이름을 몰라도 부위를 눌러 추천 종목에서 고를 수 있다.
- *  - 유산소는 "유산소" 버튼으로 종류와 시간만 적는다 (세트·무게가 없다).
+ *  - 추가 버튼 둘은 그날 한 운동 목록 바로 아래에 나란히 둔다 (다음 기록이 붙을 자리. Hevy 같은 운동 기록 앱도 목록 끝에 둔다).
+ *    "종목 추가"는 찾기 화면을 연다: 이름을 치면 예전에 했던 종목을 찾아 주고, 부위를 눌러 추천 종목에서 고를 수도 있다.
+ *    "유산소"는 종류와 시간만 적는다 (세트·무게가 없다).
  *  - 운동 종료를 잊었거나 시작을 누르지 않은 날은 운동 정리에서 운동 시간을 고친다.
  *  - 전체 종목 목록(이름 바꾸기·삭제·카테고리)은 "종목 관리"에 따로 둔다. 날마다 같은 목록이 쌓여 보이지 않게 하기 위해서다.
  */
@@ -51,13 +53,13 @@ export function WorkoutPage() {
 
   const day = useApi<WorkoutDayResponse>(`/workouts/days/${date}`, [revision]);
   // 기록이 바뀌면 "마지막으로 한 날"도 바뀌므로 함께 다시 불러온다
-  const tree = useApi<{ categories: WorkoutCategory[] }>('/workouts/categories', [revision]);
-  const presets = useApi<{ groups: CatalogGroup[] }>('/workouts/catalog', [revision]);
+  // 내 종목과 추천 종목(부위별)이 함께 온다
+  const tree = useApi<{ categories: WorkoutCategory[]; catalog: CatalogGroup[] }>('/workouts/categories', [revision]);
   const [pickedCategory, setPickedCategory] = useState<number | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
 
   const categories = tree.data?.categories ?? [];
-  const catalog = presets.data?.groups ?? [];
+  const catalog = tree.data?.catalog ?? [];
   const sessions = day.data?.sessions ?? [];
   /** 시간으로 적는 종목의 1분당 소모 칼로리 (세트 입력 시트가 미리 보여 주는 데 쓴다) */
   const kcalPerMin = (exerciseId: number) => categories.flatMap((c) => c.exercises).find((e) => e.id === exerciseId)?.kcal_per_min ?? null;
@@ -71,10 +73,10 @@ export function WorkoutPage() {
 
   /** 추천 종목을 골랐을 때: 내 종목으로 만든 뒤(이미 있으면 그대로) 세트 입력으로 넘어간다 */
   const pickPreset = async (name: string) => {
+    setSheet(null);
     try {
       const { exercise } = await api<{ exercise: Exercise }>('/workouts/catalog/add', { method: 'POST', body: { name } });
       tree.reload();
-      presets.reload();
       pick(exercise);
     } catch (e) {
       toast(errorMessage(e));
@@ -116,19 +118,6 @@ export function WorkoutPage() {
       />
 
       {tree.error && <ErrorNotice message={tree.error} onRetry={tree.reload} />}
-      {/* 종목 추가(이름으로 찾기) 옆에 유산소 버튼: 유산소는 종류와 시간만 적으면 된다 */}
-      <div className="add-row">
-        <ExercisePicker
-          categories={categories}
-          catalog={catalog}
-          loggedIds={loggedIds}
-          onPick={pick}
-          onPickPreset={(name) => void pickPreset(name)}
-          onCreate={(name) => void create(name)}
-        />
-        <Button onClick={() => setSheet({ kind: 'cardio' })}>유산소</Button>
-      </div>
-
       {day.error && <ErrorNotice message={day.error} onRetry={day.reload} />}
       <section className="stack stack--tight" aria-label="이날 한 운동">
         <h2>{date === today ? '오늘 한 운동' : '이날 한 운동'}</h2>
@@ -137,7 +126,7 @@ export function WorkoutPage() {
             <Loading />
           ) : !day.data || sessions.length === 0 ? (
             <EmptyState title={date === today ? '오늘은 아직 운동 기록이 없어요' : '이날은 운동 기록이 없어요'}>
-              위 칸을 눌러 종목을 고르거나, 유산소를 눌러 시간을 적어 보세요.
+              아래에서 종목을 추가하거나 유산소를 기록해 보세요.
             </EmptyState>
           ) : (
             <ul className="list">
@@ -167,6 +156,14 @@ export function WorkoutPage() {
             </ul>
           )}
         </Card>
+        <div className="grid-2">
+          <Button onClick={() => setSheet({ kind: 'pick' })}>
+            <IconPlus size={18} /> 종목 추가
+          </Button>
+          <Button onClick={() => setSheet({ kind: 'cardio' })}>
+            <IconPlus size={18} /> 유산소
+          </Button>
+        </div>
       </section>
 
       {/*
@@ -202,6 +199,17 @@ export function WorkoutPage() {
           date={sheet.session.local_date}
           session={sheet.session}
           kcalPerMin={kcalPerMin(sheet.session.exercise.id)}
+          onClose={() => setSheet(null)}
+        />
+      )}
+      {sheet?.kind === 'pick' && (
+        <ExercisePicker
+          categories={categories}
+          catalog={catalog}
+          loggedIds={loggedIds}
+          onPick={pick}
+          onPickPreset={(name) => void pickPreset(name)}
+          onCreate={(name) => void create(name)}
           onClose={() => setSheet(null)}
         />
       )}

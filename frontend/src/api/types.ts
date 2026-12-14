@@ -231,16 +231,6 @@ export interface LabelView {
   consistent: boolean;
 }
 
-/** 100g당 값을 가져온 자료 (식품의약품안전처 식품영양성분 자료) */
-export interface FoodDbRef {
-  name: string;
-  /** 자료의 종류: 가정식(분석값) / 외식(분석값) / 외식(재료량으로 계산) / 급식(재료량으로 계산) / 업체가 낸 값 */
-  origin: string;
-  /** 자료의 1인분 무게(g). 모르면 null */
-  serving_g: number | null;
-  matched: 'name' | 'similar';
-}
-
 export interface AnalyzedItem {
   name: string;
   category: Category;
@@ -252,8 +242,6 @@ export interface AnalyzedItem {
   from_label?: boolean;
   /** 영양성분표에서 읽은 분량들 (표가 아니면 null) */
   label?: LabelView | null;
-  /** 100g당 값을 식약처 식품영양성분 자료에서 찾아 넣었으면 그 자료. null 이면 AI 가 추정한 값 */
-  db?: FoodDbRef | null;
   nutrition: { carbs_g: number; protein_g: number; fat_g: number; kcal: number } | null;
   ai_raw: Record<string, unknown>;
 }

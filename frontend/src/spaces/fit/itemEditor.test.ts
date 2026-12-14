@@ -92,7 +92,6 @@ describe('식약처 자료에서 찾은 음식', () => {
     note: null,
     from_label: false,
     label: null,
-    db: { name: '김밥', origin: '가정식(분석값)', serving_g: 230, matched: 'name' },
     nutrition: { carbs_g: 60, protein_g: 14.4, fat_g: 13.8, kcal: 420 },
     ai_raw: {},
   };

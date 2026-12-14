@@ -593,18 +593,9 @@ export class MealCoachService {
           return await this.finish(userId, mealId, n, null, null);
         }
 
-        const sum = (items: typeof counted) =>
-          items.reduce(
-            (a, it) => ({
-              carbs_g: a.carbs_g + (it.carbs_g ?? 0),
-              protein_g: a.protein_g + (it.protein_g ?? 0),
-              fat_g: a.fat_g + (it.fat_g ?? 0),
-              kcal: a.kcal + (it.kcal ?? 0),
-            }),
-            { carbs_g: 0, protein_g: 0, fat_g: 0, kcal: 0 },
-          );
         const r1 = (v: number) => Math.round(v * 10) / 10;
-        const totals = sum(counted);
+        // 끼니 합계는 식단 화면과 같은 값(mealService.mealTotals)을 쓴다. 먹은 양을 모르는 음식은 이미 빠져 있다
+        const totals = mine.totals;
         const targets = { kcal: profile.target_kcal, ...macroTargetGrams(profile.target_kcal, ratioOf(profile)) };
 
         const day: DayTotalsRow = await dayTotals(pool, userId, meal.local_date);
@@ -625,7 +616,7 @@ export class MealCoachService {
                 fat_g: it.fat_g,
                 kcal: it.kcal,
               })),
-              totals: { carbs_g: r1(totals.carbs_g), protein_g: r1(totals.protein_g), fat_g: r1(totals.fat_g), kcal: r1(totals.kcal) },
+              totals,
               items_missing_grams: mine.items.length - counted.length,
               // 기준에 쓰는 비율과 판정은 서버가 계산해 준다
               checks,
@@ -642,18 +633,7 @@ export class MealCoachService {
             },
             other_meals: meals
               .filter((m) => m.id !== mealId)
-              .map((m) => {
-                const t = sum(m.items.filter((it) => it.grams !== null));
-                return {
-                  slot: m.meal_slot,
-                  time: m.time_kst,
-                  items: m.items.map((it) => it.name),
-                  kcal: r1(t.kcal),
-                  carbs_g: r1(t.carbs_g),
-                  protein_g: r1(t.protein_g),
-                  fat_g: r1(t.fat_g),
-                };
-              }),
+              .map((m) => ({ slot: m.meal_slot, time: m.time_kst, items: m.items.map((it) => it.name), kcal: m.totals.kcal, carbs_g: m.totals.carbs_g, protein_g: m.totals.protein_g, fat_g: m.totals.fat_g })),
         };
         const facts = collectFacts(payload);
         const ai = await askCoach({

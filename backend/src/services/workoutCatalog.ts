@@ -40,9 +40,10 @@ async function ownExercises(db: Db, userId: string): Promise<ExerciseRow[]> {
 /**
  * 추천 종목 목록. owned_id: 이미 같은 이름의 내 종목이 있으면 그 id (없으면 null → 고를 때 만든다).
  * kcal_per_min: 시간으로 적는 종목을 1분 했을 때의 순 소모 (그 사용자의 체중으로 계산한 값).
+ * mine: 그 사용자의 종목들 (종목 목록을 이미 읽었으면 그것을 넘긴다 — 다시 조회하지 않는다)
  */
-export async function catalogView(db: Db, userId: string, kcalPerMin: (name: string) => number) {
-  const owned = new Map((await ownExercises(db, userId)).map((e) => [normalizeName(e.name), e.id]));
+export function catalogView(mine: ReadonlyArray<{ id: number; name: string }>, kcalPerMin: (name: string) => number) {
+  const owned = new Map(mine.map((e) => [normalizeName(e.name), e.id]));
   return WORKOUT_CATALOG.map((g) => ({
     name: g.name,
     cardio: g.cardio,

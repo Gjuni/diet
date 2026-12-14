@@ -42,7 +42,7 @@ describe('추천 종목: 이름을 치지 않고 골라서 내 종목으로 만�
     const a = app.as(alice);
     const tree = (await a.get('/workouts/categories')).body.categories as Tree;
     const squatId = tree.flatMap((c) => c.exercises).find((e) => e.name === '스쿼트')!.id;
-    const groups = (await a.get('/workouts/catalog')).body.groups as Catalog;
+    const groups = (await a.get('/workouts/categories')).body.catalog as Catalog;
 
     expect(groups.map((g) => g.name)).toEqual(['가슴', '등', '하체', '어깨', '팔', '코어', '유산소']);
     expect(groups.filter((g) => g.cardio).map((g) => g.name)).toEqual(['유산소']);
@@ -79,7 +79,7 @@ describe('추천 종목: 이름을 치지 않고 골라서 내 종목으로 만�
     const squat = tree.flatMap((c) => c.exercises).find((e) => e.name === '스쿼트')!;
     expect(squat.kcal_per_min).toBeNull();
     expect((await a.post('/workouts/catalog/add', { name: '스쿼트' })).body.exercise.id).toBe(squat.id);
-    expect((await a.get('/workouts/catalog')).body.groups.flatMap((g: Catalog[number]) => g.items).find((i: { name: string }) => i.name === '걷기').owned_id).toBe(walk.body.exercise.id);
+    expect((await a.get('/workouts/categories')).body.catalog.flatMap((g: Catalog[number]) => g.items).find((i: { name: string }) => i.name === '걷기').owned_id).toBe(walk.body.exercise.id);
 
     expect((await a.post('/workouts/catalog/add', { name: '없는 운동' })).status).toBe(404);
   });

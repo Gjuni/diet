@@ -66,6 +66,10 @@ const pairs = (onAccent) => [
   ['--color-income', '--color-surface', UI, '수입 막대 / 면'],
   ['--color-expense', '--color-surface', UI, '지출 막대 / 면'],
   ['--color-mark-weight', '--color-surface', UI, '달력의 체중 잰 날 표시 / 면'],
+  ['--slot-breakfast-line', '--color-bg', UI, '끼니 카드 테두리: 아침 / 바탕'],
+  ['--slot-lunch-line', '--color-bg', UI, '끼니 카드 테두리: 점심 / 바탕'],
+  ['--slot-dinner-line', '--color-bg', UI, '끼니 카드 테두리: 저녁 / 바탕'],
+  ['--slot-snack-line', '--color-bg', UI, '끼니 카드 테두리: 간식/야식 / 바탕'],
 ];
 
 let failed = 0;

@@ -196,7 +196,39 @@
   height: 44px;
 }
 
-/* 끼니 고르는 칸: 끼니마다 색이 다르다 (색만으로 알리지 않는다 — 칸에 끼니 이름이 적혀 있다) */
+/*
+ * 끼니 색: 그 끼니에 먹은 것을 묶은 카드의 테두리가 끼니마다 다르다 (아침 노랑 · 점심 초록 · 저녁 보라 · 간식 분홍).
+ * 끼니를 바꾸면 테두리 색이 따라 바뀐다. 끼니 고르는 칸도 같은 색의 옅은 바탕을 쓴다.
+ * 색만으로 알리지 않는다 — 칸에 끼니 이름이 적혀 있다.
+ */
+[data-slot='breakfast'] {
+  --slot-bg: var(--slot-breakfast-bg);
+  --slot-ink: var(--slot-breakfast-ink);
+  --slot-line: var(--slot-breakfast-line);
+}
+
+[data-slot='lunch'] {
+  --slot-bg: var(--slot-lunch-bg);
+  --slot-ink: var(--slot-lunch-ink);
+  --slot-line: var(--slot-lunch-line);
+}
+
+[data-slot='dinner'] {
+  --slot-bg: var(--slot-dinner-bg);
+  --slot-ink: var(--slot-dinner-ink);
+  --slot-line: var(--slot-dinner-line);
+}
+
+[data-slot='snack'] {
+  --slot-bg: var(--slot-snack-bg);
+  --slot-ink: var(--slot-snack-ink);
+  --slot-line: var(--slot-snack-line);
+}
+
+.meal[data-slot] {
+  border: 2px solid var(--slot-line);
+}
+
 .slot-select {
   border-color: transparent;
   background-color: var(--slot-bg, var(--color-surface));
@@ -208,26 +240,6 @@
   background: var(--color-surface);
   color: var(--color-text);
   font-weight: 400;
-}
-
-.slot-select[data-slot='breakfast'] {
-  --slot-bg: var(--slot-breakfast-bg);
-  --slot-ink: var(--slot-breakfast-ink);
-}
-
-.slot-select[data-slot='lunch'] {
-  --slot-bg: var(--slot-lunch-bg);
-  --slot-ink: var(--slot-lunch-ink);
-}
-
-.slot-select[data-slot='dinner'] {
-  --slot-bg: var(--slot-dinner-bg);
-  --slot-ink: var(--slot-dinner-ink);
-}
-
-.slot-select[data-slot='snack'] {
-  --slot-bg: var(--slot-snack-bg);
-  --slot-ink: var(--slot-snack-ink);
 }
 
 .meal__foot {
@@ -820,23 +832,6 @@
   color: var(--color-text-sub);
 }
 
-/* 종목 추가 칸과 유산소 버튼을 한 줄에 둔다 (찾기 화면이 열리면 칸만 화면 전체로 커진다) */
-.add-row {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-}
-
-.add-row > .picker {
-  flex: 1;
-  min-width: 0;
-}
-
-.add-row > .btn {
-  flex: none;
-  min-height: 48px;
-}
-
 /* 찾기 화면의 부위 칩 줄 */
 .picker__groups {
   padding: var(--space-2) var(--space-4) 0;
@@ -957,22 +952,10 @@
 }
 
 /*
- * 종목 추가 칸.
- *  닫혀 있을 때: 화면 흐름 안의 검색 칸 하나.
- *  누르면: 화면 전체를 덮는 찾기 화면이 된다. 입력 칸은 맨 위에 고정되고 "찾은 종목" 목록만 스크롤된다.
- *  바깥 틀(.picker)이 원래 자리를 지키고 있어서, 열고 닫을 때 뒤의 내용이 밀리지 않는다.
+ * 종목 찾기 화면: "종목 추가"를 누르면 화면 전체를 덮는다.
+ * 입력 칸은 맨 위에 고정되고 그 아래 목록만 스크롤된다.
  */
 .picker {
-  min-height: 48px;
-}
-
-.picker__bar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.picker__box--open {
   position: fixed;
   /* 키보드를 뺀, 실제로 보이는 영역에 맞춘다 (top·height 는 visualViewport 값으로 덮어쓴다) */
   top: 0;
@@ -987,6 +970,12 @@
   margin: 0 auto;
   padding: calc(var(--space-2) + env(safe-area-inset-top)) var(--space-3) 0;
   background: var(--color-bg);
+}
+
+.picker__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 .picker__panel {

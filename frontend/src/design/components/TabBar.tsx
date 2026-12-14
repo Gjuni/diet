@@ -85,7 +85,7 @@ export function TabBar({ label, pathname, slots, navRef }: { label: string; path
  * 이 안에서 시작한 손짓은 탭 넘기기로 보지 않는다 (글자 입력, 시트, 차트 값 보기, 옆으로 넘기는 목록).
  * 화면 어디든 [data-swipe-lock] 이 있으면 그 화면에서는 아예 넘기지 않는다 (저장하지 않은 입력이 있을 때).
  */
-const NO_SWIPE = 'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="slider"], .chart__plot, .chips--scroll, .picker, [data-noswipe]';
+const NO_SWIPE = 'input, textarea, select, [contenteditable="true"], [role="dialog"], [role="slider"], .chart__plot, .chips--scroll, [data-noswipe]';
 
 /** 손짓이 시작된 곳에서 위로 올라가며 옆으로 스크롤되는 칸이 있는지 */
 function insideHorizontalScroller(el: Element | null, stop: Element): boolean {
