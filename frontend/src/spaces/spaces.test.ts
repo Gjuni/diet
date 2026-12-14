@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { onAxis, weightAxis } from './fit/weightAxis';
 import type { WorkoutSession } from '../api/types';
 import { clockText } from './fit/WorkoutTimer';
 import { choseong, findExerciseByName, matchScore, sessionLine, setGroups, setText, suggestExercises } from './fit/workoutUtil';
@@ -95,5 +96,35 @@ describe('종목 한 줄 요약과 타이머 표기 (기록에서 바로 계산)
     expect(clockText(725.9)).toBe('12:05');
     expect(clockText(3729)).toBe('1:02:09');
     expect(clockText(-5)).toBe('00:00');
+  });
+});
+
+describe('체중 차트의 가로축: 달력의 하루하루를 같은 간격으로', () => {
+  it('1주: 하루 간격으로 적고, 오늘은 굵게, 오른쪽 빈 날(내일)까지 적는다', () => {
+    const a = weightAxis('2026-12-08', '2026-12-14');
+    expect(a.dates).toEqual(['2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15']);
+    expect(a.todayIndex).toBe(6);
+    expect(a.ticks).toEqual([{ index: 0 }, { index: 1 }, { index: 2 }, { index: 3 }, { index: 4 }, { index: 5 }, { index: 6, strong: true }, { index: 7 }]);
+  });
+
+  it('1개월: 오늘에서 거꾸로 7일 간격. 오늘 뒤에는 빈 날만 두고 이름은 적지 않는다', () => {
+    const a = weightAxis('2026-11-15', '2026-12-14'); // 30일
+    expect(a.dates).toHaveLength(35);
+    expect(a.dates.at(-1)).toBe('2026-12-19');
+    expect(a.ticks.map((t) => a.dates[t.index])).toEqual(['2026-11-16', '2026-11-23', '2026-11-30', '2026-12-07', '2026-12-14']);
+    expect(a.ticks.at(-1)).toEqual({ index: 29, strong: true });
+  });
+
+  it('3개월은 14일 간격, 더 길면 간격을 넓힌다. 기록이 하루뿐이어도 오늘과 내일이 있다', () => {
+    const q = weightAxis('2026-09-16', '2026-12-14'); // 90일
+    expect(q.ticks.map((t) => q.dates[t.index]).slice(-3)).toEqual(['2026-11-16', '2026-11-30', '2026-12-14']);
+    expect(weightAxis('2025-12-15', '2026-12-14').ticks.length).toBeLessThanOrEqual(7);
+    expect(weightAxis('2026-12-14', '2026-12-14')).toEqual({ dates: ['2026-12-14', '2026-12-15'], todayIndex: 0, ticks: [{ index: 0, strong: true }, { index: 1 }] });
+  });
+
+  it('기록은 자기 날짜의 칸에 놓이고, 기록하지 않은 날은 비어 있다', () => {
+    const a = weightAxis('2026-12-10', '2026-12-14');
+    const points = [{ date: '2026-12-10', weight_kg: 80.4 }, { date: '2026-12-13', weight_kg: 79.9 }];
+    expect(onAxis(a.dates, points, (p) => p.weight_kg)).toEqual([80.4, null, null, 79.9, null, null]);
   });
 });

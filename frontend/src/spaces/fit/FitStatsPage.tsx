@@ -4,10 +4,11 @@ import { useApi } from '../../api/hooks';
 import type { Adjustment, MacroRatioStats, StatRange, WeeklyCalories, WeightStats, WorkoutStatsResponse } from '../../api/types';
 import { BarChart, Card, ChartFrame, ConfirmButton, DonutChart, EmptyState, ErrorNotice, LineChart, Loading, Row, Rows, SegmentedControl, useToast } from '../../design';
 import { useAuth } from '../../auth/AuthContext';
-import { addDays, formatDateKo, formatDateShort } from '../../lib/date';
+import { formatDateKo, formatDateShort } from '../../lib/date';
 import { fmtDuration, n0, n1, signed } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
+import { onAxis, weightAxis } from './weightAxis';
 
 type WeightRange = '1w' | '1m' | '3m' | 'all';
 type MacroRange = 'week' | '1m' | '3m';
@@ -54,6 +55,7 @@ function WeightSection() {
   const [range, setRange] = useState<WeightRange>('1w');
   const res = useApi<WeightStats>(`/stats/weight?range=${range}`, [revision, today]);
   const w = res.data;
+  const axis = weightAxis(w?.from ?? today, w?.to ?? today);
 
   return (
     <Card>
@@ -70,19 +72,22 @@ function WeightSection() {
         {res.loading && <Loading />}
         {w && (
           <div className={res.stale ? 'stack is-stale' : 'stack'}>
+            {/*
+              가로축은 달력의 하루하루다 (기록한 날만 늘어놓지 않는다): 날짜 간격이 실제와 같고, 점이 자기 날짜 바로 위에 찍힌다.
+              오늘은 굵게 적고, 오늘 오른쪽의 빈 날에 마지막 체중을 적는다 (점을 잇는 선과 겹치지 않는다).
+            */}
             <LineChart
               ariaLabel={w.latest_weight_kg === null ? '체중 기록이 없습니다' : `체중 변화. 최근 체중 ${kg(w.latest_weight_kg)}`}
-              labels={w.points.map((p) => formatDateShort(p.date))}
+              labels={axis.dates.map((d) => formatDateKo(d))}
+              tickLabels={axis.dates.map((d) => formatDateShort(d))}
+              ticks={axis.ticks}
               series={[
-                { name: '체중', color: 'var(--color-fit-line)', values: w.points.map((p) => p.weight_kg) },
-                { name: '7일 평균', color: 'var(--color-text-sub)', values: w.points.map((p) => p.ma7), quiet: true },
+                { name: '체중', color: 'var(--color-fit-line)', values: onAxis(axis.dates, w.points, (p) => p.weight_kg) },
+                { name: '7일 평균', color: 'var(--color-text-sub)', values: onAxis(axis.dates, w.points, (p) => p.ma7), quiet: true },
               ]}
               format={kg}
               tickFormat={(v) => n1(v)}
-              // 가로축 끝에 내일 칸을 하나 더 둔다 (아직 기록이 없는 자리). 마지막 체중은 그 칸, 점의 오른쪽에 적는다
-              // → 점을 잇는 선과 겹치지 않고, 그림이 한쪽으로 쏠리지 않는다
               endLabel="beside"
-              trailing={{ label: formatDateShort(addDays(today, 1)) }}
               refLine={w.goal_weight_kg !== null && w.points.length > 0 ? { value: w.goal_weight_kg, label: `목표 ${kg(w.goal_weight_kg)}`, extendDomain: false } : null}
             />
             <Rows>
