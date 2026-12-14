@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AnalyzedItem } from '../../api/types';
 import { itemNutrition } from '../../lib/nutrition';
-import { applyLabelPick, draftFromAnalysis, draftToPayload, emptyDraft, evaluateDraft, servingCountText } from './ItemEditor';
+import { applyLabelPick, draftFromAnalysis, draftToPayload, draftTotals, emptyDraft, evaluateDraft, servingCountText } from './ItemEditor';
 
 // 실제 제품의 영양성분표: 총 내용량 74g (18.5g × 4봉지), 1봉지당 85kcal / 총 343kcal
 const LABEL_ITEM: AnalyzedItem = {
@@ -118,5 +118,30 @@ describe('식약처 자료에서 찾은 음식', () => {
     expect(noServing.db).not.toBeNull();
     expect(noServing.label).toBeNull();
     expect(draftFromAnalysis({ ...FOOD_ITEM, db: null }).db).toBeNull();
+  });
+});
+
+describe('저장하기 전의 끼니 합계', () => {
+  const food = (name: string, grams: string, carbs: string, protein: string, fat: string) => ({
+    ...emptyDraft(),
+    name,
+    grams,
+    mode: 'per100' as const,
+    per100: { carbs, protein, fat, kcal: '' },
+  });
+  const rice = food('쌀밥', '400', '32', '2.5', '0.3'); // 128 / 10 / 1.2 → 562.8kcal
+  const salad = food('닭가슴살 샐러드', '300', '4', '12', '3'); // 12 / 36 / 9 → 273kcal
+
+  it('음식마다 계산한 값을 더한다 (서버가 저장한 뒤 돌려주는 끼니 합계와 같은 숫자)', () => {
+    expect(draftTotals([rice, salad])).toEqual({ carbs_g: 140, protein_g: 46, fat_g: 10.2, kcal: 835.8 });
+    // 0.1 단위 값을 여러 번 더해도 오차가 끼지 않는다
+    const tenth = food('소스', '10', '1', '1', '1'); // 0.1 / 0.1 / 0.1 → 1.7kcal
+    expect(draftTotals([tenth, tenth, tenth])).toEqual({ carbs_g: 0.3, protein_g: 0.3, fat_g: 0.3, kcal: 5.1 });
+  });
+
+  it('먹은 양을 적지 않았거나 아직 맞지 않는 음식은 빠진다', () => {
+    expect(draftTotals([rice, { ...salad, grams: '' }])).toEqual({ carbs_g: 128, protein_g: 10, fat_g: 1.2, kcal: 562.8 });
+    expect(draftTotals([rice, { ...salad, name: '' }, { ...salad, grams: '-5' }])).toEqual({ carbs_g: 128, protein_g: 10, fat_g: 1.2, kcal: 562.8 });
+    expect(draftTotals([])).toEqual({ carbs_g: 0, protein_g: 0, fat_g: 0, kcal: 0 });
   });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
-import type { Meal, MealItem, MealSlot } from '../../api/types';
+import type { Meal, MealItem, MealSlot, MealTotals } from '../../api/types';
 import { BottomSheet, Button, Card, ConfirmButton, useToast } from '../../design';
 import { SLOT_LABEL, SLOTS } from '../../lib/constants';
 import { isValidTime, kstIso } from '../../lib/date';
@@ -8,12 +8,32 @@ import { n0, n1 } from '../../lib/format';
 import { useFit } from './FitLayout';
 import { draftFromMealItem, draftToPayload, evaluateDraft, ItemEditor, type DraftItem } from './ItemEditor';
 
-/** 식사 1건: 먹은 시각·끼니를 바로 고치고, 음식을 누르면 수정 시트가 열린다 */
+/**
+ * 끼니 합계 한 줄. 음식 줄과 같은 짜임이라 위의 음식 값과 세로로 맞는다: 왼쪽에 탄·단·지, 오른쪽에 kcal.
+ * 값은 받은 그대로 적는다 (저장된 끼니는 서버가 계산한 값, 저장 전 확인 화면은 입력값으로 미리 계산한 값).
+ */
+export function MealTotal({ title = '합계', totals, boxed }: { title?: string; totals: MealTotals; boxed?: boolean }) {
+  return (
+    <div className={`list-item meal__total${boxed ? ' meal__total--box' : ''}`}>
+      <span className="list-item__main">
+        <span className="list-item__title">{title}</span>
+        <span className="list-item__meta">
+          탄 {n1(totals.carbs_g)}g · 단 {n1(totals.protein_g)}g · 지 {n1(totals.fat_g)}g
+        </span>
+      </span>
+      <span className="list-item__value">
+        {n0(totals.kcal)}
+        <span className="list-item__unit"> kcal</span>
+      </span>
+    </div>
+  );
+}
+
+/** 식사 1건: 먹은 시각·끼니를 바로 고치고, 음식을 누르면 수정 시트가 열린다. 맨 아래에 이 끼니의 합계를 적는다 */
 export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string; onEditItem: (it: MealItem) => void }) {
   const { changed } = useFit();
   const toast = useToast();
   const [time, setTime] = useState(meal.time_kst);
-  const mealKcal = meal.items.reduce((a, i) => a + (i.kcal ?? 0), 0);
   const coach = meal.coach;
   const [pollTick, setPollTick] = useState(0);
 
@@ -85,6 +105,7 @@ export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string;
           </li>
         ))}
       </ul>
+      <MealTotal totals={meal.totals} />
       {coach?.status === 'pending' && (
         <p className="coach-note coach-note--pending" role="status">
           <span className="spinner spinner--sm" aria-hidden="true" />
@@ -98,9 +119,7 @@ export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string;
         </p>
       )}
       <div className="meal__foot">
-        <span>
-          {meal.source === 'ai' ? 'AI 사진 분석' : '직접 입력'}, 합계 <span className="num">{n0(mealKcal)}</span> kcal
-        </span>
+        <span>{meal.source === 'ai' ? 'AI 사진 분석' : '직접 입력'}</span>
         <ConfirmButton
           quiet
           confirmLabel="한 번 더 누르면 삭제해요"

@@ -173,6 +173,15 @@ export interface Meal {
   source: 'ai' | 'manual';
   coach: MealCoach | null;
   items: MealItem[];
+  /** 이 끼니에 든 음식들의 합계 (먹은 양을 적지 않은 음식은 빠진다). 서버가 계산한다 */
+  totals: MealTotals;
+}
+
+export interface MealTotals {
+  carbs_g: number;
+  protein_g: number;
+  fat_g: number;
+  kcal: number;
 }
 
 export interface DayTotals {

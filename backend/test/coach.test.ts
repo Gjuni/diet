@@ -321,6 +321,26 @@ describe('끼니 피드백', () => {
     const mine = await app.as(alice).post('/meals', meal([rice]));
     expect((await app.as(bob).get(`/meals/${mine.body.meal.id}/coach`)).status).toBe(404);
   });
+
+  it('끼니마다 탄·단·지·kcal 합계가 함께 온다 (먹은 양을 모르는 음식은 빠진다)', async () => {
+    const carol = await app.signup('캐럴');
+    const c = app.as(carol);
+    const salad = { name: '닭가슴살 샐러드', category: '샐러드/건강식', grams: 300, per_100g: { carbs: 4, protein: 12, fat: 3 } };
+    const created = await c.post('/meals', meal([rice, salad, { ...rice, name: '국', grams: null }]));
+    // 쌀밥 400g: 128 / 10 / 1.2 / 562.8kcal + 샐러드 300g: 12 / 36 / 9 / 273kcal
+    const totals = { carbs_g: 140, protein_g: 46, fat_g: 10.2, kcal: 835.8 };
+    expect(created.body.meal.totals).toEqual(totals);
+
+    const day = (await c.get('/days/2026-11-20')).body;
+    expect(day.meals[0].totals).toEqual(totals);
+    // 한 끼뿐인 날은 하루 합계와 같다
+    expect(day.totals).toMatchObject({ ...totals, items_missing_grams: 1 });
+
+    // 음식을 고치면 합계도 따라 바뀐다
+    const saladId = created.body.meal.items[1].id;
+    await c.patch(`/meal-items/${saladId}`, { grams: 100 });
+    expect((await c.get('/days/2026-11-20')).body.meals[0].totals).toEqual({ carbs_g: 132, protein_g: 22, fat_g: 4.2, kcal: 653.8 });
+  });
 });
 
 describe('입력 검증: 예상하지 못한 값은 400', () => {

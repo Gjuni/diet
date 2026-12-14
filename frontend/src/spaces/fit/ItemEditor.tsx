@@ -1,4 +1,4 @@
-import type { AnalyzedItem, Category, Confidence, FoodDbRef, LabelOption, LabelView, MealItem, Per100g } from '../../api/types';
+import type { AnalyzedItem, Category, Confidence, FoodDbRef, LabelOption, LabelView, MealItem, MealTotals, Per100g } from '../../api/types';
 import { Field, IconButton, IconTrash, SegmentedControl } from '../../design';
 import { CATEGORIES, CONFIDENCE_LABEL } from '../../lib/constants';
 import { n1 } from '../../lib/format';
@@ -199,6 +199,25 @@ export function evaluateDraft(d: DraftItem): DraftEval {
     return { grams, per100: null, error: '탄수화물·단백질·지방을 더한 값이 먹은 양보다 클 수 없어요.' };
   }
   return { grams: grams === null ? null : round1(grams), per100, error: null };
+}
+
+/**
+ * 저장하기 전에 보여 주는 끼니 합계. 서버와 같은 식(itemNutrition)으로 음식마다 계산해 더한다.
+ * 먹은 양을 적지 않았거나 입력이 아직 맞지 않는 음식은 빠진다.
+ */
+export function draftTotals(drafts: DraftItem[]): MealTotals {
+  const t = { carbs: 0, protein: 0, fat: 0, kcal: 0 };
+  for (const d of drafts) {
+    const e = evaluateDraft(d);
+    const n = e.per100 ? itemNutrition(e.grams, e.per100) : null;
+    if (!n) continue;
+    // 값이 0.1 단위라 10배 한 정수로 더한다
+    t.carbs += Math.round(n.carbs_g * 10);
+    t.protein += Math.round(n.protein_g * 10);
+    t.fat += Math.round(n.fat_g * 10);
+    t.kcal += Math.round(n.kcal * 10);
+  }
+  return { carbs_g: t.carbs / 10, protein_g: t.protein / 10, fat_g: t.fat / 10, kcal: t.kcal / 10 };
 }
 
 export function draftToPayload(d: DraftItem, source: 'ai' | 'manual') {

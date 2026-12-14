@@ -72,6 +72,20 @@ export function serializeItem(r: MealItemRow) {
   };
 }
 
+/**
+ * 끼니 한 건의 합계. 하루 합계(v_daily_nutrition)와 같은 규칙: 먹은 양(g)을 적지 않은 음식은 값이 없어 빠진다.
+ * 음식마다 값이 0.1 단위라서 10배 한 정수로 더한다 (부동소수점 오차가 끼지 않게).
+ */
+export function mealTotals(items: Pick<MealItemRow, 'carbs_g' | 'protein_g' | 'fat_g' | 'kcal'>[]) {
+  const sum = (pick: (i: (typeof items)[number]) => number | null) => items.reduce((a, i) => a + Math.round((pick(i) ?? 0) * 10), 0) / 10;
+  return {
+    carbs_g: sum((i) => i.carbs_g),
+    protein_g: sum((i) => i.protein_g),
+    fat_g: sum((i) => i.fat_g),
+    kcal: sum((i) => i.kcal),
+  };
+}
+
 export function serializeMeal(m: MealRow, items: MealItemRow[]) {
   const sorted = [...items].sort((a, b) => a.position - b.position || a.created_at.getTime() - b.created_at.getTime());
   return {
@@ -85,6 +99,8 @@ export function serializeMeal(m: MealRow, items: MealItemRow[]) {
     /** 코치의 한마디 (없으면 null). status 가 pending 이면 만드는 중이다 */
     coach: mealCoachView(m),
     items: sorted.map(serializeItem),
+    /** 이 끼니에 든 음식들의 탄·단·지·kcal 합계 */
+    totals: mealTotals(sorted),
   };
 }
 

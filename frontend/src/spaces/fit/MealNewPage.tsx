@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
@@ -11,8 +11,9 @@ import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
 import { InAppCamera } from './InAppCamera';
 import { IntakeCard } from './IntakeCard';
-import { draftFromAnalysis, draftToPayload, emptyDraft, evaluateDraft, ItemEditor, type DraftItem } from './ItemEditor';
-import { EditItemSheet, MealCard } from './MealCard';
+import { FoodCard } from './FoodCard';
+import { draftFromAnalysis, draftToPayload, draftTotals, emptyDraft, evaluateDraft, type DraftItem } from './ItemEditor';
+import { EditItemSheet, MealCard, MealTotal } from './MealCard';
 
 type Stage = 'choose' | 'camera' | 'analyzing' | 'review';
 const FINAL = new Set(['succeeded', 'failed', 'canceled', 'expired']);
@@ -25,6 +26,7 @@ const inAppCameraSupported = () => window.isSecureContext && !!navigator.mediaDe
 /**
  * 식단: 그날 먹은 것(섭취 합계)을 먼저 보여 주고, 바로 아래에서 사진 찍기 / 앨범 / 직접 입력으로 기록한다.
  *  기록 흐름: (사진이면) 서버 분석 작업 → 결과 확인·수정 → 저장. 음식 사진과 영양성분표 사진을 모두 읽는다.
+ *  - 확인 화면: 음식마다 번호가 붙은 카드 하나. 접힌 카드는 이름·먹은 양·kcal 만 보이고, 누르면 그 음식만 펼쳐서 고친다.
  *  - 사진은 메모리에서만 다루고 기기에 저장하지 않는다. 화면을 떠나면 참조를 버린다.
  *  - 분석 중에 떠나면 서버에 취소를 보내 임시 이미지를 즉시 파기하게 한다.
  */
@@ -48,6 +50,8 @@ export function MealNewPage() {
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [cameraFailed, setCameraFailed] = useState(false);
   const [drafts, setDrafts] = useState<DraftItem[]>([]);
+  /** 펼쳐 놓은 음식 (한 번에 하나만). null 이면 모두 접혀 있다 */
+  const [openKey, setOpenKey] = useState<string | null>(null);
   const [source, setSource] = useState<'ai' | 'manual'>('manual');
   const [time, setTime] = useState(() => (date === today ? nowKst().time : '12:00'));
   const [slot, setSlot] = useState<MealSlot>(() => mealSlotForHour(date === today ? nowKst().hour : 12));
@@ -98,14 +102,57 @@ export function MealNewPage() {
     imageRef.current = null;
     setPreviewUrl(null);
     setDrafts([]);
+    setOpenKey(null);
     setStage('choose');
   };
 
   const startManual = () => {
+    const first = emptyDraft();
     resetEntry();
     setSource('manual');
-    setDrafts([emptyDraft()]);
+    setDrafts([first]);
+    setOpenKey(first.key);
     setStage('review');
+  };
+
+  /**
+   * 음식을 펴고 접는다. 다른 음식을 펴면 펼쳐 있던 것은 접힌다 → 위쪽 카드의 높이가 달라져 화면이 밀린다.
+   * 누른 머리가 손가락 아래 그 자리에 그대로 있도록, 바뀐 만큼 스크롤을 맞춘다.
+   * (펼친 카드의 머리는 화면 위에 붙어 있을 수 있어서, 바뀐 뒤의 자리는 카드로 잰다)
+   */
+  const keepInPlace = useRef<{ card: HTMLElement; top: number } | null>(null);
+  const toggleFood = (key: string, head: HTMLElement) => {
+    const card = head.closest<HTMLElement>('.food');
+    keepInPlace.current = card ? { card, top: head.getBoundingClientRect().top } : null;
+    setOpenKey((k) => (k === key ? null : key));
+  };
+  useLayoutEffect(() => {
+    const k = keepInPlace.current;
+    keepInPlace.current = null;
+    if (!k || !k.card.isConnected) return;
+    const moved = k.card.getBoundingClientRect().top - k.top;
+    if (Math.abs(moved) > 1) window.scrollBy(0, moved);
+  }, [openKey]);
+
+  /** 그 음식을 펼치고 화면 위쪽으로 데려온다 (새로 추가한 음식, 저장할 때 고쳐야 하는 음식) */
+  const revealFood = (key: string) => {
+    keepInPlace.current = null;
+    setOpenKey(key);
+    requestAnimationFrame(() => {
+      const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      document.getElementById(`food-${key}`)?.scrollIntoView({ block: 'start', behavior: calm ? 'auto' : 'smooth' });
+    });
+  };
+
+  const addFood = () => {
+    const d = emptyDraft();
+    setDrafts((p) => [...p, d]);
+    revealFood(d.key);
+  };
+
+  const removeFood = (key: string) => {
+    setDrafts((p) => p.filter((x) => x.key !== key));
+    setOpenKey((k) => (k === key ? null : k));
   };
 
   /**
@@ -143,7 +190,11 @@ export function MealNewPage() {
           return;
         }
         setSource('ai');
-        setDrafts(j.result.items.map(draftFromAnalysis));
+        const found = j.result.items.map(draftFromAnalysis);
+        const [only, ...others] = found;
+        setDrafts(found);
+        // 음식이 하나면 바로 고칠 수 있게 펼쳐 두고, 여럿이면 접어서 무엇이 잡혔는지부터 보여 준다
+        setOpenKey(only && others.length === 0 ? only.key : null);
         imageRef.current = null; // 분석이 끝난 사진은 더 이상 들고 있지 않는다
         setStage('review');
       } else {
@@ -202,8 +253,11 @@ export function MealNewPage() {
   const save = async () => {
     setTried(true);
     setSaveError(null);
-    const bad = drafts.map(evaluateDraft).find((e) => e.error);
-    if (bad) return setSaveError(bad.error);
+    const bad = drafts.find((d) => evaluateDraft(d).error);
+    if (bad) {
+      revealFood(bad.key); // 접혀 있으면 어디가 틀렸는지 보이지 않는다
+      return setSaveError(evaluateDraft(bad).error);
+    }
     if (!isValidTime(time)) return setSaveError('먹은 시각을 입력해 주세요.');
     setSaving(true);
     try {
@@ -385,21 +439,30 @@ export function MealNewPage() {
               </select>
             </Field>
           </div>
-          <div>
-            {drafts.map((d, i) => (
-              <ItemEditor
-                key={d.key}
-                index={i}
-                draft={d}
-                showError={tried}
-                onChange={(next) => setDrafts((prev) => prev.map((x) => (x.key === d.key ? next : x)))}
-                onRemove={drafts.length > 1 ? () => setDrafts((prev) => prev.filter((x) => x.key !== d.key)) : undefined}
-              />
-            ))}
-          </div>
-          <Button onClick={() => setDrafts((p) => [...p, emptyDraft()])}>
-            <IconPlus size={20} /> 음식 추가
-          </Button>
+          <section className="stack stack--tight" aria-label="음식">
+            <div className="split">
+              <h2>음식 {drafts.length}개</h2>
+              {drafts.length > 1 && <span className="small sub">음식을 누르면 고칠 수 있어요</span>}
+            </div>
+            <ol className="foods">
+              {drafts.map((d, i) => (
+                <FoodCard
+                  key={d.key}
+                  index={i}
+                  draft={d}
+                  open={openKey === d.key}
+                  showError={tried}
+                  onToggle={(head) => toggleFood(d.key, head)}
+                  onChange={(next) => setDrafts((prev) => prev.map((x) => (x.key === d.key ? next : x)))}
+                  onRemove={drafts.length > 1 ? () => removeFood(d.key) : undefined}
+                />
+              ))}
+            </ol>
+            <Button onClick={addFood}>
+              <IconPlus size={20} /> 음식 추가
+            </Button>
+          </section>
+          <MealTotal title="이 끼니 합계" totals={draftTotals(drafts)} boxed />
           {saveError && (
             <p className="notice notice--error" role="alert">
               {saveError}

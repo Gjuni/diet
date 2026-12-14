@@ -207,6 +207,33 @@
   color: var(--color-text-sub);
 }
 
+/* 끼니 합계: 음식 줄과 같은 짜임(왼쪽 탄·단·지, 오른쪽 kcal)이라 위의 값과 세로로 맞는다. 바탕을 달리해 합계임을 알린다 */
+.meal__total {
+  border-top: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+
+.meal__total .list-item__title {
+  font-weight: 700;
+}
+
+.meal__total .list-item__meta {
+  white-space: normal;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text);
+}
+
+.meal__total + .coach-note {
+  margin-top: var(--space-3);
+}
+
+/* 확인 화면에서는 카드 밖에 따로 놓인다 */
+.meal__total--box {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
 /* 탄·단·지 세 줄이 한 격자를 나눠 쓴다 → 값의 글자 수가 달라도 막대의 양 끝이 맞는다 */
 .macros {
   display: grid;
@@ -236,9 +263,116 @@
   padding-bottom: var(--space-4);
 }
 
-.editor + .editor {
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--color-border);
+/*
+ * 확인 화면의 음식 목록: 음식 하나가 카드 하나. 번호 · 이름 · 먹은 양 · kcal 이 머리에 있고, 누르면 편집 칸이 펼쳐진다.
+ * 펼친 카드는 테두리와 번호가 공간 색으로 바뀌고, 머리가 상단 바 아래에 붙어 따라온다.
+ */
+.foods {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.food {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  /* hidden 으로 자르면 그 안에서는 머리가 화면에 붙지 않는다 */
+  overflow: clip;
+  scroll-margin-top: calc(var(--header-h) + env(safe-area-inset-top) + var(--space-2));
+}
+
+.food[data-open] {
+  border-color: var(--color-accent);
+}
+
+.food__head {
+  margin: 0;
+  /* h3 의 기본(작고 흐린 글자)을 쓰지 않는다: 이름과 kcal 은 본문 색으로 또렷하게 */
+  font: inherit;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+.food[data-open] .food__head {
+  position: sticky;
+  top: calc(var(--header-h) + env(safe-area-inset-top));
+  z-index: 5;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.food__toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 64px;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+}
+
+@media (hover: hover) {
+  .food__toggle:hover {
+    background: var(--color-sunken);
+  }
+}
+
+.food__no {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--color-sunken);
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.food[data-open] .food__no {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.food__name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.food__name--empty {
+  font-weight: 500;
+  color: var(--color-text-sub);
+}
+
+.food__chev {
+  flex: none;
+  margin-left: calc(var(--space-1) * -1);
+  color: var(--color-text-sub);
+  transition: transform 160ms ease-out;
+}
+
+.food[data-open] .food__chev {
+  transform: rotate(180deg);
+}
+
+.food__body {
+  padding: var(--space-4);
+}
+
+.food__body .editor {
+  padding-bottom: 0;
 }
 
 /* 영양성분표에서 읽은 값 + 먹은 양 고르기 */
