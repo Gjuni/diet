@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import type { ButtonHTMLAttributes, ReactNode, Ref } from 'react';
 import { Link, type LinkProps } from 'react-router-dom';
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -13,7 +13,7 @@ function classes({ variant = 'secondary', size = 'md', block }: StyleProps, extr
   return ['btn', `btn--${variant}`, size === 'sm' && 'btn--sm', block && 'btn--block', extra].filter(Boolean).join(' ');
 }
 
-export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & StyleProps & { children: ReactNode };
+export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & StyleProps & { children: ReactNode; ref?: Ref<HTMLButtonElement> };
 
 /** 버튼. 기본은 type="button" (폼 안에서 의도치 않게 제출되지 않도록). 터치 영역 44px 이상. */
 export function Button({ variant, size, block, className, type = 'button', children, ...rest }: ButtonProps) {

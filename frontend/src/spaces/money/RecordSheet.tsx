@@ -30,7 +30,7 @@ type Tab = MoneyKind | 'fixed';
  *  - 날짜·시각·메모는 접어 둔다. 대부분은 "지금"이라 손댈 필요가 없다.
  *  - 고정 지출(매달 나가는 돈)은 자주 적는 것이 아니라서 카테고리 줄에 섞지 않고 맨 위의 셋째 칸으로 뒀다.
  *    그 칸에서는 지출명 · 날짜(매달 며칠) · 금액을 모두 적어야 저장된다. 저장한 것은 기억해 두었다가 매달 그날 달력에 찍고 지출로 기록한다.
- *    아래에 저장해 둔 것이 나온다: 누르면 그 값으로 채워져 고칠 수 있고, 왼쪽이나 오른쪽으로 밀면 지워진다.
+ *    아래에 저장해 둔 것이 나온다: 누르면 그 값으로 채워져 고칠 수 있고, 왼쪽으로 밀면 휴지통이 나와 지울 수 있다.
  */
 export function RecordSheet({
   record,
@@ -126,7 +126,7 @@ export function RecordSheet({
     }, `${KIND_LABEL[kind]}을 저장했어요`);
   };
 
-  /** 저장해 둔 고정 지출을 지운다 (줄을 옆으로 밀었을 때). 시트는 열어 둔다 → 이어서 다른 것도 지울 수 있다 */
+  /** 저장해 둔 고정 지출을 지운다 (휴지통을 누르고 확인했을 때). 시트는 열어 둔다 → 이어서 다른 것도 지울 수 있다 */
   const removeSaved = useRemoveFixed();
   const removeFixed = async (target: FixedExpense): Promise<boolean> => {
     const ok = await removeSaved(target);
@@ -212,7 +212,7 @@ export function RecordSheet({
               <ul className="list">
                 {saved.map((it) => (
                   <li key={it.id}>
-                    <SwipeToDelete onDelete={() => removeFixed(it)}>
+                    <SwipeToDelete label={it.name} onDelete={() => removeFixed(it)}>
                       <FixedExpenseRow item={it} pressed={item?.id === it.id} onClick={() => choose(item?.id === it.id ? null : it)} />
                     </SwipeToDelete>
                   </li>

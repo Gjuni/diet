@@ -149,7 +149,7 @@ export function useTabSwipe(order: number[], slot: number, onGo: (slot: number) 
     // 화면 가장자리에서 시작한 손짓은 브라우저의 뒤로·앞으로 가기다
     if (t.clientX < 24 || t.clientX > window.innerWidth - 24) return;
     if (e.currentTarget.querySelector('[data-swipe-lock]')) return;
-    if (target.closest(NO_SWIPE) || document.querySelector('[role="dialog"]') || insideHorizontalScroller(target, e.currentTarget)) return;
+    if (target.closest(NO_SWIPE) || document.querySelector('[role="dialog"], [role="alertdialog"]') || insideHorizontalScroller(target, e.currentTarget)) return;
     g.current = { x: t.clientX, y: t.clientY, t: e.timeStamp, mode: 'pending', dx: 0 };
   };
 

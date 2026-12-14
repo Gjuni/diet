@@ -1,4 +1,5 @@
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useLayoutEffect } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigationType } from 'react-router-dom';
 import { useWarmUp } from '../api/warm';
 import { useAuth } from '../auth/AuthContext';
 import { IconCoin, IconDumbbell, IconGear } from '../design';
@@ -22,6 +23,14 @@ export function AppShell() {
   const { me } = useAuth();
   const space = spaceOf(pathname);
   const moneyEnabled = me?.settings.money_enabled ?? true;
+  // 다른 화면으로 넘어가면(하단 탭 · 공간 전환 · 화면 안의 이동) 맨 위에서 시작한다.
+  // 아래로 내려 둔 채 탭을 누르면 새 화면이 그 높이에서 열리던 것을 막는다. 뒤로 가기는 브라우저가 보던 자리를 되찾게 둔다.
+  // (같은 화면에서 달·날짜만 바뀌는 것은 주소의 ? 뒤만 바뀌므로 여기에 걸리지 않는다)
+  const navigation = useNavigationType();
+  useLayoutEffect(() => {
+    if (navigation !== 'POP') window.scrollTo(0, 0);
+  }, [pathname]);
+
   // 탭을 누르기 전에 그 화면의 값을 받아 둔다 → 눌렀을 때 기다리지 않는다
   useWarmUp(useServerTime().today, moneyEnabled, space);
   // 공간 전환의 선택 표시: 칸 수와 고른 칸 번호를 넘기면 바탕이 그 칸으로 미끄러져 간다

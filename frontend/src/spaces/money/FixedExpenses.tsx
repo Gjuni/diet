@@ -25,7 +25,7 @@ export function FixedExpenseRow({ item, pressed, onClick }: { item: FixedExpense
   );
 }
 
-/** 저장해 둔 고정 지출을 지운다 (줄을 옆으로 밀었을 때). 실패하면 알리고 false → 줄이 제자리로 돌아온다 */
+/** 저장해 둔 고정 지출을 지운다 (줄을 밀어 나온 휴지통을 누르고 확인했을 때). 실패하면 알리고 false → 줄이 제자리로 돌아온다 */
 export function useRemoveFixed(): (item: FixedExpense) => Promise<boolean> {
   const { changed } = useMoney();
   const toast = useToast();
@@ -44,7 +44,7 @@ export function useRemoveFixed(): (item: FixedExpense) => Promise<boolean> {
 
 /**
  * 카테고리 화면의 "고정 지출" 칸에 붙는 목록: 매달 며칠에 얼마가 빠져나가는지 (월세, 통신비, 구독료 …).
- * 줄을 누르면 입력 시트의 "고정 지출" 칸이 그 값으로 열린다 (고치기). 옆으로 밀면 지워진다. 맨 아래 줄은 새로 추가.
+ * 줄을 누르면 입력 시트의 "고정 지출" 칸이 그 값으로 열린다 (고치기). 왼쪽으로 밀면 휴지통이 나온다 (지우기). 맨 아래 줄은 새로 추가.
  */
 export function FixedExpenseList() {
   const { openFixed } = useMoney();
@@ -54,7 +54,7 @@ export function FixedExpenseList() {
     <ul className="list fixed-list" aria-label="고정 지출 목록">
       {items.map((it) => (
         <li key={it.id}>
-          <SwipeToDelete onDelete={() => remove(it)}>
+          <SwipeToDelete label={it.name} onDelete={() => remove(it)}>
             <FixedExpenseRow item={it} onClick={() => openFixed(it)} />
           </SwipeToDelete>
         </li>

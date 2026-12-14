@@ -1251,7 +1251,7 @@ select.input {
 }
 
 /* ---------------------------------------------------------------------------
- * SwipeToDelete — 줄을 옆으로 밀어서 지운다. 처음 밀면 줄 뒤의 휴지통이 드러나고, 한 번 더 밀면 지워진다
+ * SwipeToDelete — 줄을 오른쪽에서 왼쪽으로 밀면 오른쪽에 휴지통이 나온다. 휴지통을 누르면 묻고 지운다
  * ------------------------------------------------------------------------ */
 .swipe {
   position: relative;
@@ -1261,16 +1261,24 @@ select.input {
   background: var(--color-expense);
 }
 
-.swipe__under {
+/* 휴지통: 줄이 비켜난 자리(오른쪽 72px). 닫혀 있을 때는 줄에 가려 눌리지 않는다 */
+.swipe__trash {
   position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  /* 휴지통은 열린 줄이 비켜난 자리(72px)의 한가운데에 온다 */
-  padding: 0 25px;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  place-items: center;
+  width: 72px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   /* 지출 색 면 위의 그림은 먹색 (흰색은 대비가 모자란다) */
   color: #1a1d21;
+}
+
+.swipe__trash:focus-visible {
+  outline-offset: -4px;
 }
 
 .swipe__body {
@@ -1281,6 +1289,50 @@ select.input {
 
 .swipe.is-dragging .swipe__body {
   transition: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * ConfirmDialog — 지우기 전에 한 번 묻는 작은 창. 시트(40)·토스트(50)보다 위
+ * ------------------------------------------------------------------------ */
+.dialog-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: var(--space-6);
+  background: var(--color-scrim);
+  animation: scrim-in 160ms ease-out;
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 320px;
+  padding: var(--space-6) var(--space-4) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-raised);
+  text-align: center;
+}
+
+.dialog h2 {
+  font-size: 17px;
+}
+
+.dialog__detail {
+  margin-top: calc(var(--space-3) * -1);
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+  overflow-wrap: anywhere;
+}
+
+.dialog__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2);
 }
 
 /* ---------------------------------------------------------------------------

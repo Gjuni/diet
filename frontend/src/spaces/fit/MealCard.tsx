@@ -31,7 +31,7 @@ export function MealTotal({ title = '합계', totals, boxed }: { title?: string;
 
 /**
  * 식사 1건: 먹은 시각·끼니를 바로 고치고, 음식을 누르면 수정 시트가 열린다. 맨 아래에 이 끼니의 합계를 적는다.
- * 시각이 같은 식사는 한 칸으로 합쳐진다. 음식 줄을 왼쪽이나 오른쪽으로 밀면 그 음식만 지워진다 (합쳐진 칸에서 하나씩 덜어 내기 쉽게).
+ * 시각이 같은 식사는 한 칸으로 합쳐진다. 음식 줄을 왼쪽으로 밀면 휴지통이 나오고, 누르면 묻고 그 음식만 지운다 (합쳐진 칸에서 하나씩 덜어 내기 쉽게).
  */
 export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string; onEditItem: (it: MealItem) => void }) {
   const { changed } = useFit();
@@ -69,7 +69,7 @@ export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string;
     }
   };
 
-  /** 음식 하나를 지운다 (줄을 옆으로 밀었을 때). 마지막 음식을 지우면 서버가 이 식사도 함께 지운다 */
+  /** 음식 하나를 지운다 (줄을 밀어 나온 휴지통을 누르고 확인했을 때). 마지막 음식을 지우면 서버가 이 식사도 함께 지운다 */
   const removeItem = async (it: MealItem): Promise<boolean> => {
     try {
       await api(`/meal-items/${it.id}`, { method: 'DELETE' });
@@ -104,7 +104,7 @@ export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string;
       <ul className="list" style={{ borderTop: '1px solid var(--color-border)' }}>
         {meal.items.map((it) => (
           <li key={it.id}>
-            <SwipeToDelete onDelete={() => removeItem(it)}>
+            <SwipeToDelete label={it.name} onDelete={() => removeItem(it)}>
               <button type="button" className="list-item" onClick={() => onEditItem(it)}>
                 <span className="list-item__main">
                   <span className="list-item__title">{it.name}</span>
