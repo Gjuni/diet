@@ -1,7 +1,8 @@
 import { createContext, useCallback, useContext, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useApi } from '../../api/hooks';
-import type { MoneyCategory, MoneyRecord } from '../../api/types';
+import { paths } from '../../api/paths';
+import type { FixedExpense, MoneyCategory, MoneyRecord } from '../../api/types';
 import { activeSlot, IconCalendar, IconChart, IconList, IconPlus, TabBar, useTabSwipe, type TabSlot } from '../../design';
 import { RecordSheet } from './RecordSheet';
 
@@ -14,6 +15,8 @@ interface MoneyCtx {
   changed: () => void;
   openNew: (date?: string) => void;
   openEdit: (record: MoneyRecord) => void;
+  /** 입력 시트를 "고정 지출" 칸으로 연다. 항목을 주면 그것을 고친다 */
+  openFixed: (item?: FixedExpense) => void;
 }
 
 const Ctx = createContext<MoneyCtx | null>(null);
@@ -24,22 +27,23 @@ export function useMoney(): MoneyCtx {
   return c;
 }
 
-type SheetState = { mode: 'new'; date?: string } | { mode: 'edit'; record: MoneyRecord } | null;
+type SheetState = { mode: 'new'; date?: string } | { mode: 'edit'; record: MoneyRecord } | { mode: 'fixed'; item?: FixedExpense } | null;
 
 /** 옆으로 밀어 넘길 수 있는 화면들의 칸 번호 (셋째 칸은 화면이 아니라 "추가" 버튼이다) */
 const PAGE_SLOTS = [0, 1, 3];
 
-/** 짠 공간의 틀: 하단 탭바(달력 / 내역 / 추가 / 통계)와 기록 입력 시트를 모든 화면이 함께 쓴다. */
+/** 짠 공간의 틀: 하단 탭바(달력 / 내역 / 추가 / 통계)와 기록 입력 시트(수입 · 지출 · 고정 지출)를 모든 화면이 함께 쓴다. */
 export function MoneyLayout() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
-  const cats = useApi<{ categories: MoneyCategory[] }>('/money/categories');
+  const cats = useApi<{ categories: MoneyCategory[] }>(paths.moneyCategories);
   const [revision, setRevision] = useState(0);
   const [sheet, setSheet] = useState<SheetState>(null);
 
   const changed = useCallback(() => setRevision((r) => r + 1), []);
   const openNew = useCallback((date?: string) => setSheet({ mode: 'new', date }), []);
   const openEdit = useCallback((record: MoneyRecord) => setSheet({ mode: 'edit', record }), []);
+  const openFixed = useCallback((item?: FixedExpense) => setSheet({ mode: 'fixed', item }), []);
 
   const value = useMemo<MoneyCtx>(
     () => ({
@@ -50,8 +54,9 @@ export function MoneyLayout() {
       changed,
       openNew,
       openEdit,
+      openFixed,
     }),
-    [cats.data, cats.reload, revision, changed, openNew, openEdit],
+    [cats.data, cats.reload, revision, changed, openNew, openEdit, openFixed],
   );
 
   const slots = useMemo<TabSlot[]>(
@@ -77,9 +82,10 @@ export function MoneyLayout() {
       <TabBar label="짠 메뉴" pathname={pathname} slots={slots} navRef={swipe.navRef} />
       {sheet && (
         <RecordSheet
-          key={sheet.mode === 'edit' ? `edit-${sheet.record.id}` : 'new'}
+          key={sheet.mode === 'edit' ? `edit-${sheet.record.id}` : sheet.mode === 'fixed' ? `fixed-${sheet.item?.id ?? 'new'}` : 'new'}
           record={sheet.mode === 'edit' ? sheet.record : null}
           defaultDate={sheet.mode === 'new' ? sheet.date : undefined}
+          fixed={sheet.mode === 'fixed' ? (sheet.item ?? 'new') : undefined}
           onClose={() => setSheet(null)}
         />
       )}

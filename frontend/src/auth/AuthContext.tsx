@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { api, refreshSession, setAccessToken, setAuthLostHandler } from '../api/client';
+import { prefetch } from '../api/hooks';
+import { paths } from '../api/paths';
 import type { LoginResponse, MeResponse, SessionResponse, SignupResponse } from '../api/types';
 
 type Status = 'loading' | 'anon' | 'authed';
@@ -44,6 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (s: SessionResponse) => {
       setAccessToken(s.access_token);
       setPasswordChangeToken(null);
+      prefetch(paths.home);
       await reloadMe();
     },
     [reloadMe],
@@ -58,6 +61,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setStatus('anon');
         return;
       }
+      // 내 정보를 받는 동안 첫 화면(대시보드)의 값도 함께 받기 시작한다 → 왕복 한 번을 줄인다
+      prefetch(paths.home);
       try {
         await reloadMe();
       } catch {

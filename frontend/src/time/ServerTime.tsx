@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { clearCache } from '../api/cache';
 import { api } from '../api/client';
 import type { ServerTime } from '../api/types';
 import { kstDate, kstHour, kstTime } from '../lib/date';
@@ -49,6 +50,14 @@ export function ServerTimeProvider({ children }: { children: ReactNode }) {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [resync]);
+
+  // 날짜가 바뀌면 받아 둔 값을 버린다 (어제의 "오늘"을 보여 주지 않게)
+  const seenToday = useRef(today);
+  useEffect(() => {
+    if (seenToday.current === today) return;
+    seenToday.current = today;
+    clearCache();
+  }, [today]);
 
   const value = useMemo<Ctx>(
     () => ({

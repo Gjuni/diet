@@ -222,7 +222,9 @@ describe('POST /api/coach/target-advice', () => {
 });
 
 describe('끼니 피드백', () => {
-  const meal = (items: unknown[]) => ({ eaten_at: '2026-11-20T03:00:00Z', meal_slot: 'lunch', source: 'manual', items });
+  // 식사마다 시각을 1분씩 다르게 한다 (같은 시각의 식사는 한 칸으로 합쳐지기 때문에)
+  let minute = 0;
+  const meal = (items: unknown[]) => ({ eaten_at: new Date(Date.parse('2026-11-20T03:00:00Z') + minute++ * 60_000).toISOString(), meal_slot: 'lunch', source: 'manual', items });
   const rice = { name: '쌀밥', category: '한식', grams: 400, per_100g: { carbs: 32, protein: 2.5, fat: 0.3 } };
 
   it('코치를 쓸 수 없으면 피드백이 없다', async () => {
@@ -255,7 +257,7 @@ describe('끼니 피드백', () => {
     const body = JSON.parse(fetchImpl.mock.calls[0]![1].body as string);
     expect(body.systemInstruction.parts[0].text).toContain('방금 기록한 끼니 살펴보기');
     const sent = JSON.parse(body.contents[0].parts[0].text.split('\n\n')[1]);
-    expect(sent.meal).toMatchObject({ slot: 'lunch', time: '12:00', items_missing_grams: 0, totals: { carbs_g: 128, protein_g: 10, fat_g: 1.2, kcal: 562.8 } });
+    expect(sent.meal).toMatchObject({ slot: 'lunch', time: '12:01', items_missing_grams: 0, totals: { carbs_g: 128, protein_g: 10, fat_g: 1.2, kcal: 562.8 } });
     expect(sent.meal.items[0]).toMatchObject({ name: '쌀밥', grams: 400 });
     expect(sent.targets.kcal).toBe((await app.as(alice).get('/me')).body.profile.target_kcal);
   });

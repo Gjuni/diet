@@ -20,7 +20,10 @@ homeRouter.get('/today', async (req, res) => {
   const today = todayKst(clock.now());
   const monthStart = `${today.slice(0, 7)}-01`;
 
-  const [user, profile, log, latestWeight, nutrition, workouts] = await Promise.all([
+  // 오늘이 날짜인 고정 지출은 먼저 지출로 기록한다 → 오늘 쓴 돈에 들어간다 (그날 처음 한 번만 실제로 확인한다)
+  await syncFixedExpenses(pool, userId, today);
+  // 나머지는 서로 기다리지 않고 한꺼번에 읽는다
+  const [user, profile, log, latestWeight, nutrition, workouts, moneyDay, moneyMonth] = await Promise.all([
     queryOne<{ money_enabled: boolean }>(pool, `SELECT money_enabled FROM users WHERE id = $1`, [userId]),
     queryOne<{ target_kcal: number }>(pool, `SELECT target_kcal FROM user_profiles WHERE user_id = $1`, [userId]),
     queryOne<{ exercised: boolean; weight_kg: number | null }>(
@@ -37,19 +40,15 @@ homeRouter.get('/today', async (req, res) => {
     ),
     dayTotals(pool, userId, today),
     loadSessionsForDate(pool, userId, today),
+    rangeTotals(pool, userId, today, today),
+    rangeTotals(pool, userId, monthStart, today),
   ]);
 
+  // 가계부 공간을 꺼 둔 사용자에게는 돈 합계를 보내지 않는다
   const moneyEnabled = user?.money_enabled ?? true;
-  let money: { today_income: number; today_expense: number; month_income: number; month_expense: number } | null = null;
-  if (moneyEnabled) {
-    // 오늘이 날짜인 고정 지출은 먼저 지출로 기록한다 → 오늘 쓴 돈에 들어간다
-    await syncFixedExpenses(pool, userId, today);
-    const [day, month] = await Promise.all([
-      rangeTotals(pool, userId, today, today),
-      rangeTotals(pool, userId, monthStart, today),
-    ]);
-    money = { today_income: day.income, today_expense: day.expense, month_income: month.income, month_expense: month.expense };
-  }
+  const money = moneyEnabled
+    ? { today_income: moneyDay.income, today_expense: moneyDay.expense, month_income: moneyMonth.income, month_expense: moneyMonth.expense }
+    : null;
 
   res.json({
     today,

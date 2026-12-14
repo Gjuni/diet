@@ -35,12 +35,14 @@ export interface RecordRow {
   category_name: string;
   category_color: string | null;
   category_deleted: boolean;
+  /** 이 기록을 만든 고정 지출 항목 (직접 적은 기록은 null) */
+  fixed_id: number | null;
 }
 
 const CATEGORY_COLUMNS = `id, kind, name, color, sort_order, deleted_at, is_fixed`;
 
 const RECORD_SELECT = `
-  SELECT r.id, r.kind, r.category_id, r.amount, r.memo, r.occurred_at, r.local_date,
+  SELECT r.id, r.kind, r.category_id, r.amount, r.memo, r.occurred_at, r.local_date, r.fixed_id,
          c.name AS category_name, c.color AS category_color, (c.deleted_at IS NOT NULL) AS category_deleted
     FROM money.records r
     JOIN money.categories c ON c.id = r.category_id`;
@@ -58,6 +60,7 @@ export function serializeRecord(r: RecordRow) {
     occurred_at: r.occurred_at.toISOString(),
     time_kst: toKstTime(r.occurred_at).slice(0, 5),
     local_date: r.local_date,
+    fixed_id: r.fixed_id,
     category: { id: r.category_id, name: r.category_name, color: r.category_color, deleted: r.category_deleted },
   };
 }
@@ -155,18 +158,22 @@ export async function deleteCategory(db: Db, userId: string, id: number, now: Da
 
 /**
  * 기록에 쓸 카테고리 검증: 본인 것이고, kind 가 기록과 같아야 한다.
- * allowDeletedId 는 "수정 전부터 쓰던 삭제된 카테고리"를 그대로 두는 경우만 허용한다.
+ * currentId 는 수정 전부터 쓰던 카테고리다. 삭제된 카테고리와 "고정 지출" 카테고리는 그대로 두는 경우만 허용한다
+ * ("고정 지출" 카테고리의 기록은 고정 지출 항목에서만 생긴다. 직접 골라 넣을 수 없다).
  */
 export async function assertUsableCategory(
   db: Db,
   userId: string,
   categoryId: number,
   kind: MoneyKind,
-  allowDeletedId?: number,
+  currentId?: number,
 ): Promise<void> {
   const c = await findOwnCategory(db, userId, categoryId);
-  if (!c || (c.deleted_at && c.id !== allowDeletedId)) {
+  if (!c || (c.deleted_at && c.id !== currentId)) {
     throw badRequest('카테고리를 찾을 수 없습니다.', 'INVALID_CATEGORY', { field: 'category_id' });
+  }
+  if (c.is_fixed && c.id !== currentId) {
+    throw badRequest('고정 지출은 "고정 지출"에서 지출명·날짜·금액을 적어 등록해 주세요.', 'FIXED_CATEGORY', { field: 'category_id' });
   }
   if (c.kind !== kind) {
     throw badRequest(
@@ -207,10 +214,13 @@ export async function updateRecord(
   id: number,
   next: { kind: MoneyKind; categoryId: number; amount: number; memo: string | null; occurredAt: Date; localDate: string },
 ): Promise<RecordRow> {
+  // 카테고리를 바꾸면 고정 지출에서 나온 기록이라는 표시(fixed_id)를 지운다 → 보통 지출이 된다
   await query(
     db,
     `UPDATE money.records
-        SET kind = $3, category_id = $4, amount = $5, memo = $6, occurred_at = $7, local_date = $8
+        SET kind = $3, amount = $5, memo = $6, occurred_at = $7, local_date = $8,
+            fixed_id = CASE WHEN category_id = $4 THEN fixed_id ELSE NULL END,
+            category_id = $4
       WHERE id = $1 AND user_id = $2`,
     [id, userId, next.kind, next.categoryId, next.amount, next.memo, next.occurredAt, next.localDate],
   );
@@ -258,20 +268,19 @@ export async function listRecords(
   const limit = filter.q ? RECORDS_SEARCH_LIMIT : RECORDS_MONTH_LIMIT;
   const cond = where.join(' AND ');
 
-  const sums = await queryOne<{ income: number; expense: number; count: number }>(
-    db,
-    `SELECT coalesce(sum(r.amount) FILTER (WHERE r.kind = 'income'), 0)::bigint  AS income,
-            coalesce(sum(r.amount) FILTER (WHERE r.kind = 'expense'), 0)::bigint AS expense,
-            count(*) AS count
-       FROM money.records r JOIN money.categories c ON c.id = r.category_id
-      WHERE ${cond}`,
-    params,
-  );
-  const records = await query<RecordRow>(
-    db,
-    `${RECORD_SELECT} WHERE ${cond} ORDER BY r.occurred_at DESC, r.id DESC LIMIT ${limit}`,
-    params,
-  );
+  // 합계와 목록은 서로 기다리지 않고 함께 읽는다
+  const [sums, records] = await Promise.all([
+    queryOne<{ income: number; expense: number; count: number }>(
+      db,
+      `SELECT coalesce(sum(r.amount) FILTER (WHERE r.kind = 'income'), 0)::bigint  AS income,
+              coalesce(sum(r.amount) FILTER (WHERE r.kind = 'expense'), 0)::bigint AS expense,
+              count(*) AS count
+         FROM money.records r JOIN money.categories c ON c.id = r.category_id
+        WHERE ${cond}`,
+      params,
+    ),
+    query<RecordRow>(db, `${RECORD_SELECT} WHERE ${cond} ORDER BY r.occurred_at DESC, r.id DESC LIMIT ${limit}`, params),
+  ]);
   const count = sums?.count ?? 0;
   return { records, totals: totalsOf(sums?.income ?? 0, sums?.expense ?? 0), count, truncated: count > records.length };
 }
@@ -324,16 +333,16 @@ export async function monthCalendar(db: Db, userId: string, month: string, today
   const prevRange = monthRange(prevMonth);
   const isCurrent = month === today.slice(0, 7);
 
-  const days = await dailySums(db, userId, start, end);
-  const prev = await rangeTotals(db, userId, prevRange.start, prevRange.end);
-
-  let prevSamePeriod: (Totals & { through: string }) | null = null;
-  if (isCurrent) {
-    // 전월에 같은 일자가 없으면(예: 3월 31일 → 2월) 전월 말일까지
-    const sameDay = `${prevMonth}-${today.slice(8)}`;
-    const through = sameDay > prevRange.end ? prevRange.end : sameDay;
-    prevSamePeriod = { ...(await rangeTotals(db, userId, prevRange.start, through)), through };
-  }
+  // 전월에 같은 일자가 없으면(예: 3월 31일 → 2월) 전월 말일까지
+  const sameDay = `${prevMonth}-${today.slice(8)}`;
+  const through = sameDay > prevRange.end ? prevRange.end : sameDay;
+  // 세 합계는 서로 기다리지 않고 함께 읽는다
+  const [days, prev, same] = await Promise.all([
+    dailySums(db, userId, start, end),
+    rangeTotals(db, userId, prevRange.start, prevRange.end),
+    isCurrent ? rangeTotals(db, userId, prevRange.start, through) : null,
+  ]);
+  const prevSamePeriod: (Totals & { through: string }) | null = same ? { ...same, through } : null;
 
   const income = days.reduce((a, d) => a + d.income, 0);
   const expense = days.reduce((a, d) => a + d.expense, 0);
@@ -426,7 +435,7 @@ async function categoryShares(db: Db, userId: string, from: string, to: string):
 }
 
 export async function moneyStats(db: Db, userId: string, range: StatRange, from: string, to: string) {
-  const days = await dailySums(db, userId, from, to);
+  const [days, byCategory] = await Promise.all([dailySums(db, userId, from, to), categoryShares(db, userId, from, to)]);
   const income = days.reduce((a, d) => a + d.income, 0);
   const expense = days.reduce((a, d) => a + d.expense, 0);
   const bucket = BUCKET_OF[range];
@@ -438,6 +447,6 @@ export async function moneyStats(db: Db, userId: string, range: StatRange, from:
     totals: totalsOf(income, expense),
     record_count: days.reduce((a, d) => a + d.count, 0),
     series: bucketSeries(days, from, to, bucket),
-    by_category: await categoryShares(db, userId, from, to),
+    by_category: byCategory,
   };
 }

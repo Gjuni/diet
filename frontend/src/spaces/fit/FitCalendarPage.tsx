@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { useApi } from '../../api/hooks';
+import { prefetch, useApi } from '../../api/hooks';
+import { paths } from '../../api/paths';
 import type { CalendarResponse } from '../../api/types';
 import { ButtonLink, Calendar, Card, ErrorNotice, MonthNav, Row, Rows } from '../../design';
-import { isValidMonth } from '../../lib/date';
+import { addMonths, isValidMonth } from '../../lib/date';
 import { n0, n1 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
@@ -16,7 +17,12 @@ export function FitCalendarPage() {
   const [params, setParams] = useSearchParams();
   const currentMonth = today.slice(0, 7);
   const month = isValidMonth(params.get('m')) && params.get('m')! <= currentMonth ? params.get('m')! : currentMonth;
-  const res = useApi<CalendarResponse>(`/calendar?month=${month}`, [revision, today]);
+  const res = useApi<CalendarResponse>(paths.fitCalendar(month), [revision, today]);
+  // 이 달을 받고 나면 이전 달의 값도 받아 둔다 → 달을 넘길 때 기다리지 않는다
+  const loaded = res.data !== null;
+  useEffect(() => {
+    if (loaded) prefetch(paths.fitCalendar(addMonths(month, -1)));
+  }, [loaded, month, revision]);
   const byDate = useMemo(() => new Map((res.data?.days ?? []).map((d) => [d.date, d])), [res.data]);
   const recorded = res.data?.days.filter((d) => d.meal_count > 0) ?? [];
   const avg = recorded.length ? recorded.reduce((a, d) => a + (d.kcal ?? 0), 0) / recorded.length : null;

@@ -29,28 +29,29 @@ statsRouter.get('/weight', async (req, res) => {
   const days = WEIGHT_RANGES[range]!;
   const from = days === null ? null : addDays(today, -(days - 1));
 
-  // 이동평균 계산을 위해 구간 시작 6일 전부터 조회
-  const rows = await query<WeightPoint>(
-    pool,
-    `SELECT local_date AS date, weight_kg FROM daily_logs
-      WHERE user_id = $1 AND weight_kg IS NOT NULL AND local_date <= $2
-        AND ($3::date IS NULL OR local_date >= $3::date)
-      ORDER BY local_date`,
-    [userId, today, from ? addDays(from, -6) : null],
-  );
+  // 네 조회는 서로 기다리지 않고 함께 읽는다
+  const [rows, recent, profile, latest] = await Promise.all([
+    // 이동평균 계산을 위해 구간 시작 6일 전부터 조회
+    query<WeightPoint>(
+      pool,
+      `SELECT local_date AS date, weight_kg FROM daily_logs
+        WHERE user_id = $1 AND weight_kg IS NOT NULL AND local_date <= $2
+          AND ($3::date IS NULL OR local_date >= $3::date)
+        ORDER BY local_date`,
+      [userId, today, from ? addDays(from, -6) : null],
+    ),
+    // 추세는 최근 2주(오늘 포함 14일)의 기록으로 본다
+    query<WeightPoint>(
+      pool,
+      `SELECT local_date AS date, weight_kg FROM daily_logs
+        WHERE user_id = $1 AND weight_kg IS NOT NULL AND local_date BETWEEN $2 AND $3
+        ORDER BY local_date`,
+      [userId, addDays(today, -(TREND_DAYS - 1)), today],
+    ),
+    getProfile(pool, userId),
+    getLatestWeight(pool, userId, today),
+  ]);
   const points = movingAverage7(rows).filter((p) => from === null || p.date >= from);
-
-  // 추세는 최근 2주(오늘 포함 14일)의 기록으로 본다
-  const recent = await query<WeightPoint>(
-    pool,
-    `SELECT local_date AS date, weight_kg FROM daily_logs
-      WHERE user_id = $1 AND weight_kg IS NOT NULL AND local_date BETWEEN $2 AND $3
-      ORDER BY local_date`,
-    [userId, addDays(today, -(TREND_DAYS - 1)), today],
-  );
-
-  const profile = await getProfile(pool, userId);
-  const latest = await getLatestWeight(pool, userId, today);
   res.json({
     range,
     from: from ?? points[0]?.date ?? today,
@@ -78,14 +79,16 @@ statsRouter.get('/weekly-calories', async (req, res) => {
   if (weekStart > weekStartOf(today)) throw forbidden('미래 주는 조회할 수 없습니다.', 'FUTURE_DATE');
   const weekEnd = addDays(weekStart, 6);
 
-  const rows = await query<{ local_date: string; kcal: number; items_missing_grams: number }>(
-    pool,
-    `SELECT local_date, kcal, items_missing_grams FROM v_daily_nutrition
-      WHERE user_id = $1 AND local_date BETWEEN $2 AND $3`,
-    [userId, weekStart, weekEnd],
-  );
+  const [rows, profile] = await Promise.all([
+    query<{ local_date: string; kcal: number; items_missing_grams: number }>(
+      pool,
+      `SELECT local_date, kcal, items_missing_grams FROM v_daily_nutrition
+        WHERE user_id = $1 AND local_date BETWEEN $2 AND $3`,
+      [userId, weekStart, weekEnd],
+    ),
+    getProfile(pool, userId),
+  ]);
   const byDate = new Map(rows.map((r) => [r.local_date, r]));
-  const profile = await getProfile(pool, userId);
 
   const days = Array.from({ length: 7 }, (_, i) => {
     const date = addDays(weekStart, i);

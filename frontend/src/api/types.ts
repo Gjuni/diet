@@ -321,6 +321,7 @@ export interface MoneyCategory {
 }
 
 /** 고정 지출 항목: 매달 day 일에 amount 원 */
+/** 고정 지출: 지출명 · 금액 · 매달 며칠 */
 export interface FixedExpense {
   id: number;
   name: string;
@@ -337,6 +338,8 @@ export interface MoneyRecord {
   occurred_at: string;
   time_kst: string;
   local_date: string;
+  /** 이 기록을 만든 고정 지출 (직접 적은 기록은 null) */
+  fixed_id: number | null;
   category: { id: number; name: string; color: string | null; deleted: boolean };
 }
 

@@ -29,7 +29,7 @@ export function MealTotal({ title = '합계', totals, boxed }: { title?: string;
   );
 }
 
-/** 식사 1건: 먹은 시각·끼니를 바로 고치고, 음식을 누르면 수정 시트가 열린다. 맨 아래에 이 끼니의 합계를 적는다 */
+/** 식사 1건: 먹은 시각·끼니를 바로 고치고, 음식을 누르면 수정 시트가 열린다. 맨 아래에 이 끼니의 합계를 적는다. 시각이 같은 식사는 한 칸으로 합쳐진다 */
 export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string; onEditItem: (it: MealItem) => void }) {
   const { changed } = useFit();
   const toast = useToast();
@@ -57,8 +57,10 @@ export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string;
 
   const patchMeal = async (body: { eaten_at?: string; meal_slot?: MealSlot }) => {
     try {
-      await api(`/meals/${meal.id}`, { method: 'PATCH', body });
+      // 시각을 다른 식사와 같게 고치면 서버가 두 칸을 합친다 (이 칸의 음식이 그 칸 뒤에 붙는다)
+      const res = await api<{ merged_into: string | null }>(`/meals/${meal.id}`, { method: 'PATCH', body });
       changed();
+      if (res.merged_into) toast('같은 시각의 식사와 한 칸으로 합쳤어요');
     } catch (e) {
       toast(errorMessage(e));
     }

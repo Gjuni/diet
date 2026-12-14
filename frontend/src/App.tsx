@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth/AuthContext';
 import { ApprovalPage, ChangePasswordPage, ForcedPasswordChangePage, ForgotPasswordPage, LoginPage, SignupPage } from './auth/AuthPages';
@@ -19,15 +19,9 @@ import { MoneyCalendarPage } from './spaces/money/MoneyCalendarPage';
 import { MoneyLayout } from './spaces/money/MoneyLayout';
 import { MoneyRecordsPage } from './spaces/money/MoneyRecordsPage';
 import { MoneySettingsPage } from './spaces/money/MoneySettingsPage';
+import { AdminLoginScreen, AdminScreen, FitStatsScreen, MoneyStatsScreen } from './screens';
 import { hideSplash } from './splash';
 import { ServerTimeProvider } from './time/ServerTime';
-
-// 통계 화면(차트)은 들어갈 때 따로 받는다.
-const MoneyStatsPage = lazy(() => import('./spaces/money/MoneyStatsPage').then((m) => ({ default: m.MoneyStatsPage })));
-const FitStatsPage = lazy(() => import('./spaces/fit/FitStatsPage').then((m) => ({ default: m.FitStatsPage })));
-// 관리자 화면은 관리자만 쓴다 → 따로 받는다.
-const AdminPage = lazy(() => import('./admin/AdminPage').then((m) => ({ default: m.AdminPage })));
-const AdminLoginPage = lazy(() => import('./admin/AdminPage').then((m) => ({ default: m.AdminLoginPage })));
 
 /** 현재 공간을 뿌리에 표시한다 → --color-accent 가 공간 색으로 바뀌고, 시트(포털)도 같은 색을 따른다. */
 function AppRoot() {
@@ -46,8 +40,8 @@ function AppRoot() {
         <Route path="/signup" element={<GuestOnly><SignupPage /></GuestOnly>} />
         <Route path="/approval" element={<GuestOnly><ApprovalPage /></GuestOnly>} />
         {/* 관리자: 일반 로그인(/login)과 주소가 다르다. 일반 계정의 로그인 여부와 상관없이 열린다 */}
-        <Route path="/adminLogin" element={<Suspense fallback={<BrandLoading />}><AdminLoginPage /></Suspense>} />
-        <Route path="/admin" element={<Suspense fallback={<BrandLoading />}><AdminPage /></Suspense>} />
+        <Route path="/adminLogin" element={<Suspense fallback={<BrandLoading />}><AdminLoginScreen /></Suspense>} />
+        <Route path="/admin" element={<Suspense fallback={<BrandLoading />}><AdminScreen /></Suspense>} />
         <Route path="/password/forgot" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />
         <Route path="/password/reset" element={<ForcedPasswordChangePage />} />
         <Route path="/setup" element={<RequireAuthNoProfile><ProfileSetupPage /></RequireAuthNoProfile>} />
@@ -61,7 +55,7 @@ function AppRoot() {
             <Route index element={<Navigate to="/money/calendar" replace />} />
             <Route path="calendar" element={<MoneyCalendarPage />} />
             <Route path="records" element={<MoneyRecordsPage />} />
-            <Route path="stats" element={<Suspense fallback={<BrandLoading />}><MoneyStatsPage /></Suspense>} />
+            <Route path="stats" element={<Suspense fallback={<BrandLoading />}><MoneyStatsScreen /></Suspense>} />
             <Route path="settings" element={<MoneySettingsPage />} />
           </Route>
 
@@ -72,7 +66,7 @@ function AppRoot() {
             <Route path="day/:date" element={<FitDayPage />} />
             <Route path="meal/new" element={<MealNewPage />} />
             <Route path="workout" element={<WorkoutPage />} />
-            <Route path="stats" element={<Suspense fallback={<BrandLoading />}><FitStatsPage /></Suspense>} />
+            <Route path="stats" element={<Suspense fallback={<BrandLoading />}><FitStatsScreen /></Suspense>} />
           </Route>
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />

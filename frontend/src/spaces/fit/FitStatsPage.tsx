@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
+import { FIRST_RANGE, paths } from '../../api/paths';
 import type { Adjustment, MacroRatioStats, StatRange, WeeklyCalories, WeightStats, WorkoutStatsResponse } from '../../api/types';
 import { BarChart, Card, ChartFrame, ConfirmButton, DonutChart, EmptyState, ErrorNotice, LineChart, Loading, Row, Rows, SegmentedControl, useToast } from '../../design';
 import { useAuth } from '../../auth/AuthContext';
@@ -53,8 +54,8 @@ export function FitStatsPage() {
 function WeightSection() {
   const { today } = useServerTime();
   const { revision } = useFit();
-  const [range, setRange] = useState<WeightRange>('1w');
-  const res = useApi<WeightStats>(`/stats/weight?range=${range}`, [revision, today]);
+  const [range, setRange] = useState<WeightRange>(FIRST_RANGE.weight);
+  const res = useApi<WeightStats>(paths.weightStats(range), [revision, today]);
   const w = res.data;
   const axis = weightAxis(w?.from ?? today, w?.to ?? today);
 
@@ -107,7 +108,7 @@ function WeightSection() {
 function WeeklyCaloriesSection() {
   const { today } = useServerTime();
   const { revision } = useFit();
-  const res = useApi<WeeklyCalories>('/stats/weekly-calories', [revision, today]);
+  const res = useApi<WeeklyCalories>(paths.weeklyCalories, [revision, today]);
   const c = res.data;
   return (
     <Card>
@@ -141,8 +142,8 @@ function WeeklyCaloriesSection() {
 function MacroSection() {
   const { today } = useServerTime();
   const { revision } = useFit();
-  const [range, setRange] = useState<MacroRange>('week');
-  const res = useApi<MacroRatioStats>(`/stats/macro-ratio?range=${range}`, [revision, today]);
+  const [range, setRange] = useState<MacroRange>(FIRST_RANGE.macro);
+  const res = useApi<MacroRatioStats>(paths.macroRatio(range), [revision, today]);
   const m = res.data;
   // 비율은 kcal 기준 (탄수화물·단백질 4kcal/g, 지방 9kcal/g)
   const segments = m
@@ -179,8 +180,8 @@ function MacroSection() {
 function WorkoutSection() {
   const { today } = useServerTime();
   const { revision } = useFit();
-  const [range, setRange] = useState<StatRange>('1w');
-  const res = useApi<WorkoutStatsResponse>(`/workouts/stats?range=${range}`, [revision, today]);
+  const [range, setRange] = useState<StatRange>(FIRST_RANGE.workout);
+  const res = useApi<WorkoutStatsResponse>(paths.workoutStats(range), [revision, today]);
   const s = res.data;
   return (
     <Card title="운동">
@@ -229,7 +230,7 @@ const STATUS_LABEL: Record<Adjustment['status'], string> = { applied: '적용됨
 function AdjustmentSection() {
   const { reloadMe } = useAuth();
   const toast = useToast();
-  const res = useApi<{ items: Adjustment[] }>('/adjustments');
+  const res = useApi<{ items: Adjustment[] }>(paths.adjustments);
   const items = res.data?.items ?? [];
   return (
     <Card title="주간 목표 칼로리 조정">

@@ -1,6 +1,8 @@
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { useWarmUp } from '../api/warm';
 import { useAuth } from '../auth/AuthContext';
 import { IconCoin, IconDumbbell, IconGear } from '../design';
+import { useServerTime } from '../time/ServerTime';
 
 export type Space = 'money' | 'fit' | 'none';
 
@@ -20,6 +22,8 @@ export function AppShell() {
   const { me } = useAuth();
   const space = spaceOf(pathname);
   const moneyEnabled = me?.settings.money_enabled ?? true;
+  // 탭을 누르기 전에 그 화면의 값을 받아 둔다 → 눌렀을 때 기다리지 않는다
+  useWarmUp(useServerTime().today, moneyEnabled, space);
   // 공간 전환의 선택 표시: 칸 수와 고른 칸 번호를 넘기면 바탕이 그 칸으로 미끄러져 간다
   const spaces: Space[] = moneyEnabled ? ['money', 'fit'] : ['fit'];
   const spaceIndex = spaces.indexOf(space);

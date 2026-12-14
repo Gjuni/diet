@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeE
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
+import { paths } from '../../api/paths';
 import type { AnalysisJob, DayResponse, MealItem, MealSlot } from '../../api/types';
 import { Button, Card, EmptyState, ErrorNotice, Field, IconButton, IconCamera, IconChevronLeft, IconEdit, IconImage, IconPlus, Loading, useToast } from '../../design';
 import { SLOT_LABEL, SLOTS } from '../../lib/constants';
@@ -41,7 +42,7 @@ export function MealNewPage() {
   /** 그날 기록 화면의 "식사 추가"로 들어온 경우: 저장하면 그 화면으로 돌아간다 */
   const fromDayPage = isValidDate(paramDate) && paramDate <= today;
 
-  const day = useApi<DayResponse>(`/days/${date}`, [revision]);
+  const day = useApi<DayResponse>(paths.day(date), [revision]);
   const [editing, setEditing] = useState<MealItem | null>(null);
 
   const [stage, setStage] = useState<Stage>('choose');
@@ -256,7 +257,7 @@ export function MealNewPage() {
     if (!isValidTime(time)) return setSaveError('먹은 시각을 입력해 주세요.');
     setSaving(true);
     try {
-      await api('/meals', {
+      const res = await api<{ merged: boolean }>('/meals', {
         method: 'POST',
         body: {
           eaten_at: kstIso(date, time),
@@ -267,7 +268,8 @@ export function MealNewPage() {
         },
       });
       changed();
-      toast('식사를 저장했어요');
+      // 같은 시각의 식사가 이미 있으면 새 칸을 만들지 않고 그 칸에 붙는다
+      toast(res.merged ? '같은 시각의 식사에 합쳐 저장했어요' : '식사를 저장했어요');
       if (fromDayPage) navigate(`/fit/day/${date}`, { replace: true });
       else backToChoose(); // 방금 저장한 것이 섭취 합계와 목록에 바로 보인다
     } catch (err) {

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
+import { paths } from '../../api/paths';
 import type { CatalogGroup, Exercise, WorkoutCategory, WorkoutDayResponse, WorkoutSession } from '../../api/types';
 import { Button, Card, EmptyState, ErrorNotice, IconButton, IconChevronLeft, IconChevronRight, IconPlus, Loading, useToast } from '../../design';
 import { addDays, formatDateLong, isValidDate } from '../../lib/date';
@@ -49,10 +50,10 @@ export function WorkoutPage() {
   const date = isValidDate(paramDate) && paramDate <= today ? paramDate : today;
   const go = (d: string) => navigate(d === today ? '/fit/workout' : `/fit/workout?date=${d}`, { replace: true });
 
-  const day = useApi<WorkoutDayResponse>(`/workouts/days/${date}`, [revision]);
+  const day = useApi<WorkoutDayResponse>(paths.workoutDay(date), [revision]);
   // 기록이 바뀌면 "마지막으로 한 날"도 바뀌므로 함께 다시 불러온다
   // 내 종목과 추천 종목(부위별)이 함께 온다
-  const tree = useApi<{ categories: WorkoutCategory[]; catalog: CatalogGroup[] }>('/workouts/categories', [revision]);
+  const tree = useApi<{ categories: WorkoutCategory[]; catalog: CatalogGroup[] }>(paths.workoutCategories, [revision]);
   const [pickedCategory, setPickedCategory] = useState<number | null>(null);
   const [sheet, setSheet] = useState<Sheet>(null);
 

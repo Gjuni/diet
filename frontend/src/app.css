@@ -267,6 +267,28 @@
   background: var(--color-sunken);
 }
 
+/* 입력 시트의 "고정 지출" 칸: 저장해 둔 것. 누른 줄(고치는 중)은 공간 색으로 표시한다 */
+.fixed-saved {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.fixed-saved .list {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.fixed-saved .fixed-item {
+  padding-left: var(--space-3);
+  padding-right: var(--space-3);
+}
+
+.fixed-item[aria-pressed='true'] {
+  background: var(--color-accent-weak);
+}
+
 .fixed-item {
   min-height: 48px;
   padding-left: calc(var(--space-4) + 34px + var(--space-3));
@@ -1195,19 +1217,10 @@
   color: var(--color-text-sub);
 }
 
-.legend-marks span,
-.legend-link {
+.legend-marks span {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-}
-
-/* 범례가 곧 목록으로 가는 길 (짠 달력의 "고정 지출"). 누르는 자리는 위아래로 넓힌다 */
-.legend-link {
-  margin: -10px 0;
-  padding: 10px 0;
-  color: inherit;
-  text-decoration: none;
 }
 
 /* ---------------------------------------------------------------------------

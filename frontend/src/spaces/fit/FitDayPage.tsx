@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { errorMessage, put } from '../../api/client';
 import { useApi } from '../../api/hooks';
+import { paths } from '../../api/paths';
 import type { DayResponse, MealItem, WorkoutDayResponse } from '../../api/types';
 import { ButtonLink, Card, EmptyState, ErrorNotice, Field, IconButton, IconChevronLeft, IconChevronRight, Loading } from '../../design';
 import { addDays, formatDateLong, isValidDate } from '../../lib/date';
@@ -23,8 +24,8 @@ export function FitDayPage() {
   const isFuture = valid && date > today;
   const usable = valid && !isFuture;
 
-  const day = useApi<DayResponse>(usable ? `/days/${date}` : null, [revision]);
-  const workouts = useApi<WorkoutDayResponse>(usable ? `/workouts/days/${date}` : null, [revision]);
+  const day = useApi<DayResponse>(usable ? paths.day(date) : null, [revision]);
+  const workouts = useApi<WorkoutDayResponse>(usable ? paths.workoutDay(date) : null, [revision]);
   const [editing, setEditing] = useState<MealItem | null>(null);
 
   if (!usable) {

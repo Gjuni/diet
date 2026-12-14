@@ -1,4 +1,5 @@
 import { useApi } from '../api/hooks';
+import { paths } from '../api/paths';
 import type { HomeToday } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { ButtonLink, Card, ErrorNotice, IconCoin, IconDumbbell, Row, Rows } from '../design';
@@ -15,7 +16,7 @@ import { useServerTime } from '../time/ServerTime';
 export function HomePage() {
   const { me } = useAuth();
   const { today } = useServerTime();
-  const res = useApi<HomeToday>('/home/today', [today]);
+  const res = useApi<HomeToday>(paths.home, [today]);
   const showLoading = useSlow(res.loading);
   const h = res.data;
 

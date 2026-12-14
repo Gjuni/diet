@@ -1,3 +1,4 @@
+import { clearCache } from './cache';
 import type { SessionResponse } from './types';
 
 /**
@@ -22,6 +23,8 @@ let onAuthLost: (() => void) | null = null;
 let refreshing: Promise<SessionResponse | null> | null = null;
 
 export function setAccessToken(token: string | null) {
+  // 로그인한 사람이 바뀌거나 없어지면 받아 둔 값을 모두 버린다
+  if (token === null || accessToken === null) clearCache();
   accessToken = token;
 }
 
@@ -78,6 +81,9 @@ export function refreshSession(): Promise<SessionResponse | null> {
   return refreshing!;
 }
 
+/** 저장하는 것 없이 읽기만 하는 POST (코치에게 묻기 등). 받아 둔 값을 비우지 않는다 */
+const READ_ONLY_POST = ['/coach/'];
+
 export interface RequestOptions {
   method?: string;
   body?: unknown;
@@ -120,6 +126,8 @@ export async function api<T>(path: string, opts: RequestOptions = {}, retried = 
   }
   const data = await parse(res);
   if (!res.ok) throw toError(res, data);
+  // 무언가를 바꿨으면 받아 둔 값(api/cache.ts) 가운데 그 요청이 바꿨을 수 있는 것을 비운다
+  if (opts.method && opts.method !== 'GET' && !READ_ONLY_POST.some((p) => path.startsWith(p))) clearCache(path);
   return data as T;
 }
 

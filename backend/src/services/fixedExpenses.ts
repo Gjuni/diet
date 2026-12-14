@@ -6,13 +6,14 @@ import { nextCategoryColor } from './defaults.js';
 /**
  * 고정 지출: 매달 정해진 날에 정해진 금액이 빠져나가는 지출 (월세, 통신비, 구독료 …).
  *
- *  - 항목마다 이름 · 금액 · 매달 며칠인지를 기억한다. 31일처럼 그 달에 없는 날은 그 달의 말일로 본다.
- *  - 그날이 되면 지출 기록을 자동으로 만든다 ("고정 지출" 카테고리, 메모 = 항목 이름).
+ *  - 항목마다 지출명 · 금액 · 매달 며칠인지를 기억한다. 31일처럼 그 달에 없는 날은 그 달의 말일로 본다.
+ *  - 그날이 되면 지출 기록을 자동으로 만든다 ("고정 지출" 카테고리, 메모 = 지출명, fixed_id = 그 항목).
  *    서버가 따로 돌며 만드는 것이 아니라, 가계부를 읽을 때(달력·내역·통계·홈) 밀린 것을 채운다 → 며칠 안 열어도 빠지지 않는다.
  *  - 한 항목은 한 달에 한 번만 만든다 (fixed_expense_runs). 만들어진 기록을 사용자가 지워도 다시 만들지 않는다.
- *  - 등록한 날 이후의 날짜부터 적용한다: 이번 달의 그날이 이미 지났으면 다음 달부터.
+ *  - 등록한 달부터 적용한다: 이번 달의 그날이 이미 지났으면 그날 날짜로 바로 기록하고, 오늘이면 오늘, 아직이면 그날이 되었을 때.
  *  - 아직 오지 않은 날은 기록이 아니라 "예정"으로 달력에 보여 준다 (합계에는 넣지 않는다).
  *  - "고정 지출" 카테고리는 사용자마다 하나이고 지울 수 없다 (money.categories.is_fixed).
+ *    이 카테고리의 기록은 고정 지출 항목에서만 생긴다 (직접 고를 수 없다 — moneyService.assertUsableCategory).
  */
 
 const FIXED_CATEGORY_NAME = '고정 지출';
@@ -71,14 +72,16 @@ export async function listFixed(db: Db, userId: string): Promise<FixedExpenseRow
   return query<FixedExpenseRow>(db, `SELECT ${COLUMNS} FROM money.fixed_expenses WHERE user_id = $1 ORDER BY day_of_month, id`, [userId]);
 }
 
+/** 등록한 달의 1일부터 적용한다 → 이번 달의 그날이 이미 지났어도 이번 달 기록이 생긴다 */
 export async function createFixed(db: Db, userId: string, input: { name: string; amount: number; day: number }, today: string): Promise<FixedExpenseRow> {
   const count = await queryOne<{ n: number }>(db, `SELECT count(*)::int AS n FROM money.fixed_expenses WHERE user_id = $1`, [userId]);
   if ((count?.n ?? 0) >= MAX_FIXED_EXPENSES) throw conflict(`고정 지출은 ${MAX_FIXED_EXPENSES}개까지 등록할 수 있습니다.`, 'FIXED_LIMIT');
   const row = await queryOne<FixedExpenseRow>(
     db,
     `INSERT INTO money.fixed_expenses (user_id, name, amount, day_of_month, starts_on) VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`,
-    [userId, input.name, input.amount, input.day, today],
+    [userId, input.name, input.amount, input.day, `${today.slice(0, 7)}-01`],
   );
+  synced.delete(userId);
   return row!;
 }
 
@@ -91,6 +94,7 @@ export async function updateFixed(db: Db, userId: string, id: number, patch: { n
     [id, userId, patch.name ?? null, patch.amount ?? null, patch.day ?? null],
   );
   if (!row) throw notFound('고정 지출을 찾을 수 없습니다.');
+  synced.delete(userId);
   return row;
 }
 
@@ -101,10 +105,23 @@ export async function deleteFixed(db: Db, userId: string, id: number): Promise<v
 }
 
 /**
+ * 이 서버가 그 사용자의 고정 지출을 마지막으로 채운 날(KST).
+ * 날짜가 된 것은 그날 처음 읽을 때 한 번 채우면 끝이므로, 같은 날에는 다시 확인하지 않는다
+ * → 가계부를 읽을 때마다 하던 조회가 없어진다. 항목을 등록·수정하면 지워서 다시 확인하게 한다.
+ */
+const synced = new Map<string, string>();
+
+/**
  * 날짜가 된 고정 지출을 지출 기록으로 만든다 (밀린 달 포함). 이미 만든 달은 건너뛴다.
  * 여러 번 불러도, 동시에 불러도 한 항목·한 달에 기록은 하나다 (runs 의 기본 키로 막는다).
  */
 export async function syncFixedExpenses(db: Db, userId: string, today: string): Promise<void> {
+  if (synced.get(userId) === today) return;
+  await fillDue(db, userId, today);
+  synced.set(userId, today);
+}
+
+async function fillDue(db: Db, userId: string, today: string): Promise<void> {
   const items = await listFixed(db, userId);
   if (items.length === 0) return;
   const thisMonth = today.slice(0, 7);
@@ -136,19 +153,37 @@ export async function syncFixedExpenses(db: Db, userId: string, today: string): 
       if (!run) return; // 다른 요청이 먼저 만들었다
       await query(
         tx,
-        `INSERT INTO money.records (user_id, kind, category_id, amount, memo, occurred_at, local_date)
-         VALUES ($1, 'expense', $2, $3, $4, $5, $6)`,
-        [userId, categoryId, d.item.amount, d.item.name, kstDateTime(d.date, '09:00'), d.date],
+        `INSERT INTO money.records (user_id, kind, category_id, amount, memo, occurred_at, local_date, fixed_id)
+         VALUES ($1, 'expense', $2, $3, $4, $5, $6, $7)`,
+        [userId, categoryId, d.item.amount, d.item.name, kstDateTime(d.date, '09:00'), d.date, d.item.id],
       );
     });
   }
 }
 
 /**
+ * fixed_id 가 생기기 전에 만들어진 고정 지출 기록에 그 표시를 붙인다 (db:init 의 시드 단계에서 한 번씩 돈다. 여러 번 돌려도 같다).
+ * 그 항목이 그 날짜에 만든 기록이고 메모(지출명)·금액이 그대로인 것만 잇는다. 이름이나 금액을 고친 뒤의 옛 기록은 건드리지 않는다.
+ */
+export async function linkFixedRecords(db: Db): Promise<number> {
+  const rows = await query(
+    db,
+    `UPDATE money.records r SET fixed_id = f.id
+       FROM money.fixed_expense_runs u
+       JOIN money.fixed_expenses f ON f.id = u.fixed_id
+       JOIN money.categories c ON c.user_id = f.user_id AND c.is_fixed
+      WHERE r.fixed_id IS NULL AND r.user_id = f.user_id AND r.category_id = c.id AND r.kind = 'expense'
+        AND r.local_date = u.due_date AND r.memo = f.name AND r.amount = f.amount
+      RETURNING r.id`,
+  );
+  return rows.length;
+}
+
+/**
  * 그 달에 고정 지출이 있는 날 (달력에 점으로 찍는다).
  *  - 이미 지출로 기록한 것: 기록한 그날 (나중에 날짜를 바꿔도 지난 점은 옮겨 가지 않는다).
  *  - 아직 오지 않은 날: 그 달의 그날. 금액은 그날이 되어야 합계에 들어간다.
- * 등록하기 전이거나, 이번 달의 그날이 등록 전에 이미 지나 적용되지 않는 것은 빠진다.
+ * 등록하기 전의 달은 빠진다.
  */
 export async function fixedSchedule(db: Db, userId: string, month: string, today: string): Promise<Array<{ date: string; name: string }>> {
   const items = await listFixed(db, userId);

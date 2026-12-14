@@ -13,10 +13,12 @@ import { analyzeLimiter } from '../middleware/rateLimits.js';
 import { assertOwnSucceededJob, getAnalysisJobs } from '../services/analysisJobs.js';
 import { getMealCoach } from '../services/coach.js';
 import {
+  findMealAtSameMinute,
   findOwnItem,
   findOwnMeal,
   insertItems,
   loadMeal,
+  mergeMeals,
   preparePer100,
   serializeItem,
   type MealItemRow,
@@ -147,6 +149,7 @@ mealsRouter.delete('/analyze/:jobId', async (req, res) => {
 
 // -----------------------------------------------------------------------------
 // POST /api/meals — 식사 저장 (AI 확인 화면 또는 수동 입력)
+//   같은 시각(분)의 식사가 이미 있으면 새 칸을 만들지 않고 그 칸에 음식을 붙인다 (merged: true).
 // -----------------------------------------------------------------------------
 mealsRouter.post('/', async (req, res) => {
   const { userId } = getAuth(req);
@@ -169,12 +172,15 @@ mealsRouter.post('/', async (req, res) => {
       body.items.map((it) => ({ ...it, grams_confidence: body.source === 'ai' ? it.grams_confidence : null })),
       body.source,
     );
-    const row = await findOwnMeal(db, userId, m!.id);
-    return loadMeal(db, row!);
+    const same = await findMealAtSameMinute(db, userId, body.eaten_at, m!.id);
+    if (same) await mergeMeals(db, m!.id, same.id);
+    const row = await findOwnMeal(db, userId, same?.id ?? m!.id);
+    return { ...(await loadMeal(db, row!)), merged: same !== null };
   });
   // 코치가 뒤에서 이 끼니를 살펴본다 (응답은 기다리지 않는다 → GET /api/meals/:id/coach?wait= 로 받는다)
   const coach = await getMealCoach().request(userId, meal.id);
-  res.status(201).json({ meal: { ...meal, coach } });
+  const { merged, ...saved } = meal;
+  res.status(201).json({ meal: { ...saved, coach }, merged });
 });
 
 /** GET /api/meals/:id/coach?wait=초 — 코치의 한마디 (long-poll, 최대 25초). 만드는 중이면 끝날 때까지 기다린다 */
@@ -189,6 +195,8 @@ mealsRouter.get('/:id/coach', async (req, res) => {
 
 // -----------------------------------------------------------------------------
 // PATCH /api/meals/:id — 시각 / 끼니 구분 수정
+//   시각을 다른 식사와 같은 시각(분)으로 고치면 두 칸을 합친다: 이 식사의 음식을 그 칸 뒤에 붙이고 이 칸은 없앤다.
+//   합쳐진 칸의 끼니 구분은 원래 그 시각에 있던 칸의 것을 따른다. 응답의 meal 은 합쳐진 칸, merged_into 는 그 id.
 // -----------------------------------------------------------------------------
 mealsRouter.patch('/:id', async (req, res) => {
   const { userId } = getAuth(req);
@@ -202,6 +210,11 @@ mealsRouter.patch('/:id', async (req, res) => {
     const eatenAt = body.eaten_at ?? meal.eaten_at;
     const localDate = toKstDate(eatenAt);
     assertNotFuture(localDate);
+    const same = body.eaten_at ? await findMealAtSameMinute(db, userId, eatenAt, id) : null;
+    if (same) {
+      await mergeMeals(db, id, same.id);
+      return { meal: await loadMeal(db, same), previousDate: meal.local_date, localDate, mergedInto: same.id };
+    }
     // 시각만 바꾸면 끼니를 시간대에 맞게 다시 지정, 끼니를 함께 보내면 그 값을 사용
     const slot = body.meal_slot ?? (body.eaten_at ? mealSlotForInstant(eatenAt) : meal.meal_slot);
     await query(db, `UPDATE meals SET eaten_at = $2, local_date = $3, meal_slot = $4 WHERE id = $1`, [
@@ -211,12 +224,15 @@ mealsRouter.patch('/:id', async (req, res) => {
       slot,
     ]);
     const updated = await findOwnMeal(db, userId, id);
-    return { meal: await loadMeal(db, updated!), previousDate: meal.local_date, localDate };
+    return { meal: await loadMeal(db, updated!), previousDate: meal.local_date, localDate, mergedInto: null };
   });
 
+  // 합쳐서 음식이 늘었으면 코치가 그 칸을 다시 살펴본다
+  const coach = result.mergedInto ? await getMealCoach().request(userId, result.mergedInto) : undefined;
   res.json({
-    meal: result.meal,
+    meal: coach === undefined ? result.meal : { ...result.meal, coach },
     moved_from: result.previousDate !== result.localDate ? result.previousDate : null,
+    merged_into: result.mergedInto,
   });
 });
 

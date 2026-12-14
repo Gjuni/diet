@@ -10,13 +10,26 @@ import { useMoney } from './MoneyLayout';
 
 type Editing = { mode: 'new'; kind: MoneyKind } | { mode: 'edit'; category: MoneyCategory } | null;
 
-/** 카테고리와 색 관리. 지운 카테고리는 지난 기록에 이름이 그대로 남는다. */
+/** 카테고리와 색 관리. 지운 카테고리는 지난 기록에 이름이 그대로 남는다. 고정 지출은 목록과 따로 아래 칸에 있다. */
 export function MoneySettingsPage() {
   const { categories, categoriesReady } = useMoney();
   const { resolved } = useTheme();
   const [kind, setKind] = useState<MoneyKind>('expense');
   const [editing, setEditing] = useState<Editing>(null);
-  const list = categories.filter((c) => c.kind === kind);
+  // "고정 지출"은 자주 적는 카테고리가 아니라서 목록에 섞지 않고 아래에 따로 둔다
+  const list = categories.filter((c) => c.kind === kind && !c.is_fixed);
+  const fixed = kind === 'expense' ? categories.find((c) => c.is_fixed) : undefined;
+  const row = (c: MoneyCategory) => (
+    <button type="button" className="list-item" onClick={() => setEditing({ mode: 'edit', category: c })}>
+      <span className="avatar" style={{ ['--dot' as string]: categoryColor(c.color, resolved) }} aria-hidden="true">
+        {[...c.name][0]}
+      </span>
+      <span className="list-item__main">
+        <span className="list-item__title">{c.name}</span>
+      </span>
+      <IconChevronRight size={20} style={{ color: 'var(--color-text-sub)' }} />
+    </button>
+  );
 
   return (
     <>
@@ -44,19 +57,7 @@ export function MoneySettingsPage() {
         ) : (
           <ul className="list">
             {list.map((c) => (
-              <li key={c.id}>
-                <button type="button" className="list-item" onClick={() => setEditing({ mode: 'edit', category: c })}>
-                  <span className="avatar" style={{ ['--dot' as string]: categoryColor(c.color, resolved) }} aria-hidden="true">
-                    {[...c.name][0]}
-                  </span>
-                  <span className="list-item__main">
-                    <span className="list-item__title">{c.name}</span>
-                  </span>
-                  <IconChevronRight size={20} style={{ color: 'var(--color-text-sub)' }} />
-                </button>
-                {/* 고정 지출 카테고리 안의 목록 (월세, 통신비 …). 카테고리는 지울 수 없고 이 안의 줄은 지울 수 있다 */}
-                {c.is_fixed && <FixedExpenseList />}
-              </li>
+              <li key={c.id}>{row(c)}</li>
             ))}
           </ul>
         )}
@@ -65,6 +66,13 @@ export function MoneySettingsPage() {
         <IconPlus size={20} />
         {KIND_LABEL[kind]} 카테고리 추가
       </Button>
+      {/* 고정 지출: 카테고리(이름·색만 고칠 수 있고 지울 수 없다)와 그 안에 저장해 둔 것(월세, 통신비 … 고치거나 지울 수 있다) */}
+      {fixed && (
+        <Card flush aria-label="고정 지출">
+          {row(fixed)}
+          <FixedExpenseList />
+        </Card>
+      )}
       {editing && <CategorySheet key={editing.mode === 'edit' ? editing.category.id : 'new'} editing={editing} onClose={() => setEditing(null)} />}
     </>
   );

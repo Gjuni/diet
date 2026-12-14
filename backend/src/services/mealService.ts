@@ -142,6 +142,34 @@ export async function loadMeal(db: Db, meal: MealRow) {
   return serializeMeal(meal, await itemsFor(db, [meal.id]));
 }
 
+/**
+ * 같은 시각(분까지 같은)의 다른 식사. 있으면 그 칸으로 합친다 (한 시각에 식사 칸은 하나).
+ * 여러 개면 먼저 만든 것을 고른다. exceptId 는 지금 옮기고 있는 식사 자신.
+ */
+export async function findMealAtSameMinute(db: Db, userId: string, eatenAt: Date, exceptId: string): Promise<MealRow | null> {
+  return queryOne<MealRow>(
+    db,
+    `SELECT ${MEAL_COLUMNS} FROM meals
+      WHERE user_id = $1 AND id <> $3
+        AND date_trunc('minute', eaten_at) = date_trunc('minute', $2::timestamptz)
+      ORDER BY created_at, id LIMIT 1 FOR UPDATE`,
+    [userId, eatenAt, exceptId],
+  );
+}
+
+/** fromId 의 음식을 intoId 의 음식 뒤에 순서대로 붙이고, 비게 된 fromId 를 지운다 */
+export async function mergeMeals(db: Db, fromId: string, intoId: string): Promise<void> {
+  await query(
+    db,
+    `UPDATE meal_items
+        SET meal_id = $2,
+            position = position + (SELECT coalesce(max(position) + 1, 0) FROM meal_items WHERE meal_id = $2)
+      WHERE meal_id = $1`,
+    [fromId, intoId],
+  );
+  await query(db, `DELETE FROM meals WHERE id = $1`, [fromId]);
+}
+
 export async function findOwnItem(db: Db, userId: string, itemId: string) {
   return queryOne<MealItemRow & { local_date: string; user_id: string }>(
     db,

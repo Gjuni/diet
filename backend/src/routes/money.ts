@@ -118,7 +118,7 @@ moneyRouter.get('/fixed', async (req, res) => {
   res.json({ items: (await listFixed(pool, userId)).map(serializeFixed) });
 });
 
-/** POST /api/money/fixed — 등록. 오늘이 그날이면 바로 지출로 기록되고, 이미 지났으면 다음 달부터 */
+/** POST /api/money/fixed — 등록 (지출명 · 금액 · 매달 며칠). 이번 달의 그날이 오늘이거나 이미 지났으면 바로 지출로 기록된다 */
 moneyRouter.post('/fixed', async (req, res) => {
   const { userId } = getAuth(req);
   const body = parse(createFixedSchema, req.body);
@@ -218,14 +218,24 @@ moneyRouter.patch('/records/:id', async (req, res) => {
   res.json({ record: serializeRecord(result.record), moved_from: result.movedFrom });
 });
 
+/**
+ * DELETE /api/money/records/:id — 기록 삭제.
+ * ?fixed=1: 고정 지출에서 나온 기록이면 그 고정 지출도 함께 지운다 (앞으로 기록하지 않는다. 지난 달의 기록은 남는다).
+ */
 moneyRouter.delete('/records/:id', async (req, res) => {
   const { userId } = getAuth(req);
   const id = parseIdParam(req.params.id);
-  const current = await findOwnRecord(pool, userId, id);
-  if (!current) throw notFound('기록을 찾을 수 없습니다.');
-  assertNotFuture(current.local_date);
-  await query(pool, `DELETE FROM money.records WHERE id = $1 AND user_id = $2`, [id, userId]);
-  res.json({ deleted: true });
+  const alsoFixed = req.query.fixed === '1';
+  const fixedDeleted = await withTransaction(async (db) => {
+    const current = await findOwnRecord(db, userId, id, true);
+    if (!current) throw notFound('기록을 찾을 수 없습니다.');
+    assertNotFuture(current.local_date);
+    await query(db, `DELETE FROM money.records WHERE id = $1 AND user_id = $2`, [id, userId]);
+    if (!alsoFixed || current.fixed_id === null) return false;
+    await deleteFixed(db, userId, current.fixed_id);
+    return true;
+  });
+  res.json({ deleted: true, fixed_deleted: fixedDeleted });
 });
 
 // -----------------------------------------------------------------------------

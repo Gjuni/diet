@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { useApi } from '../../api/hooks';
+import { useEffect, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { prefetch, useApi } from '../../api/hooks';
+import { paths } from '../../api/paths';
 import type { MoneyCalendarResponse, MoneyRecordsResponse } from '../../api/types';
-import { Button, Calendar, Card, EmptyState, ErrorNotice, IconChevronRight, Loading, MonthNav, Row, Rows } from '../../design';
-import { formatDateLong, isValidDate, isValidMonth } from '../../lib/date';
+import { Button, Calendar, Card, EmptyState, ErrorNotice, Loading, MonthNav, Row, Rows } from '../../design';
+import { addMonths, formatDateLong, isValidDate, isValidMonth } from '../../lib/date';
 import { fmtKRW, fmtKRWShort, fmtKRWTiny, fmtSigned } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useMoney } from './MoneyLayout';
@@ -26,11 +27,20 @@ export function MoneyCalendarPage() {
   const currentMonth = today.slice(0, 7);
   const month = isValidMonth(params.get('m')) && params.get('m')! <= currentMonth ? params.get('m')! : currentMonth;
 
-  const cal = useApi<MoneyCalendarResponse>(`/money/calendar?month=${month}`, [revision, today]);
-  const list = useApi<MoneyRecordsResponse>(`/money/records?month=${month}`, [revision, today]);
+  const cal = useApi<MoneyCalendarResponse>(paths.moneyCalendar(month), [revision, today]);
+  const list = useApi<MoneyRecordsResponse>(paths.moneyRecords(month), [revision, today]);
+
+  // 이 달을 받고 나면 이전 달의 값도 받아 둔다 → 달을 넘길 때 기다리지 않는다
+  const loaded = cal.data !== null && list.data !== null;
+  useEffect(() => {
+    if (!loaded) return;
+    const prev = addMonths(month, -1);
+    prefetch(paths.moneyCalendar(prev));
+    prefetch(paths.moneyRecords(prev));
+  }, [loaded, month, revision]);
 
   const byDate = useMemo(() => new Map((cal.data?.days ?? []).map((d) => [d.date, d])), [cal.data]);
-  // 고정 지출이 있는 날: 달력에 점만 찍는다. 금액은 그날이 되어 지출로 기록되면 위의 합계와 그날 칸에 들어간다
+  // 고정 지출이 있는 날: 달력에 점만 찍는다 (저장해 둔 지출명이 매달 그날에). 금액은 그날이 되어 지출로 기록되면 위의 합계와 그날 칸에 들어간다
   const fixedByDate = useMemo(() => {
     const m = new Map<string, string[]>();
     for (const f of cal.data?.fixed ?? []) m.set(f.date, [...(m.get(f.date) ?? []), f.name]);
@@ -97,13 +107,6 @@ export function MoneyCalendarPage() {
           }}
           renderFuture={(date) => (fixedByDate.has(date) ? <span className="cal__mark-fixed" /> : null)}
         />
-        <div className="legend-marks">
-          <Link to="/money/settings" className="legend-link">
-            <i className="cal__mark-fixed" aria-hidden="true" />
-            고정 지출
-            <IconChevronRight size={14} />
-          </Link>
-        </div>
       </Card>
 
       {selected && (

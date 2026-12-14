@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useApi } from '../../api/hooks';
+import { FIRST_RANGE, paths } from '../../api/paths';
 import type { MoneyKind, MoneyStatsResponse, StatRange } from '../../api/types';
 import { BarChart, Card, ChartFrame, DonutChart, EmptyState, ErrorNotice, foldSegments, LineChart, Loading, Row, Rows, SegmentedControl } from '../../design';
 import { useTheme } from '../../design/theme';
@@ -34,9 +35,9 @@ export function MoneyStatsPage() {
   const { today } = useServerTime();
   const { revision } = useMoney();
   const { resolved } = useTheme();
-  const [range, setRange] = useState<StatRange>('1m');
+  const [range, setRange] = useState<StatRange>(FIRST_RANGE.moneyStats);
   const [kind, setKind] = useState<MoneyKind>('expense');
-  const res = useApi<MoneyStatsResponse>(`/money/stats?range=${range}`, [revision, today]);
+  const res = useApi<MoneyStatsResponse>(paths.moneyStats(range), [revision, today]);
   const s = res.data;
 
   const shares = s?.by_category[kind] ?? [];

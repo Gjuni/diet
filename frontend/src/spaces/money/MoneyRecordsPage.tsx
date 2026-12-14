@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useApi } from '../../api/hooks';
+import { paths } from '../../api/paths';
 import type { MoneyRecord, MoneyRecordsResponse } from '../../api/types';
 import { Card, EmptyState, ErrorNotice, IconButton, IconClose, IconSearch, Loading, MonthNav, Row, Rows } from '../../design';
 import { formatDateLong, isValidMonth } from '../../lib/date';
@@ -43,7 +44,7 @@ export function MoneyRecordsPage() {
     return () => window.clearTimeout(t);
   }, [text]);
 
-  const path = q ? `/money/records?q=${encodeURIComponent(q)}` : `/money/records?month=${month}`;
+  const path = q ? `/money/records?q=${encodeURIComponent(q)}` : paths.moneyRecords(month);
   const res = useApi<MoneyRecordsResponse>(path, [revision, today]);
   const groups = useMemo(() => groupByDate(res.data?.records ?? []), [res.data]);
 
