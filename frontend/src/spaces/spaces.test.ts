@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkoutSession } from '../api/types';
 import { clockText } from './fit/WorkoutTimer';
-import { choseong, findExerciseByName, matchScore, sessionLine, setText, suggestExercises } from './fit/workoutUtil';
+import { choseong, findExerciseByName, matchScore, sessionLine, setGroups, setText, suggestExercises } from './fit/workoutUtil';
 import { CATEGORY_PALETTE, categoryColor } from './money/moneyUtil';
 
 describe('카테고리 색', () => {
@@ -68,17 +68,23 @@ describe('종목 한 줄 요약과 타이머 표기 (기록에서 바로 계산)
   const base = { id: 1, performed_at: '', time_kst: '', local_date: '', memo: null };
   const exercise = { id: 1, name: '스쿼트', measure: 'weight_reps' as const, deleted: false, category_id: 1, category_name: '하체' };
 
-  it('세트 수와 볼륨(무게 × 횟수의 합)을 함께 적는다', () => {
+  it('세트 수와 내용을 적는다 (볼륨은 운동 정리에서 보여 준다). 같은 세트가 이어지면 하나로 묶는다', () => {
     const s: WorkoutSession = { ...base, exercise, volume_kg: 1800, sets: [1, 2, 3].map((n) => ({ set_no: n, weight_kg: 60, reps: 10, duration_sec: null })) };
-    expect(sessionLine(s)).toBe('3세트 · 볼륨 1,800kg · 60kg × 10회');
+    expect(sessionLine(s)).toBe('3세트 · 60kg × 10회');
+    expect(setGroups(s)).toEqual([{ text: '60kg × 10회', count: 3 }]);
     const mixed: WorkoutSession = { ...s, volume_kg: 2320, sets: [...s.sets, { set_no: 4, weight_kg: 65, reps: 8, duration_sec: null }] };
-    expect(sessionLine(mixed)).toBe('4세트 · 볼륨 2,320kg · 60kg × 10회 외');
+    expect(sessionLine(mixed)).toBe('4세트 · 60kg × 10회 외');
+    expect(setGroups(mixed)).toEqual([
+      { text: '60kg × 10회', count: 3 },
+      { text: '65kg × 8회', count: 1 },
+    ]);
   });
 
-  it('무게를 적지 않는 종목은 볼륨 없이, 세트가 없으면 0세트 · 볼륨 0kg', () => {
+  it('시간으로 적는 종목은 시간을, 세트가 없으면 0세트', () => {
     const run: WorkoutSession = { ...base, exercise: { ...exercise, name: '러닝', measure: 'duration' }, volume_kg: 0, sets: [{ set_no: 1, weight_kg: null, reps: null, duration_sec: 1800 }] };
     expect(sessionLine(run)).toBe('1세트 · 30분');
-    expect(sessionLine({ ...base, exercise, volume_kg: 0, sets: [] })).toBe('0세트 · 볼륨 0kg');
+    expect(sessionLine({ ...base, exercise, volume_kg: 0, sets: [] })).toBe('0세트');
+    expect(setGroups({ ...base, exercise, volume_kg: 0, sets: [] })).toEqual([]);
   });
 
   it('경과 시간 표기', () => {

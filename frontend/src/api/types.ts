@@ -433,13 +433,33 @@ export interface WorkoutSummary {
   total_sets: number;
   /** 총 볼륨 = Σ 무게 × 횟수 (기록에서 계산) */
   volume_kg: number;
-  /** 소모 칼로리 추정치 */
+  /** 소모 칼로리(순 소모) 추정치. 공식으로 계산한 값이다 */
   kcal: number;
+  /** 예전 기록에만 값이 있다 */
   intensity: 'light' | 'moderate' | 'vigorous' | null;
+  /** 코치의 한마디 */
   note: string | null;
-  /** ai = 코치가 추정, rule = 공식으로 계산 */
+  /** ai = 코치의 한마디가 있다, rule = 없다 */
   source: 'ai' | 'rule';
   updated_at: string;
+}
+
+/** 그날의 소모 칼로리(순 소모)와 계산 내역. 내역의 합이 kcal 이다 */
+export interface WorkoutBurn {
+  kcal: number;
+  /** 근력 운동: 세트 × 세트당 기본 소모(스쿼트·데드리프트는 1.6배) + 볼륨 1,000kg 당 2.461kcal */
+  strength: {
+    sets: number;
+    big_sets: number;
+    base_per_set: number;
+    base_kcal: number;
+    volume_kg: number;
+    volume_kcal: number;
+    /** false = 프로필이 없어 연구 평균으로 어림했다 */
+    from_profile: boolean;
+  } | null;
+  /** 시간으로 적은 종목: 합계 시간과 순 소모 */
+  cardio: { sec: number; kcal: number } | null;
 }
 
 export interface WorkoutDayResponse {
@@ -448,11 +468,8 @@ export interface WorkoutDayResponse {
   sessions: WorkoutSession[];
   totals: { sessions: number; sets: number; volume_kg: number };
   summary: WorkoutSummary | null;
-  /**
-   * 그날의 소모 칼로리. 기록이 있으면 항상 온다 (타이머를 쓰지 않았어도).
-   * basis: timer = 운동 시작·종료로 잰 시간 기준(운동 정리의 값), sets = 세트 수로 어림한 값
-   */
-  burn: { kcal: number; duration_sec: number; basis: 'timer' | 'sets'; source: 'ai' | 'rule' } | null;
+  /** 그날의 소모 칼로리. 기록이 있으면 항상 온다 (타이머를 쓰지 않았어도 같은 공식으로 계산한다) */
+  burn: WorkoutBurn | null;
   /** 진행 중인 운동 (운동 시작을 누른 상태). 없으면 null */
   active_timer: { started_at: string; local_date: string } | null;
 }

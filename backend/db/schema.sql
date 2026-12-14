@@ -578,8 +578,9 @@ CREATE INDEX        IF NOT EXISTS workout_timers_user_local_date_idx ON workout_
 -- -----------------------------------------------------------------------------
 -- workout_summaries: 그날 운동 정리 (운동 종료를 누를 때 만든다, 사용자·날짜당 1건).
 --   duration_sec / total_sets / volume_kg : 기록에서 그대로 계산한 값 (AI 를 쓰지 않는다)
---   kcal      : 소모 칼로리 추정치. source = ai 면 코치가 운동 내용을 보고 정한 값, rule 이면 공식(MET) 값
---   kcal_rule : 공식(MET × 체중 × 시간)으로 계산한 값. AI 값은 이 값의 0.6~1.6배 안으로 자른다
+--   kcal      : 소모 칼로리(순 소모) 추정치. 공식으로만 계산한다 (services/workoutSummary.ts 의 workoutKcal). 화면에는 읽을 때 다시 계산한 값을 보여 준다
+--   kcal_rule : kcal 과 같은 값 (예전에는 AI 가 kcal 을 조정했고, 이 칸에 공식 값을 따로 적었다)
+--   source    : ai = 코치의 한마디(note)가 있다, rule = 없다
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS workout_summaries (
   user_id       uuid          NOT NULL REFERENCES users(id) ON DELETE CASCADE,

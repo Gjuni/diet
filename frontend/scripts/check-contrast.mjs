@@ -61,6 +61,7 @@ const pairs = (onAccent) => [
   ['--color-money', '--color-surface', UI, '짠 대표색 표식 / 면'],
   ['--color-income', '--color-surface', UI, '수입 막대 / 면'],
   ['--color-expense', '--color-surface', UI, '지출 막대 / 면'],
+  ['--color-mark-weight', '--color-surface', UI, '달력의 체중 잰 날 표시 / 면'],
 ];
 
 let failed = 0;

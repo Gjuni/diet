@@ -101,21 +101,14 @@ export function FitDayPage() {
                 <EmptyState title="기록한 운동이 없어요" />
               ) : (
                 <ul className="list">
-                  {!workouts.data.summary && workouts.data.burn && (
-                    <li className="list-item" style={{ cursor: 'default' }}>
-                      <span className="list-item__main">
-                        <span className="list-item__title">소모 칼로리</span>
-                        <span className="list-item__meta">약 {n0(workouts.data.burn.kcal)}kcal (세트 수로 어림한 값)</span>
-                      </span>
-                    </li>
-                  )}
-                  {workouts.data.summary && (
+                  {workouts.data.burn && (
                     <li className="list-item" style={{ cursor: 'default' }}>
                       <span className="list-item__main">
                         <span className="list-item__title">운동 정리</span>
                         <span className="list-item__meta">
-                          {fmtDuration(Math.max(60, Math.round(workouts.data.summary.duration_sec / 60) * 60))} · 총 볼륨 {n0(workouts.data.summary.volume_kg)}kg · 약{' '}
-                          {n0(workouts.data.summary.kcal)}kcal 소모
+                          {workouts.data.summary && `${fmtDuration(Math.max(60, Math.round(workouts.data.summary.duration_sec / 60) * 60))} · `}
+                          {workouts.data.totals.sets}세트
+                          {workouts.data.totals.volume_kg > 0 && ` · 총 볼륨 ${n0(workouts.data.totals.volume_kg)}kg`} · 약 {n0(workouts.data.burn.kcal)}kcal 소모
                         </span>
                       </span>
                     </li>

@@ -59,7 +59,7 @@ function AppRoot() {
 
           <Route path="fit" element={<FitLayout />}>
             {/* 핏에 들어오면 식단(오늘 섭취 + 사진 찍기)이 먼저 나온다 */}
-            <Route index element={<Navigate to="/fit/meal/new" replace />} />
+            <Route index element={<Navigate to="/fit/calendar" replace />} />
             <Route path="calendar" element={<FitCalendarPage />} />
             <Route path="day/:date" element={<FitDayPage />} />
             <Route path="meal/new" element={<MealNewPage />} />

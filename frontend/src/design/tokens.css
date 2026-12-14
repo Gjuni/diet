@@ -47,6 +47,9 @@
   --color-notice-ink: #6B4A00;
   --shadow-raised: 0 8px 28px rgba(26, 29, 33, 0.18);
 
+  /* 핏 달력의 "체중 잰 날" 표시: 운동한 날(주황 계열)과 색각 이상에서도 구분되는 보라 */
+  --color-mark-weight: #6A4CE2;
+
   /* 달력 칸처럼 자리가 좁은 곳의 숫자 전용 */
   --font-tiny: 11px;
 
@@ -115,6 +118,7 @@
   --color-notice-bg: #3A2F12;
   --color-notice-ink: #FFD98A;
   --shadow-raised: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --color-mark-weight: #A99BF5;
 
   --color-on-accent: #111315;
 

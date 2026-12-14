@@ -8,7 +8,7 @@ import { n0, n1 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
 
-/** 월 달력: 칸마다 섭취 kcal, 운동한 날(네모), 체중 잰 날(동그라미). 날짜를 누르면 그날 상세로 간다. */
+/** 월 달력: 칸마다 섭취 kcal, 운동한 날(주황 네모), 체중 잰 날(보라 동그라미). 날짜를 누르면 그날 상세로 간다. */
 export function FitCalendarPage() {
   const { today } = useServerTime();
   const { revision } = useFit();

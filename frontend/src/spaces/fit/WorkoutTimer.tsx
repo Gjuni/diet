@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
-import type { WorkoutSummary } from '../../api/types';
+import type { WorkoutBurn, WorkoutSummary } from '../../api/types';
 import { Button, Card, ConfirmButton, useToast } from '../../design';
 import { fmtDuration, n0 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
@@ -19,7 +19,7 @@ export function clockText(sec: number): string {
 
 /**
  * 운동 타이머: "운동 시작"을 누르면 시간을 재고, 같은 자리의 버튼이 "운동 종료"로 바뀐다.
- * 종료를 누르면 서버가 그날 운동을 정리한다 (시간·세트·총 볼륨은 기록에서 계산, 소모 칼로리는 코치가 추정).
+ * 종료를 누르면 서버가 그날 운동을 정리한다 (시간·세트·총 볼륨은 기록에서, 소모 칼로리는 공식으로 계산하고 코치는 한마디만 쓴다).
  */
 export function WorkoutTimerCard({ active, canStart }: { active: { started_at: string; local_date: string } | null; canStart: boolean }) {
   const { nowMs } = useServerTime();
@@ -81,7 +81,7 @@ export function WorkoutTimerCard({ active, canStart }: { active: { started_at: s
             </p>
           ) : (
             <div className="split">
-              <p className="small sub">종목을 추가해 무게와 횟수를 적고, 끝나면 운동 종료를 눌러 주세요.</p>
+              <p className="small sub">종목을 추가해 무게와 횟수를 적어 주세요. 운동 종료를 누르면 세트·총 볼륨·소모 칼로리를 정리해 드려요.</p>
               <ConfirmButton
                 quiet
                 confirmLabel="한 번 더 누르면 취소해요"
@@ -105,7 +105,7 @@ export function WorkoutTimerCard({ active, canStart }: { active: { started_at: s
           <Button variant="primary" block disabled={busy !== null} onClick={() => void run('start')}>
             {busy === 'start' ? '시작하는 중' : '운동 시작'}
           </Button>
-          <p className="small sub">시작을 누르면 시간을 재요. 끝나고 운동 종료를 누르면 총 볼륨과 소모 칼로리를 정리해 드려요.</p>
+          <p className="small sub">시작을 누르면 시간을 재요. 끝나고 운동 종료를 누르면 세트·총 볼륨·소모 칼로리를 정리해 드려요.</p>
         </>
       )}
       {error && (
@@ -117,20 +117,84 @@ export function WorkoutTimerCard({ active, canStart }: { active: { started_at: s
   );
 }
 
-const INTENSITY_LABEL = { light: '가볍게', moderate: '보통', vigorous: '고강도' } as const;
+/**
+ * 소모 칼로리가 어떻게 나왔는지: 서버가 준 내역을 그대로 적는다 (합이 위의 값과 같다).
+ * 식의 근거는 docs/DECISIONS.md 19장 에 있다.
+ */
+function BurnDetails({ burn }: { burn: WorkoutBurn }) {
+  const s = burn.strength;
+  const c = burn.cardio;
+  return (
+    <details className="calc">
+      <summary>소모 칼로리 계산 방법</summary>
+      <dl className="calc__rows">
+        {s && (
+          <div>
+            <dt>
+              근력 {s.sets}세트 × 세트당 {s.base_per_set}kcal
+              {s.big_sets > 0 && <small>스쿼트·데드리프트 {s.big_sets}세트는 1.6배로 세요</small>}
+            </dt>
+            <dd>{n0(s.base_kcal)}kcal</dd>
+          </div>
+        )}
+        {s && s.from_profile && s.volume_kg > 0 && (
+          <div>
+            <dt>
+              총 볼륨 {n0(s.volume_kg)}kg
+              <small>무게 × 횟수 1,000kg 마다 2.461kcal</small>
+            </dt>
+            <dd>{n0(s.volume_kcal)}kcal</dd>
+          </div>
+        )}
+        {c && (
+          <div>
+            <dt>
+              시간으로 적은 종목 {minutesText(c.sec)}
+              <small>(종목의 운동 강도 MET − 1) × 체중 × 시간</small>
+            </dt>
+            <dd>{n0(c.kcal)}kcal</dd>
+          </div>
+        )}
+      </dl>
+      <p className="small sub">
+        가만히 있어도 쓰는 열량은 뺀, 운동으로 더 쓴 열량이에요.{' '}
+        {s && (s.from_profile ? '세트당 기본 소모는 내 키·나이·체중으로 정해요. ' : '프로필이 없어 세트당 기본 소모를 평균값으로 어림했어요. ')}
+        근력 운동 중 산소 섭취량을 잰 연구(Lytle 외, 2019)의 예측식을 썼고, 그 연구에서도 운동 한 번에 ±30kcal 쯤 오차가 있었어요.
+      </p>
+    </details>
+  );
+}
 
-/** 그날의 운동 정리: 운동 시간 / 총 볼륨 / 세트 / 소모 칼로리(추정) + 코치의 한마디 */
-export function WorkoutSummaryCard({ summary, date }: { summary: WorkoutSummary; date: string }) {
+/**
+ * 그날의 운동 정리: (운동 시간) / 세트 / 총 볼륨 / 소모 칼로리 + 코치의 한마디.
+ * 세트·볼륨·소모 칼로리는 지금의 기록으로 계산한 값이다. summary 가 없으면(타이머를 쓰지 않은 날) 운동 시간과 한마디가 없다.
+ */
+export function WorkoutSummaryCard({
+  summary,
+  totals,
+  exercises,
+  burn,
+  date,
+}: {
+  summary: WorkoutSummary | null;
+  totals: { sets: number; volume_kg: number };
+  /** 그날 한 종목 수 */
+  exercises: number;
+  burn: WorkoutBurn | null;
+  date: string;
+}) {
   const { changed } = useFit();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  // 운동 종료 뒤에 기록을 고쳤으면 코치의 한마디가 예전 기록 이야기일 수 있다
+  const stale = !!summary && (summary.total_sets !== totals.sets || Math.round(summary.volume_kg) !== Math.round(totals.volume_kg));
 
   const recalc = async () => {
     setBusy(true);
     try {
       await api(`/workouts/days/${date}/summary`, { method: 'POST' });
       changed();
-      toast('운동 정리를 다시 계산했어요');
+      toast('운동 정리를 다시 받았어요');
     } catch (e) {
       toast(errorMessage(e));
     } finally {
@@ -139,50 +203,60 @@ export function WorkoutSummaryCard({ summary, date }: { summary: WorkoutSummary;
   };
 
   return (
-    <Card aria-label="운동 정리" title="운동 정리">
+    <Card aria-label="운동 정리" title={summary ? '운동 정리' : '기록 정리'}>
       <dl className="summary-grid">
-        <div>
-          <dt>운동 시간</dt>
-          <dd>{minutesText(summary.duration_sec)}</dd>
-        </div>
-        <div>
-          <dt>총 볼륨</dt>
-          <dd>
-            {n0(summary.volume_kg)}
-            <small>kg</small>
-          </dd>
-        </div>
+        {summary ? (
+          <div>
+            <dt>운동 시간</dt>
+            <dd>{minutesText(summary.duration_sec)}</dd>
+          </div>
+        ) : (
+          <div>
+            <dt>종목</dt>
+            <dd>
+              {exercises}
+              <small>개</small>
+            </dd>
+          </div>
+        )}
         <div>
           <dt>세트</dt>
           <dd>
-            {summary.total_sets}
+            {totals.sets}
             <small>세트</small>
           </dd>
         </div>
         <div>
-          <dt>소모 칼로리</dt>
+          <dt>총 볼륨 (무게 × 횟수)</dt>
+          <dd>
+            {n0(totals.volume_kg)}
+            <small>kg</small>
+          </dd>
+        </div>
+        <div>
+          <dt>소모 칼로리 (추정)</dt>
           <dd>
             <small>약 </small>
-            {n0(summary.kcal)}
+            {n0(burn?.kcal ?? summary?.kcal ?? 0)}
             <small>kcal</small>
           </dd>
         </div>
       </dl>
-      {summary.note && (
+      {summary?.note && !stale && (
         <p className="coach-note" role="note" style={{ margin: 0 }}>
           <strong>코치</strong>
           {summary.note}
         </p>
       )}
-      <div className="split">
-        <p className="small sub">
-          총 볼륨은 무게 × 횟수를 모든 세트에 대해 더한 값이에요. 소모 칼로리는{' '}
-          {summary.source === 'ai' ? `코치가 운동 내용을 보고 추정했어요${summary.intensity ? ` (강도: ${INTENSITY_LABEL[summary.intensity]})` : ''}.` : '운동 강도 × 체중 × 시간 공식으로 추정했어요.'}
-        </p>
-        <Button variant="ghost" size="sm" disabled={busy} onClick={() => void recalc()}>
-          {busy ? '계산 중' : '다시 계산'}
-        </Button>
-      </div>
+      {stale && (
+        <div className="split">
+          <p className="small sub">운동 종료 뒤에 기록이 바뀌었어요.</p>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void recalc()}>
+            {busy ? '받는 중' : '코치 한마디 다시 받기'}
+          </Button>
+        </div>
+      )}
+      {burn && <BurnDetails burn={burn} />}
     </Card>
   );
 }

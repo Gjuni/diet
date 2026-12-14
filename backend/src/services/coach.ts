@@ -704,25 +704,19 @@ export function getMealCoach(): MealCoachService {
 export type WorkoutIntensity = 'light' | 'moderate' | 'vigorous';
 
 export interface WorkoutCoachResult {
-  kcal: number;
-  intensity: WorkoutIntensity;
   note: string;
 }
 
 const WORKOUT_RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    kcal: { type: 'INTEGER', description: '소모 칼로리 추정치' },
-    intensity: { type: 'STRING', enum: ['light', 'moderate', 'vigorous'] },
     note: { type: 'STRING', description: '사용자에게 보여 줄 한국어 한두 문장, 90자 이내' },
   },
-  required: ['kcal', 'intensity', 'note'],
-  propertyOrdering: ['kcal', 'intensity', 'note'],
+  required: ['note'],
+  propertyOrdering: ['note'],
 };
 
 const aiWorkoutSchema = z.object({
-  kcal: z.number().finite(),
-  intensity: z.enum(['light', 'moderate', 'vigorous']),
   note: z.string().trim().min(1).max(600),
 });
 
@@ -740,39 +734,31 @@ function workoutDerivedFacts(record: Record<string, unknown>): Partial<Facts> {
   return { 세트: sets, 분: minutes };
 }
 
-/** AI 가 정한 소모 칼로리를 공식 값의 0.6~1.6배 안으로 자른다 (10kcal 단위) */
-export function clampWorkoutKcal(aiKcal: number, ruleKcal: number): number {
-  const lo = Math.round((ruleKcal * 0.6) / 10) * 10;
-  const hi = Math.round((ruleKcal * 1.6) / 10) * 10;
-  return clamp(round10(aiKcal), lo, hi);
-}
-
 /**
- * 코치에게 오늘 운동의 소모 칼로리와 한마디를 묻는다. 쓸 수 없으면 null (호출한 쪽이 공식 값을 쓴다).
- * 총 볼륨과 세트 수는 여기서 정하지 않는다 — 기록에서 계산한 값을 payload 로 넘길 뿐이다.
+ * 코치에게 오늘 운동을 한두 문장으로 정리해 달라고 한다. 쓸 수 없으면 null.
+ * 숫자는 여기서 정하지 않는다 — 시간·세트·볼륨은 기록에서, 소모 칼로리는 공식으로 계산한다(workoutSummary).
+ * 문장에 나오는 숫자는 payload 에 있는 값이어야 하고, 소모 칼로리는 payload 에 없으므로 문장에 쓸 수 없다.
  */
-export async function workoutCoach(userId: string, payload: unknown, ruleKcal: number): Promise<WorkoutCoachResult | null> {
+export async function workoutCoach(userId: string, payload: unknown): Promise<WorkoutCoachResult | null> {
   if (!coachUsable()) return null;
   if ((await usedToday(userId, 'coach_workout')) >= config.gemini.coach.workoutSummaryDailyLimit) return null;
   const ai = await askCoach({
     userId,
     kind: 'coach_workout',
     task: 'coach_workout',
-    instruction: '다음은 사용자가 방금 끝낸 운동입니다. 규칙에 따라 소모 칼로리를 추정하고 정리하세요.',
+    instruction: '다음은 사용자가 방금 끝낸 운동입니다. 규칙에 따라 한두 문장으로 정리하세요.',
     payload,
     responseSchema: WORKOUT_RESPONSE_SCHEMA,
     validate: (raw) => {
       const r = aiWorkoutSchema.safeParse(raw);
       if (!r.success) return null;
-      // 문장의 숫자는 기록(세트·볼륨·시간)이나 화면에 보여 줄 소모 칼로리(범위로 자른 값)여야 한다.
-      // 공식 값(rule)은 화면에 보이는 값과 다를 수 있으므로 사실로 치지 않는다.
-      const { rule: _rule, ...record } = (payload ?? {}) as Record<string, unknown>;
-      const facts = withFacts(collectFacts(record), { kcal: [clampWorkoutKcal(r.data.kcal, ruleKcal)] }, workoutDerivedFacts(record));
+      const record = (payload ?? {}) as Record<string, unknown>;
+      const facts = withFacts(collectFacts(record), workoutDerivedFacts(record));
       return grounded('coach_workout', r.data.note, facts, ['kcal', 'kg', '%', '세트', '분']) ? r.data : null;
     },
     priority: 'interactive',
     deadlineMs: config.gemini.coach.timeoutMs,
   });
   if (!ai) return null;
-  return { kcal: clampWorkoutKcal(ai.kcal, ruleKcal), intensity: ai.intensity, note: ai.note.replace(/\s+/g, ' ').trim().slice(0, 200) };
+  return { note: ai.note.replace(/\s+/g, ' ').trim().slice(0, 200) };
 }

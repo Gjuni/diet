@@ -153,9 +153,11 @@ workoutsRouter.get('/days/:date', async (req, res) => {
   const { userId } = getAuth(req);
   const date = parseDateParam(req.params.date, { forbidFuture: true });
   const [day, summary, timer] = await Promise.all([loadSessionsForDate(pool, userId, date), getSummary(userId, date), getActiveTimer(userId)]);
-  // burn: 그날의 소모 칼로리. 운동 정리가 있으면 그 값, 없으면 기록(세트 수)으로 어림한 값 → 타이머를 쓰지 않아도 보인다
-  const burn = await burnOf(userId, day.sessions, summary);
-  res.json({ date, today: todayKst(clock.now()), ...day, summary, burn, active_timer: timerView(timer) });
+  // burn: 그날의 소모 칼로리와 계산 내역. 저장해 둔 값이 아니라 지금의 기록으로 계산한다 → 타이머를 쓰지 않아도, 기록을 고쳐도 바로 맞는다.
+  const burn = await burnOf(userId, date, day.sessions);
+  // 운동 정리에 적어 둔 칼로리도 같은 값으로 보여 준다 (공식이 바뀌기 전에 만든 정리와 어긋나지 않게)
+  const view = summary && burn ? { ...summary, kcal: burn.kcal } : summary;
+  res.json({ date, today: todayKst(clock.now()), ...day, summary: view, burn, active_timer: timerView(timer) });
 });
 
 // -----------------------------------------------------------------------------

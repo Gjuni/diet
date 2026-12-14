@@ -949,22 +949,22 @@ select.input {
   display: flex;
   align-items: center;
   gap: 3px;
-  min-height: 8px;
+  min-height: 9px;
 }
 
-/* 운동한 날 = 채운 네모, 체중 잰 날 = 빈 동그라미. 모양이 달라 색 없이도 구분된다. */
+/* 운동한 날 = 주황 네모, 체중 잰 날 = 보라 동그라미. 모양과 색이 모두 달라 작은 칸에서도 구분된다 (빈 동그라미는 잘 보이지 않았다) */
 .cal__mark-workout {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 2px;
   background: var(--color-accent-ink);
 }
 
 .cal__mark-weight {
-  width: 7px;
-  height: 7px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  border: 1.5px solid var(--color-text-sub);
+  background: var(--color-mark-weight);
 }
 
 /* ---------------------------------------------------------------------------

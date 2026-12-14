@@ -599,6 +599,120 @@
   vertical-align: 1px;
 }
 
+/*
+ * 운동 기록 화면의 종목 한 칸: 종목 이름을 크게, 그 아래에 세트마다 한 것을 순서대로.
+ * 같은 세트가 이어지면 "60kg × 10회 × 3세트" 로 묶어 한 칸에 적는다.
+ */
+.workout-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  text-align: left;
+}
+
+.workout-item:active {
+  background: var(--color-sunken);
+}
+
+.workout-item__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.workout-item__name {
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.workout-item__head .exercise-tag {
+  flex: none;
+  margin-left: 0;
+}
+
+.workout-item__time {
+  flex: none;
+  margin-left: auto;
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+.workout-item__sets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.workout-item__set {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-sunken);
+  font-family: var(--font-figure);
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.workout-item__count {
+  font-family: var(--font-sans);
+  font-size: var(--font-small);
+  font-weight: 500;
+  color: var(--color-text-sub);
+}
+
+/* 소모 칼로리 계산 방법 (접어 둔다) */
+.calc {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-2);
+  font-size: var(--font-small);
+}
+
+.calc summary {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  color: var(--color-text-sub);
+  cursor: pointer;
+}
+
+.calc__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-1) 0 var(--space-2);
+}
+
+.calc__rows > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.calc__rows dt small {
+  display: block;
+  font-size: 12px;
+  color: var(--color-text-sub);
+}
+
+.calc__rows dd {
+  flex: none;
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  font-size: 15px;
+}
+
 /* 운동 타이머의 경과 시간 */
 .timer__clock {
   font-variant-numeric: tabular-nums;

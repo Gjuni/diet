@@ -1,6 +1,7 @@
 import { pool, query, queryOne } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { ageOn, clock, toKstDate, todayKst } from '../lib/time.js';
+import type { Sex } from '../lib/nutrition.js';
 import { workoutCoach, type WorkoutIntensity } from './coach.js';
 import { getLatestWeight, getProfile } from './profileService.js';
 import { loadSessionsForDate } from './workoutService.js';
@@ -9,10 +10,9 @@ import { loadSessionsForDate } from './workoutService.js';
  * 운동 타이머와 그날의 운동 정리
  *
  *  운동 시작 → (종목마다 무게·횟수 기록) → 운동 종료 → 정리
- *   - 운동 시간, 세트 수, 총 볼륨(Σ 무게 × 횟수)은 기록에서 그대로 계산한다. AI 를 쓰지 않는다.
- *   - 소모 칼로리는 추정치다. 공식(MET × 체중 × 시간) 값을 먼저 구하고, 코치(AI)가 운동 내용을 보고
- *     그 값의 0.6~1.6배 안에서 조정한다. 코치를 쓸 수 없으면 공식 값을 그대로 쓴다.
- *   - 타이머를 쓰지 않은 날에도 소모 칼로리는 보여 준다: 세트 수로 운동 시간을 어림해 공식으로 계산한다(burnOf).
+ *   - 운동 시간, 세트 수, 총 볼륨(Σ 무게 × 횟수)은 기록에서 그대로 계산한다.
+ *   - 소모 칼로리도 공식으로만 계산한다 (workoutKcal). AI 는 숫자를 정하지 않고, 정리 카드의 한마디만 쓴다.
+ *   - 타이머를 쓰지 않은 날에도 같은 공식으로 계산한다 → 기록을 저장하면 바로 값이 나온다.
  */
 
 /** 끄는 것을 잊은 타이머가 하루치 소모 칼로리를 부풀리지 않게, 한 번의 운동 시간은 여기까지만 센다 */
@@ -75,9 +75,37 @@ export async function stopTimer(userId: string): Promise<{ date: string; summary
 }
 
 // -----------------------------------------------------------------------------
-// 소모 칼로리: 공식
-//   kcal = MET × 체중(kg) × 시간(h). MET 값은 2011 Compendium of Physical Activities (Ainsworth 외) 의 값이다.
-//   운동하는 동안 쓴 전체 열량(쉬고 있어도 쓰는 1 MET 포함)이며, 운동 기구나 다른 앱이 보여 주는 값과 같은 기준이다.
+// 소모 칼로리: 공식 (AI 를 쓰지 않는다. 같은 기록이면 언제나 같은 값이다)
+//  근거와 검산은 docs/DECISIONS.md 19장.
+//
+//  값은 "순 소모" = 운동으로 더 쓴 열량이다. 가만히 있어도 쓰는 열량(안정 시 대사)은 뺀다
+//  → 하루 목표 칼로리(안정 시 대사가 이미 들어 있다)와 겹쳐 세지 않는다.
+//
+//  1) 근력 운동 (무게 × 횟수, 또는 횟수만 적는 종목)
+//     Lytle 외 2019 (Med Sci Sports Exerc 51(7):1532–1537) 의 예측식.
+//     성인 52명(남 27, 여 25, 20~58세)이 7종목 × (준비 1세트 + 본 2~3세트 × 8~12회, 1RM 의 60~70%)를
+//     2분마다 한 세트씩 하는 동안 산소 섭취량을 계속 재서 만든 식이다 (R² 0.773, 추정 표준오차 28.5 kcal,
+//     같은 연구실의 2020년 교차 검증에서 계수가 유지됐다. 실측 평균은 순 133.6 kcal — 남 167.7, 여 91.5).
+//
+//       운동 한 번의 순 kcal = 0.874 × 키(cm) − 0.596 × 나이 − 1.016 × 체지방량(kg) + 1.638 × 제지방량(kg) − 110.742
+//                              + 2.461 × 총 볼륨(kg) ÷ 1000                    (총 볼륨 = Σ 무게 × 횟수)
+//
+//     첫 줄(몸에 따른 값)은 그 연구의 운동 한 번 = 21~28세트(가운데 24.5세트)에 대한 값이다.
+//     → 24.5 로 나눠 "세트당 기본 소모"로 쓰고, 볼륨 항은 기록한 무게 × 횟수 그대로 넣는다:
+//
+//       순 kcal = Σ 세트 (세트당 기본 소모 × 종목 계수) + 2.461 × 총 볼륨(kg) ÷ 1000
+//
+//     - 체지방량·제지방량은 재지 않으므로 Deurenberg 외 1991 (Br J Nutr 65:105–114) 의 식으로 어림한다:
+//         체지방률(%) = 1.20 × BMI + 0.23 × 나이 − 10.8 × (남 1, 여 0) − 5.4
+//     - 종목 계수: 스쿼트·데드리프트는 1.6, 나머지는 1.
+//         2024 Adult Compendium of Physical Activities 가 이 둘을 따로 적는다 (02052: 5.0 MET, 일반 근력 운동 02054: 3.5 MET).
+//         안정 시 대사 1 MET 을 뺀 순 소모의 비 (5.0 − 1) ÷ (3.5 − 1) = 1.6.
+//
+//  2) 시간으로 적는 종목 (유산소, 버티기)
+//       순 kcal = (MET − 1) × 체중(kg) × 시간(h).   MET 은 Compendium of Physical Activities 의 값 (DURATION_METS).
+//
+//  한계: 산소 섭취량으로 잰 연구에 바탕을 두므로 아주 무거운 세트의 무산소 에너지는 덜 잡힌다.
+//        연구와 다른 운동(아주 무겁게, 아주 많이)일수록 오차가 커진다. 추정치로만 쓴다.
 // -----------------------------------------------------------------------------
 /** 시간으로 적은 종목 하나 (유산소, 버티기 등) */
 export interface TimedBout {
@@ -85,28 +113,102 @@ export interface TimedBout {
   met: number;
 }
 
-export interface KcalRuleInput {
+/** 공식에 넣는 몸의 값. 프로필이 없으면 성별·나이·키는 null */
+export interface BodyInput {
   weightKg: number;
-  durationSec: number;
-  /** 무게·횟수로 적는 세트 수 */
+  sex: Sex | null;
+  age: number | null;
+  heightCm: number | null;
+}
+
+/** Lytle 외 2019 의 계수 */
+export const LYTLE = { height: 0.874, age: -0.596, fatMass: -1.016, leanMass: 1.638, intercept: -110.742, per1000kg: 2.461 } as const;
+/** 그 연구의 운동 한 번: 7종목 × (준비 1세트 + 본 2~3세트) = 21~28세트 → 가운데 값 */
+export const STUDY_SETS = 24.5;
+/** 연구 참가자의 나이 범위. 범위 밖의 나이는 가까운 끝 값으로 계산한다 */
+const STUDY_AGE = { min: 20, max: 58 } as const;
+/** 프로필(성별·나이·키)이 없을 때: 연구의 실측 평균(순 133.6 kcal, 평균 체중 85.5kg)을 체중 1kg·세트당 값으로 바꾼 것 */
+export const MEAN_KCAL_PER_KG_SET = 133.6 / 85.5 / STUDY_SETS;
+/** 스쿼트·데드리프트의 종목 계수: Compendium 02052(5.0 MET) ÷ 02054(3.5 MET) 를 순 소모로 = (5 − 1) ÷ (3.5 − 1) */
+export const BIG_LIFT_FACTOR = (5.0 - 1) / (3.5 - 1);
+const BIG_LIFT = /스쿼트|데드\s?리프트|squat|dead\s?lift/i;
+
+export const isBigLift = (exerciseName: string) => BIG_LIFT.test(exerciseName);
+
+const clampTo = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** 체지방률(%) — Deurenberg 외 1991. 성인용 식이다 */
+export function bodyFatPercent(b: { weightKg: number; heightCm: number; age: number; sex: Sex }): number {
+  const bmi = b.weightKg / (b.heightCm / 100) ** 2;
+  return clampTo(1.2 * bmi + 0.23 * b.age - 10.8 * (b.sex === 'male' ? 1 : 0) - 5.4, 3, 60);
+}
+
+/**
+ * 근력 운동 한 세트의 기본 소모(순 kcal): Lytle 식의 몸에 따른 값을 연구의 세트 수로 나눈 것.
+ * fromProfile=false 면 프로필이 없어 연구 평균으로 어림한 값이다 (이때는 평균에 볼륨이 이미 들어 있으므로 볼륨 항을 더하지 않는다).
+ */
+export function strengthBasePerSet(b: BodyInput): { perSet: number; fromProfile: boolean } {
+  if (b.sex === null || b.age === null || b.heightCm === null) return { perSet: b.weightKg * MEAN_KCAL_PER_KG_SET, fromProfile: false };
+  const age = clampTo(b.age, STUDY_AGE.min, STUDY_AGE.max);
+  const fat = (b.weightKg * bodyFatPercent({ weightKg: b.weightKg, heightCm: b.heightCm, age: b.age, sex: b.sex })) / 100;
+  const lean = b.weightKg - fat;
+  const bout = LYTLE.height * b.heightCm + LYTLE.age * age + LYTLE.fatMass * fat + LYTLE.leanMass * lean + LYTLE.intercept;
+  // 안전장치(논문에 있는 값이 아니다): 식은 몸이 작고 나이가 많을수록 값이 빠르게 0 에 가까워진다.
+  // 연구 대상과 많이 다른 몸에서 터무니없이 작은 값이 나오지 않게, 연구 평균(체중 비례)의 절반 아래로는 내리지 않는다.
+  return { perSet: Math.max(bout / STUDY_SETS, (b.weightKg * MEAN_KCAL_PER_KG_SET) / 2), fromProfile: true };
+}
+
+export interface KcalInput {
+  body: BodyInput;
+  /** 무게·횟수(또는 횟수만)로 적은 세트 수. bigSets 는 그 가운데 스쿼트·데드리프트 세트 수 */
   strengthSets: number;
-  /** 시간으로 적는 종목들: 적힌 시간과 그 종목의 MET (durationMet) */
+  bigSets: number;
+  /** 총 볼륨 = Σ 무게 × 횟수 (kg) */
+  volumeKg: number;
+  /** 시간으로 적은 종목들: 적힌 시간과 그 종목의 MET (durationMet) */
   cardio: TimedBout[];
 }
 
-export interface KcalRule {
+/** 화면에 보여 줄 그날의 소모 칼로리와, 그 값이 어떻게 나왔는지 */
+export interface Burn {
   kcal: number;
-  /** 근력 운동 시간에 쓴 MET */
-  met: number;
-  sets_per_hour: number;
-  /** 시간으로 적은 종목의 합계 시간(초)과, 그 시간에 쓴 평균 MET (없으면 null) */
-  cardio_sec: number;
-  cardio_met: number | null;
+  /** 근력 운동: 세트 × 세트당 기본 소모(+ 스쿼트·데드리프트 가산) + 볼륨에 따른 소모 */
+  strength: {
+    sets: number;
+    big_sets: number;
+    base_per_set: number;
+    base_kcal: number;
+    volume_kg: number;
+    volume_kcal: number;
+    /** false = 프로필이 없어 연구 평균으로 어림했다 */
+    from_profile: boolean;
+  } | null;
+  /** 시간으로 적은 종목: 합계 시간과 순 소모 */
+  cardio: { sec: number; kcal: number } | null;
+}
+
+/** 그날 기록의 순 소모 칼로리. 부분 값을 먼저 정수로 만들고 더한다 → 화면의 내역이 합계와 정확히 맞는다 */
+export function workoutKcal(input: KcalInput): Burn {
+  const sets = Math.max(0, input.strengthSets);
+  const big = clampTo(input.bigSets, 0, sets);
+  const base = strengthBasePerSet(input.body);
+  const baseKcal = Math.round(base.perSet * (sets - big + big * BIG_LIFT_FACTOR));
+  const volumeKg = Math.max(0, input.volumeKg);
+  const volumeKcal = base.fromProfile ? Math.round((LYTLE.per1000kg * volumeKg) / 1000) : 0;
+
+  const cardioSec = input.cardio.reduce((a, c) => a + Math.max(0, c.sec), 0);
+  const cardioKcal = Math.round(input.cardio.reduce((a, c) => a + (Math.max(0, c.met - 1) * input.body.weightKg * Math.max(0, c.sec)) / 3600, 0));
+
+  return {
+    kcal: baseKcal + volumeKcal + cardioKcal,
+    strength: sets > 0 ? { sets, big_sets: big, base_per_set: Math.round(base.perSet * 10) / 10, base_kcal: baseKcal, volume_kg: volumeKg, volume_kcal: volumeKcal, from_profile: base.fromProfile } : null,
+    cardio: cardioSec > 0 ? { sec: cardioSec, kcal: cardioKcal } : null,
+  };
 }
 
 /**
  * 시간으로 적는 종목의 MET. 종목 이름에 들어 있는 낱말로 고른다 (위에서부터 먼저 맞는 것).
- * 괄호 안은 Compendium 의 코드. 쉬는 시간이 섞이는 종목은 낮은 쪽 값을 쓴다 — 소모 칼로리는 많게 잡는 쪽이 더 해롭다.
+ * 괄호 안은 2011 Compendium of Physical Activities (Ainsworth 외) 의 코드. 쉬는 시간이 섞이는 종목은 낮은 쪽 값을 쓴다 — 소모 칼로리는 많게 잡는 쪽이 더 해롭다.
  */
 const DURATION_METS: ReadonlyArray<readonly [RegExp, number]> = [
   [/스트레칭|폼롤러|마사지/, 2.3], // 02101 stretching, mild
@@ -142,81 +244,37 @@ export function durationMet(exerciseName: string): number {
   return DURATION_METS.find(([re]) => re.test(exerciseName))?.[1] ?? DEFAULT_DURATION_MET;
 }
 
-/**
- * 근력 운동의 MET. 쉬는 시간이 얼마나 짧은지를 시간당 세트 수로 본다.
- *   3.5 = 02054 여러 종목을 8~15회씩 하는 일반적인 근력 운동 — 세트 하나(쉬는 시간 포함)에 2분 30초 넘게 (시간당 24세트 미만)
- *   5.0 = 02052 큰 근육을 쓰는 근력 운동 — 쉬는 시간이 짧을 때 (시간당 24~35세트)
- *   6.0 = 02050 보디빌딩·파워리프팅, 고강도 — 거의 쉬지 않을 때 (시간당 36세트 이상)
- */
-export function strengthMet(setsPerHour: number): number {
-  return setsPerHour >= 36 ? 6 : setsPerHour >= 24 ? 5 : 3.5;
-}
-
-/** 잰 운동 시간으로 계산한다. 시간으로 적은 종목은 그 종목의 MET, 나머지 시간은 근력 운동으로 본다. */
-export function ruleKcal(input: KcalRuleInput): KcalRule {
-  const duration = Math.max(0, Math.min(input.durationSec, 24 * 3600));
-  const recorded = input.cardio.reduce((a, c) => a + Math.max(0, c.sec), 0);
-  // 시간으로 적은 기록이 잰 시간보다 길면 잰 시간에 맞춰 줄인다
-  const scale = recorded > duration && recorded > 0 ? duration / recorded : 1;
-  const cardioSec = recorded * scale;
-  const cardioMetHours = input.cardio.reduce((a, c) => a + (Math.max(0, c.sec) * scale * c.met) / 3600, 0);
-  const strengthHours = (duration - cardioSec) / 3600;
-  const setsPerHour = strengthHours > 0 ? input.strengthSets / strengthHours : 0;
-  const met = strengthMet(setsPerHour);
-  return {
-    kcal: Math.round(input.weightKg * (cardioMetHours + strengthHours * met)),
-    met,
-    sets_per_hour: Math.round(setsPerHour * 10) / 10,
-    cardio_sec: Math.round(cardioSec),
-    cardio_met: cardioSec > 0 ? Math.round((cardioMetHours / (cardioSec / 3600)) * 10) / 10 : null,
-  };
-}
-
-/** 타이머를 쓰지 않은 날: 세트 하나(쉬는 시간 포함)에 걸리는 시간의 어림값. 3분 = 시간당 20세트 = 일반적인 근력 운동(MET 3.5) */
-export const SECONDS_PER_SET = 180;
-
-/**
- * 타이머 없이 기록만 한 날의 소모 칼로리 어림.
- *  운동 시간을 모르므로 세트 하나를 3분(쉬는 시간 포함)으로 보고, 그 속도에 해당하는 MET(3.5)로 계산한다.
- *  시간으로 적은 종목은 적힌 시간 그대로, 그 종목의 MET 로 계산한다.
- */
-export function estimateFromSets(input: Omit<KcalRuleInput, 'durationSec'>): { kcal: number; duration_sec: number } {
-  const strengthSec = Math.max(0, input.strengthSets) * SECONDS_PER_SET;
-  const cardioSec = input.cardio.reduce((a, c) => a + Math.max(0, c.sec), 0);
-  const cardioMetHours = input.cardio.reduce((a, c) => a + (Math.max(0, c.sec) * c.met) / 3600, 0);
-  const kcal = input.weightKg * (cardioMetHours + (strengthSec / 3600) * strengthMet(3600 / SECONDS_PER_SET));
-  return { kcal: Math.round(kcal), duration_sec: strengthSec + cardioSec };
-}
-
-/** 화면에 보여 줄 그날의 소모 칼로리 */
-export interface Burn {
-  kcal: number;
-  duration_sec: number;
-  /** timer = 운동 시작·종료로 잰 시간 기준(운동 정리), sets = 세트 수로 어림 */
-  basis: 'timer' | 'sets';
-  /** ai = 코치가 조정한 값, rule = 공식 값 */
-  source: 'ai' | 'rule';
-}
-
 type DaySessions = Awaited<ReturnType<typeof loadSessionsForDate>>['sessions'];
 
-const strengthSetsOf = (sessions: DaySessions) => sessions.filter((s) => s.exercise.measure !== 'duration').reduce((a, s) => a + s.sets.length, 0);
+const strengthOf = (sessions: DaySessions) => sessions.filter((s) => s.exercise.measure !== 'duration');
 /** 시간으로 적은 종목들: 종목마다 합계 시간과 그 종목의 MET */
 const cardioOf = (sessions: DaySessions): TimedBout[] =>
   sessions
     .filter((s) => s.exercise.measure === 'duration')
     .map((s) => ({ sec: s.sets.reduce((b, x) => b + (x.duration_sec ?? 0), 0), met: durationMet(s.exercise.name) }));
 
-/**
- * 그날의 소모 칼로리. 운동 정리가 있으면 그 값, 없으면 기록(세트 수)으로 어림한 값. 기록이 없으면 null.
- * AI 를 쓰지 않는다 → 기록을 저장할 때마다 바로 보인다.
- */
-export async function burnOf(userId: string, sessions: DaySessions, summary: WorkoutSummary | null): Promise<Burn | null> {
-  if (summary) return { kcal: summary.kcal, duration_sec: summary.duration_sec, basis: 'timer', source: summary.source };
+/** 공식에 넣을 몸의 값: 체중은 가장 최근에 잰 값, 나이는 운동한 날 기준 */
+async function bodyOf(userId: string, date: string): Promise<BodyInput> {
+  const profile = await getProfile(pool, userId);
+  const weightKg = (await getLatestWeight(pool, userId, todayKst(clock.now()))) ?? profile?.start_weight_kg ?? 65;
+  return { weightKg, sex: profile?.sex ?? null, age: profile ? ageOn(profile.birth_date, date) : null, heightCm: profile?.height_cm ?? null };
+}
+
+const kcalOf = (body: BodyInput, sessions: DaySessions): Burn => {
+  const strength = strengthOf(sessions);
+  return workoutKcal({
+    body,
+    strengthSets: strength.reduce((a, s) => a + s.sets.length, 0),
+    bigSets: strength.filter((s) => isBigLift(s.exercise.name)).reduce((a, s) => a + s.sets.length, 0),
+    volumeKg: strength.reduce((a, s) => a + s.volume_kg, 0),
+    cardio: cardioOf(sessions),
+  });
+};
+
+/** 그날의 소모 칼로리. 기록이 없으면 null. 저장해 둔 값이 아니라 그때의 기록으로 계산한다 → 기록을 고치면 바로 따라온다. */
+export async function burnOf(userId: string, date: string, sessions: DaySessions): Promise<Burn | null> {
   if (sessions.length === 0) return null;
-  const today = todayKst(clock.now());
-  const weightKg = (await getLatestWeight(pool, userId, today)) ?? (await getProfile(pool, userId))?.start_weight_kg ?? 65;
-  return { ...estimateFromSets({ weightKg, strengthSets: strengthSetsOf(sessions), cardio: cardioOf(sessions) }), basis: 'sets', source: 'rule' };
+  return kcalOf(await bodyOf(userId, date), sessions);
 }
 
 // -----------------------------------------------------------------------------
@@ -228,9 +286,11 @@ export interface WorkoutSummary {
   total_sets: number;
   volume_kg: number;
   kcal: number;
+  /** 예전 기록에만 값이 있다 (지금은 AI 가 강도를 정하지 않는다) */
   intensity: WorkoutIntensity | null;
+  /** 코치의 한마디 (없으면 null) */
   note: string | null;
-  /** ai = 코치가 운동 내용을 보고 정한 칼로리, rule = 공식으로 계산한 칼로리 */
+  /** ai = 코치의 한마디가 있다, rule = 없다. 소모 칼로리는 어느 쪽이든 공식 값이다 */
   source: 'ai' | 'rule';
   updated_at: Date;
 }
@@ -278,51 +338,45 @@ async function durationOf(userId: string, date: string): Promise<number> {
 
 /**
  * 그날의 운동을 정리해 저장한다 (다시 부르면 그때의 기록으로 덮어쓴다).
- * 잰 운동 시간이 없으면 400 — 소모 칼로리는 시간이 있어야 추정할 수 있다.
+ * 잰 운동 시간이 없으면 400 — 운동 정리는 운동 시작·종료로 잰 날에만 만든다.
  */
 export async function summarizeDay(userId: string, date: string): Promise<WorkoutSummary> {
   const durationSec = await durationOf(userId, date);
   if (durationSec <= 0) throw badRequest('이날 잰 운동 시간이 없어요. 운동 시작을 누르고 운동한 날만 정리할 수 있어요.', 'NO_WORKOUT_TIME');
 
   const profile = await getProfile(pool, userId);
-  const today = todayKst(clock.now());
-  const weightKg = (await getLatestWeight(pool, userId, today)) ?? profile?.start_weight_kg ?? 65;
+  const body = await bodyOf(userId, date);
   const { sessions, totals } = await loadSessionsForDate(pool, userId, date);
+  const burn = kcalOf(body, sessions);
 
-  const rule = ruleKcal({ weightKg, durationSec, strengthSets: strengthSetsOf(sessions), cardio: cardioOf(sessions) });
-
-  const ai = await workoutCoach(
-    userId,
-    {
-      profile: {
-        sex: profile?.sex ?? null,
-        age: profile ? ageOn(profile.birth_date, today) : null,
-        weight_kg: weightKg,
-        goal_type: profile?.goal_type ?? null,
-      },
-      duration_min: Math.round(durationSec / 60),
-      exercises: sessions.map((s) => ({
-        name: s.exercise.name,
-        category: s.exercise.category_name,
-        measure: s.exercise.measure,
-        sets: s.sets.map((x) => ({ weight_kg: x.weight_kg, reps: x.reps, duration_sec: x.duration_sec })),
-        volume_kg: s.volume_kg,
-      })),
-      totals: { sets: totals.sets, volume_kg: totals.volume_kg },
-      rule,
+  // 코치는 한마디만 쓴다. 숫자(시간·세트·볼륨·소모 칼로리)는 모두 위에서 계산한 값이다.
+  const ai = await workoutCoach(userId, {
+    profile: {
+      sex: profile?.sex ?? null,
+      age: body.age,
+      weight_kg: body.weightKg,
+      goal_type: profile?.goal_type ?? null,
     },
-    rule.kcal,
-  );
+    duration_min: Math.round(durationSec / 60),
+    exercises: sessions.map((s) => ({
+      name: s.exercise.name,
+      category: s.exercise.category_name,
+      measure: s.exercise.measure,
+      sets: s.sets.map((x) => ({ weight_kg: x.weight_kg, reps: x.reps, duration_sec: x.duration_sec })),
+      volume_kg: s.volume_kg,
+    })),
+    totals: { sets: totals.sets, volume_kg: totals.volume_kg },
+  });
 
   const row = await queryOne<SummaryRow>(
     pool,
     `INSERT INTO workout_summaries (user_id, local_date, duration_sec, total_sets, volume_kg, kcal, kcal_rule, intensity, note, source)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+     VALUES ($1, $2, $3, $4, $5, $6, $6, NULL, $7, $8)
      ON CONFLICT (user_id, local_date) DO UPDATE SET
        duration_sec = EXCLUDED.duration_sec, total_sets = EXCLUDED.total_sets, volume_kg = EXCLUDED.volume_kg,
        kcal = EXCLUDED.kcal, kcal_rule = EXCLUDED.kcal_rule, intensity = EXCLUDED.intensity, note = EXCLUDED.note, source = EXCLUDED.source
      RETURNING ${SUMMARY_COLUMNS}`,
-    [userId, date, durationSec, totals.sets, totals.volume_kg, ai?.kcal ?? rule.kcal, rule.kcal, ai?.intensity ?? null, ai?.note ?? null, ai ? 'ai' : 'rule'],
+    [userId, date, durationSec, totals.sets, totals.volume_kg, burn.kcal, ai?.note ?? null, ai ? 'ai' : 'rule'],
   );
   return serialize(row!);
 }

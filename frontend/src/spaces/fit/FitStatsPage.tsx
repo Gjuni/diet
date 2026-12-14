@@ -51,7 +51,7 @@ export function FitStatsPage() {
 function WeightSection() {
   const { today } = useServerTime();
   const { revision } = useFit();
-  const [range, setRange] = useState<WeightRange>('1m');
+  const [range, setRange] = useState<WeightRange>('1w');
   const res = useApi<WeightStats>(`/stats/weight?range=${range}`, [revision, today]);
   const w = res.data;
 
@@ -169,7 +169,7 @@ function MacroSection() {
 function WorkoutSection() {
   const { today } = useServerTime();
   const { revision } = useFit();
-  const [range, setRange] = useState<StatRange>('1m');
+  const [range, setRange] = useState<StatRange>('1w');
   const res = useApi<WorkoutStatsResponse>(`/workouts/stats?range=${range}`, [revision, today]);
   const s = res.data;
   return (

@@ -76,8 +76,8 @@ export function SessionSheet({
   const [busy, setBusy] = useState(false);
 
   const update = (i: number, patch: Partial<Draft>) => setDrafts((prev) => prev.map((d, j) => (j === i ? { ...d, ...patch } : d)));
-  // 새 세트는 바로 앞 세트의 값을 이어받는다 (같은 무게로 여러 세트를 하는 경우가 많다)
-  const addSet = () => setDrafts((prev) => (prev.length >= 50 ? prev : [...prev, { ...(prev[prev.length - 1] ?? blank()) }]));
+  // 새 세트는 빈칸으로 만든다 (앞 세트의 값을 가져오지 않는다 — 한 것만 적는다)
+  const addSet = () => setDrafts((prev) => (prev.length >= 50 ? prev : [...prev, blank()]));
   const removeSet = (i: number) => setDrafts((prev) => (prev.length === 1 ? [blank()] : prev.filter((_, j) => j !== i)));
 
   const preview = toPayload(measure, drafts);

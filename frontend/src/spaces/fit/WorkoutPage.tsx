@@ -3,16 +3,15 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { api, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
 import type { Exercise, WorkoutCategory, WorkoutDayResponse, WorkoutSession } from '../../api/types';
-import { Button, Card, EmptyState, ErrorNotice, IconButton, IconChevronLeft, IconChevronRight, Loading, Row, Rows, useToast } from '../../design';
+import { Button, Card, EmptyState, ErrorNotice, IconButton, IconChevronLeft, IconChevronRight, Loading, useToast } from '../../design';
 import { addDays, formatDateLong, isValidDate } from '../../lib/date';
-import { n0 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { ExercisePicker } from './ExercisePicker';
 import { useFit } from './FitLayout';
 import { SessionSheet } from './SessionSheet';
 import { CatalogSheet, ExerciseSheet, WorkoutCategorySheet } from './WorkoutManageSheets';
 import { WorkoutSummaryCard, WorkoutTimerCard } from './WorkoutTimer';
-import { sessionLine } from './workoutUtil';
+import { setGroups } from './workoutUtil';
 
 type Sheet =
   | { kind: 'new'; exercise: Exercise }
@@ -27,7 +26,8 @@ type Sheet =
 
 /**
  * 운동 기록: 날짜마다 그날 한 종목만 보인다.
- *  - 오늘은 "운동 시작"으로 시간을 재고, "운동 종료"를 누르면 그날 운동이 정리된다(총 볼륨, 소모 칼로리).
+ *  - 오늘은 "운동 시작"으로 시간을 재고, "운동 종료"를 누르면 그날 운동이 정리된다(세트, 총 볼륨, 소모 칼로리).
+ *  - 한 종목은 크게, 세트마다 무엇을 했는지 보여 준다. 합계(세트·볼륨·칼로리)는 맨 끝의 운동 정리에만 둔다.
  *  - 종목은 위의 칸에 이름을 적어 추가한다. 예전에 했던 종목은 치는 대로 찾아 주고, 없으면 새 종목으로 만든다.
  *  - 전체 종목 목록(이름 바꾸기·삭제·카테고리)은 "종목 관리"에 따로 둔다. 날마다 같은 목록이 쌓여 보이지 않게 하기 위해서다.
  */
@@ -101,43 +101,40 @@ export function WorkoutPage() {
               위 칸에 종목 이름을 적어 추가해 보세요. 예전에 했던 종목은 치는 대로 찾아 줘요.
             </EmptyState>
           ) : (
-            <>
-              <div style={{ padding: 'var(--space-3) var(--space-4) 0' }}>
-                <Rows>
-                  <Row label="종목" value={`${loggedIds.size}개`} />
-                  <Row label="세트" value={`${day.data.totals.sets}세트`} />
-                  {day.data.totals.volume_kg > 0 && <Row label="총 볼륨 (무게 × 횟수 × 세트)" value={`${n0(day.data.totals.volume_kg)}kg`} />}
-                  {day.data.burn && <Row label="소모 칼로리 (추정)" value={`약 ${n0(day.data.burn.kcal)}kcal`} />}
-                </Rows>
-                {day.data.burn?.basis === 'sets' && (
-                  <p className="small sub" style={{ paddingBottom: 'var(--space-3)' }}>
-                    소모 칼로리는 세트 하나를 3분(쉬는 시간 포함)으로 보고 계산했어요. 운동 시작·종료로 시간을 재면 더 정확하게 정리해 드려요.
-                  </p>
-                )}
-              </div>
-              <ul className="list" style={{ borderTop: '1px solid var(--color-border)' }}>
-                {sessions.map((s) => (
-                  <li key={s.id}>
-                    <button type="button" className="list-item" onClick={() => setSheet({ kind: 'edit', session: s })}>
-                      <span className="list-item__main">
-                        <span className="list-item__title">
-                          {s.exercise.name}
-                          <span className="tag exercise-tag">{s.exercise.category_name}</span>
-                          {s.exercise.deleted && <span className="sub small"> (삭제된 종목)</span>}
+            <ul className="list">
+              {sessions.map((s) => (
+                <li key={s.id}>
+                  <button type="button" className="workout-item" onClick={() => setSheet({ kind: 'edit', session: s })}>
+                    <span className="workout-item__head">
+                      <span className="workout-item__name">{s.exercise.name}</span>
+                      <span className="tag exercise-tag">{s.exercise.category_name}</span>
+                      {s.exercise.deleted && <span className="sub small">(삭제된 종목)</span>}
+                      <span className="workout-item__time num">{s.time_kst}</span>
+                    </span>
+                    <span className="workout-item__sets">
+                      {setGroups(s).map((g, i) => (
+                        <span key={i} className="workout-item__set">
+                          {g.text}
+                          {g.count > 1 && <span className="workout-item__count"> × {g.count}세트</span>}
                         </span>
-                        <span className="list-item__meta">{sessionLine(s)}</span>
-                      </span>
-                      <span className="small sub num">{s.time_kst}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
+                      ))}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
         </Card>
       </section>
 
-      {day.data?.summary && <WorkoutSummaryCard summary={day.data.summary} date={date} />}
+      {/*
+        세트·총 볼륨·소모 칼로리는 맨 끝에, 운동이 끝난 뒤에만 보여 준다.
+        운동 중(타이머가 돌고 있을 때)에는 종목만 보이고, 운동 종료를 누르면 운동 정리가 나온다.
+        타이머를 쓰지 않은 날은 끝낼 것이 없으므로 기록이 있으면 바로 보여 준다.
+      */}
+      {day.data && sessions.length > 0 && !day.data.active_timer && (
+        <WorkoutSummaryCard summary={day.data.summary} totals={day.data.totals} exercises={loggedIds.size} burn={day.data.burn} date={date} />
+      )}
 
       <div className="split">
         <p className="small sub">종목 이름을 바꾸거나 지우려면</p>

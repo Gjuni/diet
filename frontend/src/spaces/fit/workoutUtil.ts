@@ -1,5 +1,5 @@
 import type { Exercise, Measure, WorkoutCategory, WorkoutSession, WorkoutSet } from '../../api/types';
-import { fmtDuration, n0, n2 } from '../../lib/format';
+import { fmtDuration, n2 } from '../../lib/format';
 
 export const MEASURE_LABEL: Record<Measure, string> = {
   weight_reps: '무게 × 횟수',
@@ -15,18 +15,30 @@ export function setText(measure: Measure, s: WorkoutSet): string {
 }
 
 /**
- * 종목 한 줄 요약 (기록에서 바로 계산한다): '3세트 · 볼륨 1,800kg · 60kg × 10회'
- * 무게를 적지 않는 종목(횟수·시간)은 볼륨이 없으므로 세트와 내용만 적는다.
+ * 종목 한 줄 요약 (기록에서 바로 계산한다): '3세트 · 60kg × 10회', 세트마다 다르면 '4세트 · 60kg × 10회 외'
+ * 볼륨은 여기 적지 않는다 — 운동 정리에서 한 번에 보여 준다.
  */
 export function sessionLine(session: WorkoutSession): string {
   const first = session.sets[0];
-  if (!first) return '0세트 · 볼륨 0kg';
+  if (!first) return '0세트';
   const head = setText(session.exercise.measure, first);
   const same = session.sets.every((s) => setText(session.exercise.measure, s) === head);
-  const parts = [`${session.sets.length}세트`];
-  if (session.exercise.measure === 'weight_reps') parts.push(`볼륨 ${n0(session.volume_kg)}kg`);
-  parts.push(`${head}${same ? '' : ' 외'}`);
-  return parts.join(' · ');
+  return `${session.sets.length}세트 · ${head}${same ? '' : ' 외'}`;
+}
+
+/**
+ * 세트를 한 순서대로, 같은 내용이 이어지면 하나로 묶는다: [{ text: '60kg × 10회', count: 3 }, { text: '70kg × 8회', count: 1 }]
+ * 운동 기록 화면에서 종목마다 무엇을 했는지 크게 보여 줄 때 쓴다.
+ */
+export function setGroups(session: WorkoutSession): Array<{ text: string; count: number }> {
+  const groups: Array<{ text: string; count: number }> = [];
+  for (const s of session.sets) {
+    const text = setText(session.exercise.measure, s);
+    const last = groups[groups.length - 1];
+    if (last && last.text === text) last.count += 1;
+    else groups.push({ text, count: 1 });
+  }
+  return groups;
 }
 
 // -----------------------------------------------------------------------------
