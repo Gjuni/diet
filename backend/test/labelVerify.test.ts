@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { validateFoodAnalysis, type AnalysisImage, type FoodAnalysis } from '../src/services/foodAnalysis.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
-import { cleanBbox, cleanName, diffReadings, evidence, labelRisks, resolveReadings, type RawLabel } from '../src/services/labelMath.js';
+import { CATEGORIES } from '../src/lib/nutrition.js';
+import { categoryRatio, cleanBbox, cleanName, diffReadings, evidence, fitToTotals, labelRisks, resolveReadings, type RawLabel } from '../src/services/labelMath.js';
 import { LabelVerifier, verifyCloseup, verifyFirstPass, type PendingCloseup } from '../src/services/verifyLabel.js';
 import { answerChunks, sse } from './helpers/fakeGemini.js';
 
@@ -403,5 +404,49 @@ describe('표가 사진의 아주 작은 부분일 때: 처음 읽은 값 전체
     const r = await verifyCloseup(target, pending, IMAGE, { verifier, pool: noBudget(), remainingMs: 10_000 });
     expect(r.item).toMatchObject({ verify: 'resolved_by_closeup', estimated_grams: 55 });
     expect(r.item.label!.options.map((o) => [o.grams, o.per.kcal, o.per.fat])).toEqual([[55, 263, 12.7], [165, 789, 38.1]]);
+  });
+});
+
+describe('줄마다의 열량과 전체 합계를 함께 맞춘다 (fitToTotals)', () => {
+  const kcalOf = (m: { carbs: number; protein: number; fat: number }) => m.carbs * 4 + m.protein * 4 + m.fat * 9;
+  const sumOf = (list: Array<{ carbs: number; protein: number; fat: number }>, k: 'carbs' | 'protein' | 'fat') => Math.round(list.reduce((s, m) => s + m[k], 0) * 10) / 10;
+
+  it('탄·단·지마다 더하면 합계와 정확히 같고, 줄마다 4·탄 + 4·단 + 9·지 가 그 줄의 열량과 같다', () => {
+    const rows = [
+      { kcal: 600, prior: { carbs: 80, protein: 30, fat: 15 } }, // 면 요리
+      { kcal: 300, prior: { carbs: 20, protein: 8, fat: 20 } }, // 튀김
+      { kcal: 100, prior: { carbs: 20, protein: 2, fat: 1 } }, // 반찬
+    ];
+    const totals = { carbs: 130, protein: 40, fat: 35.6 }; // 520 + 160 + 320.4 = 1000.4kcal
+    const fitted = fitToTotals(rows, totals);
+    expect([sumOf(fitted, 'carbs'), sumOf(fitted, 'protein'), sumOf(fitted, 'fat')]).toEqual([130, 40, 35.6]);
+    fitted.forEach((m, i) => expect(Math.abs(kcalOf(m) - rows[i]!.kcal)).toBeLessThanOrEqual(2));
+    // 처음 추정의 성격은 남는다: 튀김은 지방의 몫이 가장 크다
+    expect((fitted[1]!.fat * 9) / kcalOf(fitted[1]!)).toBeGreaterThan((fitted[0]!.fat * 9) / kcalOf(fitted[0]!));
+  });
+
+  it('추정이 없는 줄(0 · 0 · 0)이 있어도, 어떤 영양소가 0 인 추정만 있어도 합계를 채운다', () => {
+    const fitted = fitToTotals(
+      [
+        { kcal: 500, prior: { carbs: 0, protein: 0, fat: 0 } },
+        { kcal: 500, prior: { carbs: 50, protein: 10, fat: 0 } },
+      ],
+      { carbs: 100, protein: 50, fat: 44.4 },
+    );
+    expect([sumOf(fitted, 'carbs'), sumOf(fitted, 'protein'), sumOf(fitted, 'fat')]).toEqual([100, 50, 44.4]);
+    fitted.forEach((m) => expect(Math.abs(kcalOf(m) - 500)).toBeLessThanOrEqual(3));
+  });
+
+  it('합계가 0 이거나 줄이 없으면 0', () => {
+    expect(fitToTotals([], { carbs: 1, protein: 1, fat: 1 })).toEqual([]);
+    expect(fitToTotals([{ kcal: 100, prior: { carbs: 1, protein: 1, fat: 1 } }], { carbs: 0, protein: 0, fat: 0 })).toEqual([{ carbs: 0, protein: 0, fat: 0 }]);
+  });
+
+  it('종류별 일반 비율은 모든 종류에 있고, 열량의 100% 를 나눈다', () => {
+    for (const c of CATEGORIES) {
+      const r = categoryRatio(c);
+      expect(Math.round(r.carbs * 4 + r.protein * 4 + r.fat * 9), c).toBe(100);
+      expect(Math.min(r.carbs, r.protein, r.fat), c).toBeGreaterThan(0);
+    }
   });
 });

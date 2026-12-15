@@ -20,7 +20,7 @@ import {
 } from '../lib/nutrition.js';
 import { getFoodDb, type FoodDb, type FoodDbEntry } from './foodDb.js';
 import { GeminiError, generateJson, getKeyPool, loadPrompt, type GeminiDeps } from './gemini.js';
-import { cleanBbox, labelRisks, resolveLabel, type LabelView, type RawLabel } from './labelMath.js';
+import { categoryRatio, cleanBbox, fitToTotals, labelRisks, macroKcal, resolveLabel, type LabelView, type RawLabel } from './labelMath.js';
 
 export { resolveLabel } from './labelMath.js';
 export type { LabelOption, LabelView } from './labelMath.js';
@@ -148,7 +148,7 @@ const USER_INSTRUCTION_TWO =
 export const MAX_ITEMS = 10;
 const NAME_MAX = 15;
 /** 저장소에 남는 프롬프트·후처리의 판. 같은 사진의 이전 결과를 돌려줄 때, 판이 다르면 새로 분석한다 */
-export const ANALYSIS_VERSION = 2;
+export const ANALYSIS_VERSION = 3;
 
 // -----------------------------------------------------------------------------
 // 응답 검증 / 정규화
@@ -211,9 +211,15 @@ export interface FoodDbRef {
   origin: string;
   /** 자료의 1인분 무게(g). 모르면 null */
   serving_g: number | null;
-  /** name = 이름이 같아서, similar = 이름이 비슷한 후보 가운데 같은 음식으로 골라서 */
-  matched: 'name' | 'similar';
+  /**
+   * name = 이름이 같아서, similar = 이름이 비슷한 후보 가운데 같은 음식으로 골라서,
+   * closest = 같은 음식은 없어서 주재료·조리법이 가장 가까운 음식으로 (열량만 적힌 줄: 탄·단·지의 비율만 쓴다)
+   */
+  matched: 'name' | 'similar' | 'closest';
 }
+
+/** 열량만 적힌 줄의 탄·단·지 비율을 어디서 가져왔는지 (자료 → AI 의 추정 → 종류별 일반 비율 순으로 찾는다) */
+export type RatioSource = 'db' | 'db_closest' | 'ai' | 'category';
 
 /** 영양성분을 읽은 항목이 어떻게 확정됐는지 (관리자 화면용. 사용자에게는 보여 주지 않는다) */
 export type VerifyStatus = 'ok' | 'resolved_by_evidence' | 'resolved_by_closeup' | 'resolved_by_gemini' | 'unresolved';
@@ -289,7 +295,8 @@ const hasFoodPhoto = (item: AnalyzedItem): boolean => item.ai_raw.food_photo ===
 const rawPer100Of = (it: RawItem): Per100g | null => {
   const p = it.per_100g;
   if (!p || [p.carbs, p.protein, p.fat].some((v) => !fin(v) || v < 0) || p.carbs + p.protein + p.fat > 100 + 1e-9) return null;
-  return normalizePer100(p);
+  // 0 · 0 · 0 은 비율이 아니다 (열량을 나눌 수 없다)
+  return macroKcal(p) > 0 ? normalizePer100(p) : null;
 };
 
 /**
@@ -301,9 +308,12 @@ const rawPer100Of = (it: RawItem): Per100g | null => {
  *    영양성분만 찍은 사진에서는 AI 가 적은 먹은 양을 쓰지 않는다 (무게를 짐작한 값이다).
  * ratio: 탄·단·지를 나눌 비율. null 이면 AI 가 적은 값.
  */
-function labelItem(it: RawItem, ratio: Per100g | null, base: Pick<AnalyzedItem, 'db' | 'verify'>, foodPhoto: boolean): AnalyzedItem | null {
-  const resolved = resolveLabel(it.label, ratio ?? rawPer100Of(it));
+function labelItem(it: RawItem, ratio: Per100g | null, base: Pick<AnalyzedItem, 'db' | 'verify'>, foodPhoto: boolean, given?: RatioSource): AnalyzedItem | null {
+  // 열량만 적힌 줄의 탄·단·지 비율: 음식 자료(ratio) → AI 의 추정 → 그 종류의 일반 비율. 열량이 있는데 탄·단·지가 0 인 값은 만들지 않는다
+  const own = rawPer100Of(it);
+  const resolved = resolveLabel(it.label, ratio ?? own, categoryRatio(categoryOf(it.category)));
   if (!resolved) return null;
+  const ratioFrom: RatioSource | null = !resolved.needsRatio ? null : ratio ? (given ?? 'db') : own ? 'ai' : 'category';
   const first = resolved.view.options[0]!;
   const common = {
     name: shortName(it.name) || '영양성분표 식품',
@@ -312,7 +322,7 @@ function labelItem(it: RawItem, ratio: Per100g | null, base: Pick<AnalyzedItem, 
     from_label: true,
     macros_estimated: resolved.view.macros_estimated,
     ...base,
-    ai_raw: { ...(it as unknown as Record<string, unknown>), ...(foodPhoto ? { food_photo: true } : {}) },
+    ai_raw: { ...(it as unknown as Record<string, unknown>), ...(foodPhoto ? { food_photo: true } : {}), ...(ratioFrom ? { ratio_from: ratioFrom } : {}) },
   };
   const foodGrams = !foodPhoto ? null : okGrams(it.count) && okGrams(it.grams_each) ? it.count * it.grams_each : okGrams(it.estimated_grams) ? it.estimated_grams : null;
 
@@ -455,19 +465,14 @@ function applyListTotal(a: FoodAnalysis, total: z.infer<typeof rawColumnSchema>)
   if (![total.carbs_g, total.protein_g, total.fat_g].every((v) => fin(v) && v >= 0)) return;
   const kcalSum = targets.reduce((s, i) => s + (i.serving!.per.kcal ?? 0), 0);
   if (fin(total.kcal) && Math.abs(kcalSum - total.kcal) > Math.max(3, total.kcal * 0.02)) return;
-  for (const k of ['carbs', 'protein', 'fat'] as const) {
-    const want = total[`${k}_g`] as number;
-    const est = targets.map((i) => i.serving!.per[k]);
-    const estSum = est.reduce((s, v) => s + v, 0);
-    // 추정한 몫이 없으면 열량의 몫대로 나눈다
-    const shares = estSum > 0 ? est.map((v) => v / estSum) : targets.map((i) => (kcalSum > 0 ? (i.serving!.per.kcal ?? 0) / kcalSum : 1 / targets.length));
-    let left = Math.round(want * 10);
-    targets.forEach((i, idx) => {
-      const v = idx === targets.length - 1 ? left : Math.round(want * shares[idx]! * 10);
-      left -= v;
-      i.serving!.per = { ...i.serving!.per, [k]: Math.max(0, v) / 10 };
-    });
-  }
+  // 두 가지를 함께 맞춘다: 탄·단·지마다 더하면 적힌 합계, 줄마다 4·탄 + 4·단 + 9·지 = 그 줄의 열량
+  const fitted = fitToTotals(
+    targets.map((i) => ({ kcal: i.serving!.per.kcal ?? 0, prior: i.serving!.per })),
+    { carbs: total.carbs_g as number, protein: total.protein_g as number, fat: total.fat_g as number },
+  );
+  targets.forEach((i, idx) => {
+    i.serving!.per = { ...i.serving!.per, ...fitted[idx]! };
+  });
   for (const i of targets) {
     i.nutrition = servingNutrition(i.serving!.count, i.serving!.per);
     // 음식마다의 몫은 추정이다 (적힌 것은 합계뿐)
@@ -566,7 +571,15 @@ const MATCH_RESPONSE_SCHEMA = {
         type: 'OBJECT',
         properties: {
           i: { type: 'INTEGER', description: '항목 번호' },
-          k: { type: 'INTEGER', nullable: true, description: '같은 음식인 후보의 번호. 없으면 null' },
+          k: { type: 'INTEGER', nullable: true, description: '같은 음식(need 가 closest 면 가장 가까운 음식)인 후보의 번호. 없으면 null' },
+          est: {
+            type: 'OBJECT',
+            nullable: true,
+            description: 'need 가 closest 인데 고를 후보가 없을 때만: 그 음식의 일반적인 100g당 탄수화물·단백질·지방 g. 그 밖에는 null',
+            properties: { carbs: { type: 'NUMBER' }, protein: { type: 'NUMBER' }, fat: { type: 'NUMBER' } },
+            required: ['carbs', 'protein', 'fat'],
+            propertyOrdering: ['carbs', 'protein', 'fat'],
+          },
         },
         required: ['i', 'k'],
         propertyOrdering: ['i', 'k'],
@@ -576,7 +589,15 @@ const MATCH_RESPONSE_SCHEMA = {
   required: ['picks'],
 } as const;
 
-const matchSchema = z.object({ picks: z.array(z.object({ i: z.number().int(), k: z.number().int().nullable() })) });
+const matchSchema = z.object({
+  picks: z.array(
+    z.object({
+      i: z.number().int(),
+      k: z.number().int().nullable(),
+      est: z.object({ carbs: z.number(), protein: z.number(), fat: z.number() }).nullable().optional(),
+    }),
+  ),
+});
 
 /** AI 가 본 먹은 양이 자료의 1인분에서 이만큼 벗어나면 1인분 쪽으로 당긴다 (사진만으로는 무게가 크게 틀릴 수 있다) */
 const SERVING_RANGE = { min: 0.4, max: 2.0 } as const;
@@ -594,8 +615,9 @@ export function withFoodDb(item: AnalyzedItem, entry: FoodDbEntry, matched: Food
   // 저장할 때 함께 남긴다: 어느 자료의 값을 썼는지
   const ai_raw = { ...item.ai_raw, food_db: { name: entry.name, origin: entry.origin, matched } };
   if (item.from_label) {
-    const again = labelItem(item.ai_raw as unknown as RawItem, per100, { db, verify: item.verify }, hasFoodPhoto(item));
-    return again ? { ...again, ai_raw } : item;
+    const from: RatioSource = matched === 'closest' ? 'db_closest' : 'db';
+    const again = labelItem(item.ai_raw as unknown as RawItem, per100, { db, verify: item.verify }, hasFoodPhoto(item), from);
+    return again ? { ...again, ai_raw: { ...again.ai_raw, food_db: ai_raw.food_db } } : item;
   }
   let grams = item.estimated_grams;
   let confidence = item.grams_confidence;
@@ -629,6 +651,16 @@ function fillMissingGrams(item: AnalyzedItem): AnalyzedItem {
 }
 
 const needsDb = (item: AnalyzedItem) => !item.from_label || item.macros_estimated;
+/** 열량만 적힌 줄: 탄·단·지의 비율만 있으면 된다 (열량은 적힌 값). 같은 음식이 자료에 없으면 가장 가까운 음식이라도 찾는다 */
+const needsRatioOnly = (item: AnalyzedItem) => item.from_label && item.macros_estimated;
+/** AI 가 그 음식의 100g당 값을 적지 않아서 종류별 일반 비율로 나눠 둔 항목 → 더 찾아본다 */
+const onCategoryRatio = (item: AnalyzedItem) => needsRatioOnly(item) && item.ai_raw.ratio_from === 'category';
+
+/** AI 가 따로 추정해 준 100g당 값으로 열량만 적힌 줄을 다시 나눈다 */
+function withAiRatio(item: AnalyzedItem, est: { carbs: number; protein: number; fat: number }): AnalyzedItem {
+  if ([est.carbs, est.protein, est.fat].some((v) => !fin(v) || v < 0) || est.carbs + est.protein + est.fat > 100 + 1e-9 || macroKcal(est) <= 0) return item;
+  return labelItem(item.ai_raw as unknown as RawItem, normalizePer100(est), { db: item.db, verify: item.verify }, hasFoodPhoto(item), 'ai') ?? item;
+}
 const genericOf = (item: AnalyzedItem): string | null => {
   const g = (item.ai_raw as { generic_name?: unknown }).generic_name;
   return typeof g === 'string' && g.trim() && g.trim() !== item.name ? shortName(g) : null;
@@ -639,6 +671,9 @@ const genericOf = (item: AnalyzedItem): string | null => {
  *  ① 이름이 같으면(띄어쓰기·낱말 순서·표기 차이는 무시) 바로 쓴다. 보이는 이름("꽃게백짬뽕")을 먼저, 없으면 흔한 이름("짬뽕")으로.
  *  ② 같은 이름이 없으면 비슷한 이름의 후보를 뽑아, 같은 음식이 있는지 AI 에게 고르게 한다 (글자만 보내는 가벼운 요청 한 번).
  *     AI 는 후보 번호만 답한다 — 영양값은 자료에서 오므로 지어낼 수 없다. 고르지 못하면 AI 추정값을 그대로 둔다.
+ *  ③ 열량만 적힌 줄(메뉴별 칼로리)은 탄·단·지의 "비율"만 있으면 된다 → 같은 음식이 없으면 주재료·조리법이 가장 가까운 후보를 고르게 하고,
+ *     그것도 없으면 그 음식의 일반적인 100g당 값을 추정하게 한다. 끝내 없으면 종류별 일반 비율이 남는다.
+ *     어느 경우든 열량은 적힌 값이고, 탄·단·지는 kcal = 4·탄 + 4·단 + 9·지 가 되게 나눈다.
  * 영양성분에 탄·단·지까지 적혀 있던 항목은 건드리지 않는다.
  */
 export async function fillFromFoodDb(
@@ -660,7 +695,8 @@ export async function fillFromFoodDb(
     }
     const seen = new Set<string>();
     const candidates = [...db.candidates(item.name, 6), ...(generic ? db.candidates(generic, 6) : [])].filter((c) => !seen.has(c.name) && seen.add(c.name)).slice(0, 8);
-    if (candidates.length > 0) pending.push({ i, candidates });
+    // 후보가 하나도 없어도, 비율을 종류별 일반 값으로 둔 항목은 물어본다 (AI 가 그 음식의 값을 추정한다)
+    if (candidates.length > 0 || onCategoryRatio(item)) pending.push({ i, candidates });
   });
   if (pending.length === 0 || remainingMs < 3_500) return out.map(fillMissingGrams);
 
@@ -681,6 +717,8 @@ export async function fillFromFoodDb(
                 generic_name: genericOf(out[p.i]!),
                 category: out[p.i]!.category,
                 note: out[p.i]!.note,
+                // same = 같은 음식일 때만 고른다 (자료의 값으로 바꾼다) / closest = 가장 가까운 음식이라도 고른다 (비율만 쓴다)
+                need: needsRatioOnly(out[p.i]!) ? 'closest' : 'same',
                 candidates: p.candidates.map((c, k) => ({ k, name: c.name, group: c.group })),
               })),
             }),
@@ -697,8 +735,11 @@ export async function fillFromFoodDb(
     if (parsed.success) {
       for (const pick of parsed.data.picks) {
         const p = pending.find((x) => x.i === pick.i);
-        const entry = p && pick.k !== null ? p.candidates[pick.k] : undefined;
-        if (p && entry) out[p.i] = withFoodDb(out[p.i]!, entry, 'similar');
+        if (!p) continue;
+        const item = out[p.i]!;
+        const entry = pick.k !== null ? p.candidates[pick.k] : undefined;
+        if (entry) out[p.i] = withFoodDb(item, entry, needsRatioOnly(item) ? 'closest' : 'similar');
+        else if (pick.est && onCategoryRatio(item)) out[p.i] = withAiRatio(item, pick.est);
       }
     }
   } catch (err) {

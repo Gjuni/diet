@@ -1,4 +1,4 @@
-import { MAX_GRAMS, MAX_KCAL_PER_100, MAX_PER_SERVING_G, MAX_PER_SERVING_KCAL, isValidPer100, normalizePer100, round1, type Per100g, type PerServing } from '../lib/nutrition.js';
+import { MAX_GRAMS, MAX_KCAL_PER_100, MAX_PER_SERVING_G, MAX_PER_SERVING_KCAL, isValidPer100, normalizePer100, round1, type Category, type Per100g, type PerServing } from '../lib/nutrition.js';
 
 /**
  * 영양성분(제품 뒷면의 표, 키오스크·앱의 영양정보 화면, 메뉴별 칼로리 목록)에서 읽은 숫자를 다루는 계산.
@@ -94,16 +94,106 @@ const scale = (c: Column, factor: number): Column => ({
   macros: c.macros ? { carbs: c.macros.carbs * factor, protein: c.macros.protein * factor, fat: c.macros.fat * factor } : null,
 });
 
-/** 열량만 있는 열: 그 음식의 100g당 값(ratio)의 탄·단·지 비율을 표기 열량에 맞춰 나눈다 */
-function macrosFromRatio(kcal: number, ratio: Per100g | null): { carbs: number; protein: number; fat: number } {
-  const per100Kcal = ratio ? ratio.carbs * 4 + ratio.protein * 4 + ratio.fat * 9 : 0;
-  if (!ratio || per100Kcal <= 0) return { carbs: 0, protein: 0, fat: 0 };
-  const f = kcal / per100Kcal;
-  return { carbs: ratio.carbs * f, protein: ratio.protein * f, fat: ratio.fat * f };
+// -----------------------------------------------------------------------------
+// 열량의 식: kcal = 탄수화물 g × 4 + 단백질 g × 4 + 지방 g × 9
+//   열량은 적혀 있는데 탄·단·지가 적혀 있지 않으면, 이 식이 성립하도록 탄·단·지를 정한다.
+//   모르는 것은 "셋의 비율"뿐이다. 비율은 음식 자료 → AI 의 추정 → 종류별 일반 비율 순으로 가져온다.
+//   어떤 경우에도 열량이 있는데 탄·단·지가 0 인 값은 내보내지 않는다.
+// -----------------------------------------------------------------------------
+export const KCAL_PER_G = { carbs: 4, protein: 4, fat: 9 } as const;
+type Macro = { carbs: number; protein: number; fat: number };
+const MACROS = ['carbs', 'protein', 'fat'] as const;
+
+/** 탄·단·지에서 나오는 열량 */
+export const macroKcal = (m: Macro): number => m.carbs * KCAL_PER_G.carbs + m.protein * KCAL_PER_G.protein + m.fat * KCAL_PER_G.fat;
+
+/**
+ * 종류별로 열량이 탄수화물·단백질·지방에서 오는 비율(%). 음식 자료에도 없고 AI 도 비율을 적지 않았을 때 쓰는 마지막 추정이다.
+ * (한국인 영양소 섭취기준의 에너지 적정 비율 탄 55~65 · 단 7~20 · 지 15~30 을 가운데에 두고, 기름을 많이 쓰는 종류는 지방 쪽으로 옮긴 값)
+ */
+const CATEGORY_ENERGY_SPLIT: Record<Category, readonly [number, number, number]> = {
+  한식: [55, 18, 27],
+  중식: [48, 15, 37],
+  일식: [55, 20, 25],
+  양식: [45, 15, 40],
+  분식: [58, 12, 30],
+  아시안: [55, 17, 28],
+  패스트푸드: [42, 15, 43],
+  '샐러드/건강식': [35, 25, 40],
+  '디저트/간식': [55, 6, 39],
+  음료: [75, 10, 15],
+  기타: [50, 15, 35],
+};
+
+/** 그 종류의 일반적인 탄·단·지 비율 (g 의 비. 크기는 의미가 없다) */
+export function categoryRatio(category: Category): Per100g {
+  const [c, p, f] = CATEGORY_ENERGY_SPLIT[category];
+  return { carbs: c / KCAL_PER_G.carbs, protein: p / KCAL_PER_G.protein, fat: f / KCAL_PER_G.fat };
 }
 
-function toPer(c: Column, ratio: Per100g | null): PerServing {
-  const m = c.macros ?? macrosFromRatio(c.kcal ?? 0, ratio);
+const usable = (ratio: Per100g | null | undefined): Per100g | null => (ratio && macroKcal(ratio) > 0 ? ratio : null);
+
+/** 열량만 있는 열: 비율(ratio, 없으면 fallback)대로 나눠 kcal = 4·탄 + 4·단 + 9·지 가 되게 한다 */
+function macrosFromRatio(kcal: number, ratio: Per100g | null, fallback: Per100g | null): Macro {
+  const r = usable(ratio) ?? usable(fallback);
+  if (!r) return { carbs: 0, protein: 0, fat: 0 };
+  const f = kcal / macroKcal(r);
+  return { carbs: r.carbs * f, protein: r.protein * f, fat: r.fat * f };
+}
+
+/**
+ * 줄마다의 열량과 전체의 탄·단·지 합계를 둘 다 맞춘다 (메뉴 목록 + 영양소 상세).
+ *   ① 탄·단·지마다 줄들을 더하면 적힌 합계와 같다  ② 줄마다 4·탄 + 4·단 + 9·지 가 그 줄의 열량(의 몫)과 같다
+ * 처음 값은 그 음식의 추정 비율이고, 두 조건이 함께 맞을 때까지 줄과 열을 번갈아 맞춘다 (반복 비례 맞춤).
+ * 결과는 0.1g 단위이며 ①은 정확히, ②는 반올림만큼의 차이로 성립한다.
+ */
+export function fitToTotals(rows: Array<{ kcal: number; prior: Macro }>, totals: Macro): Macro[] {
+  const colTarget = MACROS.map((k) => Math.max(0, totals[k]) * KCAL_PER_G[k]);
+  const colSum = colTarget.reduce((a, b) => a + b, 0);
+  if (rows.length === 0 || colSum <= 0) return rows.map(() => ({ carbs: 0, protein: 0, fat: 0 }));
+  const kcalSum = rows.reduce((s, r) => s + Math.max(0, r.kcal), 0);
+  // 적힌 합계의 열량(4·4·9)과 줄들의 열량 합이 조금 다를 수 있다(표기 반올림, 식이섬유) → 줄의 몫으로 본다
+  const rowTarget = rows.map((r) => (kcalSum > 0 ? (Math.max(0, r.kcal) / kcalSum) * colSum : colSum / rows.length));
+  const energy = rows.map((r, i) => {
+    const e = MACROS.map((k) => Math.max(0, r.prior[k]) * KCAL_PER_G[k]);
+    const s = e.reduce((a, b) => a + b, 0);
+    // 전체의 비율을 2% 섞는다: 어떤 영양소가 0 인 추정만 모여 있어도 합계를 채울 수 있다
+    return colTarget.map((c, k) => rowTarget[i]! * (0.98 * (s > 0 ? e[k]! / s : c / colSum) + 0.02 * (c / colSum)));
+  });
+  const fitColumns = () => {
+    for (let k = 0; k < 3; k++) {
+      const s = energy.reduce((a, r) => a + r[k]!, 0);
+      if (s > 0) for (const r of energy) r[k] = (r[k]! * colTarget[k]!) / s;
+    }
+  };
+  for (let n = 0; n < 80; n++) {
+    fitColumns();
+    let worst = 0;
+    energy.forEach((r, i) => {
+      const s = r.reduce((a, b) => a + b, 0);
+      if (s <= 0) return;
+      const f = rowTarget[i]! / s;
+      worst = Math.max(worst, Math.abs(f - 1));
+      for (let k = 0; k < 3; k++) r[k] = r[k]! * f;
+    });
+    if (worst < 1e-7) break;
+  }
+  fitColumns(); // 합계는 정확해야 한다
+  const out = rows.map(() => ({ carbs: 0, protein: 0, fat: 0 }));
+  MACROS.forEach((key, k) => {
+    // 0.1g 단위로 내림한 뒤, 모자란 만큼을 나머지가 큰 줄부터 0.1g 씩 준다 → 더하면 적힌 합계와 같다
+    const exact = energy.map((r) => (r[k]! / KCAL_PER_G[key]) * 10);
+    const base = exact.map((v) => Math.floor(v + 1e-9));
+    let left = Math.round(Math.max(0, totals[key]) * 10) - base.reduce((a, b) => a + b, 0);
+    const order = exact.map((v, i) => [v - base[i]!, i] as const).sort((a, b) => b[0] - a[0]);
+    for (let j = 0; left > 0 && order.length > 0; j = (j + 1) % order.length, left--) base[order[j]![1]]! += 1;
+    base.forEach((v, i) => (out[i]![key] = v / 10));
+  });
+  return out;
+}
+
+function toPer(c: Column, ratio: Per100g | null, fallback: Per100g | null): PerServing {
+  const m = c.macros ?? macrosFromRatio(c.kcal ?? 0, ratio, fallback);
   return {
     carbs: round1(m.carbs),
     protein: round1(m.protein),
@@ -144,10 +234,10 @@ export interface ResolvedLabel {
  *   1회 제공량 / 1개 / 1컵 … (g 없음)             그 이름 × 1 (제공량)    그 열 그대로
  *   기준 표시 없이 값만                           1인분 × 1 (제공량)      그대로
  *
- * ratio: 열량만 있는 표에서 탄·단·지를 나눌 비율 (그 음식의 100g당 값. 없으면 탄·단·지는 0)
+ * ratio: 열량만 있는 표에서 탄·단·지를 나눌 비율 (그 음식의 100g당 값). 없거나 0 이면 fallback(그 종류의 일반 비율)을 쓴다.
  * 쓸 수 있는 숫자가 없으면 null.
  */
-export function resolveLabel(raw: RawLabel | null | undefined, ratio: Per100g | null = null): ResolvedLabel | null {
+export function resolveLabel(raw: RawLabel | null | undefined, ratio: Per100g | null = null, fallback: Per100g | null = null): ResolvedLabel | null {
   if (!raw) return null;
   const servingG = okGrams(raw.serving_grams) ? raw.serving_grams : null;
   const totalG = okGrams(raw.total_grams) ? raw.total_grams : null;
@@ -159,7 +249,7 @@ export function resolveLabel(raw: RawLabel | null | undefined, ratio: Per100g | 
   const servingName = servingNameOf(raw.serving_name);
   const options: LabelOption[] = [];
   const push = (kind: LabelOption['kind'], name: string, grams: number | null, col: Column) => {
-    const per = toPer(col, ratio);
+    const per = toPer(col, ratio, fallback);
     options.push({ kind, name, grams: grams === null ? null : round1(grams), per, per_100g: grams === null ? null : per100Of(per, grams) });
   };
 

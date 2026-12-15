@@ -115,7 +115,7 @@ describe('사진 분석: 100g당 값을 자료에서 찾아 넣는다', () => {
     expect(body.systemInstruction.parts[0].text).toContain('식품 영양성분 자료의 이름');
     expect(body.generationConfig.temperature).toBe(0);
     const sent = JSON.parse(body.contents[0].parts[0].text);
-    expect(sent.items[0]).toEqual({ i: 0, name: '불고기', generic_name: null, category: '한식', note: null, candidates: [{ k: 0, name: '소불고기', group: '구이류' }, { k: 1, name: '오리불고기', group: '구이류' }] });
+    expect(sent.items[0]).toEqual({ i: 0, name: '불고기', generic_name: null, category: '한식', note: null, need: 'same', candidates: [{ k: 0, name: '소불고기', group: '구이류' }, { k: 1, name: '오리불고기', group: '구이류' }] });
     expect(JSON.stringify(sent)).not.toContain('kcal');
   });
 
@@ -224,6 +224,100 @@ describe('열량만 적힌 줄: 탄·단·지는 자료의 비율을 표기 열�
       db: { name: '김밥', matched: 'name' },
       serving: { name: '1인분', count: 1, per: { carbs: 42.7, protein: 10.2, fat: 9.8, kcal: 300 } },
       nutrition: { kcal: 300 },
+    });
+  });
+});
+
+// -----------------------------------------------------------------------------
+// 열량만 적힌 줄: 열량 = 탄 × 4 + 단 × 4 + 지 × 9 가 항상 성립한다 (탄·단·지 0 · 0 · 0 은 내보내지 않는다)
+// -----------------------------------------------------------------------------
+describe('열량만 적힌 줄의 탄·단·지: 자료 → 가장 가까운 음식 → AI 의 추정 → 종류별 일반 비율', () => {
+  beforeEach(() => __resetGeminiStateForTests());
+  const tuning = { stallTimeoutMs: 1000, hedgeAfterMs: 0, minAttemptMs: 10, acquireWaitMs: 100 };
+  const formula = (n: { carbs_g: number; protein_g: number; fat_g: number }) => n.carbs_g * 4 + n.protein_g * 4 + n.fat_g * 9;
+  /** 실제 모델의 답 그대로: 음식 사진 + 메뉴 목록, 맞춘 줄에 열량만 있고 per_100g 는 null */
+  const matched = (name: string, generic: string, kcal: number, grams: number, over: Record<string, unknown> = {}) => ({
+    from_label: true,
+    label: { serving_name: null, serving_grams: null, total_grams: null, per_serving: { kcal, carbs_g: null, protein_g: null, fat_g: null }, per_total: null, per_100: null, check: null, legible: true, bbox: [0, 0, 1, 1], image: 2 },
+    name, generic_name: generic, category: '중식', count: null, grams_each: null, estimated_grams: grams, grams_confidence: 'medium', reference: '그릇', per_100g: null, ...over,
+  });
+  const analyzed = (items: unknown[], top: Record<string, unknown> = {}) => {
+    const v = validateFoodAnalysis({ image_type: 'food', image_types: ['food', 'menu_kcal'], is_food: true, list_total_kcal: 977, items, ...top });
+    if (!v.ok) throw new Error(v.reason);
+    return v.value.items;
+  };
+
+  it('AI 가 비율을 적지 않았고 자료에도 없어도 0 · 0 · 0 이 아니다: 종류별 일반 비율로 나누고 식이 성립한다', () => {
+    const [it] = analyzed([matched('동파육만두튀김', '튀김만두', 133, 120)]);
+    expect(it).toMatchObject({ amount_unit: 'g', estimated_grams: 120, macros_estimated: true });
+    expect(it!.ai_raw.ratio_from).toBe('category');
+    const n = it!.nutrition!;
+    expect(n.carbs_g).toBeGreaterThan(0);
+    expect(n.protein_g).toBeGreaterThan(0);
+    expect(n.fat_g).toBeGreaterThan(0);
+    expect(Math.abs(n.kcal - 133)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(formula(n) - 133)).toBeLessThanOrEqual(4);
+    // 음식 사진 없이 목록만 올렸을 때(제공량 단위)도 같다
+    const [alone] = analyzed([matched('동파육만두튀김', '튀김만두', 133, 120, { estimated_grams: null })], { image_type: 'menu_kcal', image_types: ['menu_kcal'] });
+    expect(alone!.amount_unit).toBe('serving');
+    expect(Math.abs(formula(alone!.nutrition!) - 133)).toBeLessThanOrEqual(1);
+  });
+
+  it('AI 가 0 · 0 · 0 을 비율로 적어 와도 비율로 쓰지 않는다', () => {
+    const [it] = analyzed([matched('동파육만두튀김', '튀김만두', 133, 120, { per_100g: { carbs: 0, protein: 0, fat: 0 } })]);
+    expect(it!.ai_raw.ratio_from).toBe('category');
+    expect(formula(it!.nutrition!)).toBeGreaterThan(125);
+  });
+
+  it('자료에 같은 음식이 없으면 가장 가까운 음식의 비율을 쓴다 (열량은 적힌 값 그대로)', async () => {
+    const items = analyzed([matched('동파육불고기튀김', '불고기튀김', 300, 150)]);
+    const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks({ picks: [{ i: 0, k: 0, est: null }] }), init.signal));
+    const [r] = await fillFromFoodDb(items, DB, { pool: new GeminiKeyPool(['k1']), fetchImpl, tuning }, 20_000, usage());
+    const sent = JSON.parse(JSON.parse(fetchImpl.mock.calls[0]![1].body as string).contents[0].parts[0].text);
+    expect(sent.items[0]).toMatchObject({ need: 'closest', name: '동파육불고기튀김' });
+    expect(sent.items[0].candidates.length).toBeGreaterThan(0);
+    expect(r).toMatchObject({ db: { matched: 'closest' }, macros_estimated: true });
+    expect(r!.ai_raw.ratio_from).toBe('db_closest');
+    expect(Math.abs(r!.nutrition!.kcal - 300)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(formula(r!.nutrition!) - 300)).toBeLessThanOrEqual(5);
+  });
+
+  it('가까운 음식도 없으면 AI 가 그 음식의 일반 값을 추정하고, 그 비율로 나눈다. 틀린 추정(합 > 100, 0 · 0 · 0)은 쓰지 않는다', async () => {
+    const items = analyzed([matched('쿵파오치킨', '쿵파오치킨', 420, 250)]);
+    expect(items[0]!.ai_raw.ratio_from).toBe('category');
+    const ask = async (est: unknown) => {
+      __resetGeminiStateForTests();
+      const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks({ picks: [{ i: 0, k: null, est }] }), init.signal));
+      const [r] = await fillFromFoodDb(items, DB, { pool: new GeminiKeyPool(['k1']), fetchImpl, tuning }, 20_000, usage());
+      expect(fetchImpl).toHaveBeenCalledTimes(1); // 후보가 없어도 물어본다
+      return r!;
+    };
+    const good = await ask({ carbs: 8, protein: 16, fat: 10 });
+    expect(good.ai_raw.ratio_from).toBe('ai');
+    // 8 : 16 : 10 → 186kcal/100g → 420kcal 이면 2.258배
+    expect(good.nutrition).toMatchObject({ kcal: 420 });
+    expect(Math.abs(good.nutrition!.carbs_g - 18.1)).toBeLessThanOrEqual(0.3);
+    expect(Math.abs(good.nutrition!.protein_g - 36.1)).toBeLessThanOrEqual(0.3);
+    expect(Math.abs(formula(good.nutrition!) - 420)).toBeLessThanOrEqual(5);
+    for (const bad of [{ carbs: 0, protein: 0, fat: 0 }, { carbs: 80, protein: 30, fat: 20 }, null]) {
+      const kept = await ask(bad);
+      expect(kept.ai_raw.ratio_from).toBe('category');
+      expect(formula(kept.nutrition!)).toBeGreaterThan(400);
+    }
+  });
+
+  it('메뉴 목록 + 영양소 상세: 더하면 적힌 합계와 같고, 줄마다도 열량의 식이 성립한다', () => {
+    const rows = [['꽃게백짬뽕', 595], ['동파육만두튀김', 133], ['콘샐러드', 173], ['중국식오이무침', 72], ['단무지', 4]] as const;
+    const items = analyzed(rows.map(([name, kcal]) => matched(name, name, kcal, 0, { estimated_grams: null })), {
+      image_type: 'menu_kcal', image_types: ['menu_kcal', 'nutrition_screen'], list_total: { kcal: 977, carbs_g: 121, protein_g: 34, fat_g: 39 },
+    });
+    const total = (k: 'carbs_g' | 'protein_g' | 'fat_g') => Math.round(items.reduce((s, i) => s + i.nutrition![k], 0) * 10) / 10;
+    expect([total('carbs_g'), total('protein_g'), total('fat_g')]).toEqual([121, 34, 39]);
+    // 적힌 합계의 4·4·9 는 971kcal (표기 977 과 0.6% 차이) → 줄마다 그 몫만큼
+    items.forEach((it, i) => {
+      const want = (rows[i]![1] * 971) / 977;
+      expect(Math.abs(formula(it.nutrition!) - want), it.name).toBeLessThanOrEqual(Math.max(1.5, want * 0.02));
+      expect(it.nutrition!.kcal).toBe(rows[i]![1]);
     });
   });
 });
