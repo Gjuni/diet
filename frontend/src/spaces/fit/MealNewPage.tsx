@@ -7,7 +7,7 @@ import type { AnalysisJob, DayResponse, MealItem, MealSlot } from '../../api/typ
 import { Button, Card, EmptyState, ErrorNotice, Field, IconButton, IconCamera, IconChevronLeft, IconEdit, IconImage, IconPlus, Loading, useToast } from '../../design';
 import { SLOT_LABEL, SLOTS } from '../../lib/constants';
 import { formatDateLong, isValidDate, isValidTime, kstIso, mealSlotForHour } from '../../lib/date';
-import { resizeFile } from '../../lib/image';
+import { cropFile, resizeFile } from '../../lib/image';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
 import { InAppCamera } from './InAppCamera';
@@ -20,6 +20,8 @@ type Stage = 'choose' | 'camera' | 'analyzing' | 'review';
 const FINAL = new Set(['succeeded', 'failed', 'canceled', 'expired']);
 /** 이보다 작은 JPEG 는 그대로 보낸다. 그 밖에는 올리기 전에 줄여서 업로드 시간을 아낀다. */
 const SEND_AS_IS_BYTES = 400_000;
+/** 앨범에서 한 번에 고를 수 있는 사진 수 (음식 사진 + 영양성분처럼 같은 끼니의 사진). 촬영은 1장 */
+const MAX_PHOTOS = 2;
 
 /** 앱 안 카메라(getUserMedia)는 HTTPS(또는 localhost)에서만 쓸 수 있다 */
 const inAppCameraSupported = () => window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
@@ -28,7 +30,8 @@ const inAppCameraSupported = () => window.isSecureContext && !!navigator.mediaDe
  * 식단: 그날 먹은 것(섭취 합계)을 먼저 보여 주고, 바로 아래에서 사진 찍기 / 앨범 / 직접 입력으로 기록한다.
  *  기록 흐름: (사진이면) 서버 분석 작업 → 결과 확인·수정 → 저장. 음식 사진과 영양성분표 사진을 모두 읽는다.
  *  - 확인 화면: 음식마다 번호가 붙은 카드 하나. 접힌 카드는 이름·먹은 양·kcal 만 보이고, 누르면 그 음식만 펼쳐서 고친다.
- *  - 사진은 메모리에서만 다루고 기기에 저장하지 않는다. 화면을 떠나면 참조를 버린다.
+ *  - 사진은 메모리에서만 다루고 기기에 저장하지 않는다. 분석이 끝나면(늦어도 저장하거나 화면을 떠날 때) 참조를 버린다.
+ *  - 읽은 숫자가 갈리면 서버가 표의 위치를 알려 준다 → 원본에서 그 영역만 잘라 한 번 더 올린다 (사용자는 아무것도 하지 않는다).
  *  - 분석 중에 떠나면 서버에 취소를 보내 임시 이미지를 즉시 파기하게 한다.
  */
 export function MealNewPage() {
@@ -46,7 +49,9 @@ export function MealNewPage() {
   const [editing, setEditing] = useState<MealItem | null>(null);
 
   const [stage, setStage] = useState<Stage>('choose');
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
+  /** 읽은 숫자를 다시 확인하는 단계인지 (표 영역을 잘라 다시 올리는 중) */
+  const [verifying, setVerifying] = useState(false);
   const [job, setJob] = useState<AnalysisJob | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [cameraFailed, setCameraFailed] = useState(false);
@@ -61,7 +66,10 @@ export function MealNewPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
 
-  const imageRef = useRef<Blob | null>(null);
+  /** 서버에 보낸(줄인) 사진: "다시 분석"에 쓴다 */
+  const imagesRef = useRef<Blob[]>([]);
+  /** 고르거나 찍은 원본: 표 영역을 잘라 다시 올릴 때만 쓴다 */
+  const originalsRef = useRef<Blob[]>([]);
   const jobIdRef = useRef<string | null>(null);
   const pollAbort = useRef<AbortController | null>(null);
   const albumInput = useRef<HTMLInputElement>(null);
@@ -73,14 +81,22 @@ export function MealNewPage() {
       pollAbort.current?.abort();
       const id = jobIdRef.current;
       if (id) void api(`/meals/analyze/${id}`, { method: 'DELETE' }).catch(() => undefined);
-      imageRef.current = null;
+      imagesRef.current = [];
+      originalsRef.current = [];
     };
   }, []);
   useEffect(() => {
     return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      for (const url of previewUrls) URL.revokeObjectURL(url);
     };
-  }, [previewUrl]);
+  }, [previewUrls]);
+
+  /** 사진을 놓는다: 메모리의 사진과 미리보기 주소를 모두 버린다 */
+  const dropImages = useCallback(() => {
+    imagesRef.current = [];
+    originalsRef.current = [];
+    setPreviewUrls([]);
+  }, []);
 
   const onTimeChange = (v: string) => {
     setTime(v);
@@ -100,8 +116,7 @@ export function MealNewPage() {
   };
 
   const backToChoose = () => {
-    imageRef.current = null;
-    setPreviewUrl(null);
+    dropImages();
     setDrafts([]);
     setOpenKey(null);
     setStage('choose');
@@ -167,53 +182,71 @@ export function MealNewPage() {
     setStage('camera');
   };
 
-  const runAnalysis = useCallback(async (blob: Blob) => {
-    setAnalysisError(null);
-    setJob(null);
-    setStage('analyzing');
-    const ctrl = new AbortController();
-    pollAbort.current = ctrl;
-    try {
-      const form = new FormData();
-      form.append('image', blob, 'meal.jpg');
-      // wait: 분석이 그 안에 끝나면 결과가 이 응답에 바로 담겨 온다 (상태 조회 왕복을 줄인다)
-      let { job: j } = await api<{ job: AnalysisJob }>('/meals/analyze?wait=10', { method: 'POST', form, signal: ctrl.signal });
-      jobIdRef.current = j.id;
-      setJob(j);
-      while (!FINAL.has(j.status)) {
-        ({ job: j } = await api<{ job: AnalysisJob }>(`/meals/analyze/${j.id}?wait=10`, { signal: ctrl.signal }));
-        setJob(j);
-      }
-      jobIdRef.current = null; // 끝난 작업은 취소할 필요 없음
-      if (j.status === 'succeeded' && j.result) {
-        if (!j.result.is_food || j.result.items.length === 0) {
-          setAnalysisError('사진에서 음식이나 영양성분표를 찾지 못했어요. 다른 사진을 쓰거나 직접 입력해 주세요.');
-          return;
-        }
-        setSource('ai');
-        const found = j.result.items.map(draftFromAnalysis);
-        const [only, ...others] = found;
-        setDrafts(found);
-        // 음식이 하나면 바로 고칠 수 있게 펼쳐 두고, 여럿이면 접어서 무엇이 잡혔는지부터 보여 준다
-        setOpenKey(only && others.length === 0 ? only.key : null);
-        imageRef.current = null; // 분석이 끝난 사진은 더 이상 들고 있지 않는다
-        setStage('review');
-      } else {
-        setAnalysisError(j.error?.message ?? '사진을 분석하지 못했어요. 직접 입력해 주세요.');
-      }
-    } catch (err) {
-      if ((err as Error).name === 'AbortError') return;
-      setAnalysisError(errorMessage(err));
-    }
-  }, []);
-
-  const acceptImage = useCallback(
-    async (raw: Blob) => {
+  /** 사진 1~2장을 한 번의 분석으로 보낸다 (2장이어도 하루 한도는 1회) */
+  const runAnalysis = useCallback(
+    async (blobs: Blob[]) => {
+      setAnalysisError(null);
+      setJob(null);
+      setVerifying(false);
+      setStage('analyzing');
+      const ctrl = new AbortController();
+      pollAbort.current = ctrl;
       try {
-        const jpeg = raw.type === 'image/jpeg' && raw.size < SEND_AS_IS_BYTES ? raw : await resizeFile(raw);
-        imageRef.current = jpeg;
-        setPreviewUrl(URL.createObjectURL(jpeg));
-        await runAnalysis(jpeg);
+        const form = new FormData();
+        blobs.forEach((blob, i) => form.append('images', blob, `meal-${i + 1}.jpg`));
+        // wait: 분석이 그 안에 끝나면 결과가 이 응답에 바로 담겨 온다 (상태 조회 왕복을 줄인다)
+        let { job: j } = await api<{ job: AnalysisJob }>('/meals/analyze?wait=10', { method: 'POST', form, signal: ctrl.signal });
+        jobIdRef.current = j.id;
+        setJob(j);
+        while (!FINAL.has(j.status)) {
+          if (j.status === 'needs_closeup') {
+            // 읽은 숫자가 갈렸다: 서버가 알려 준 표 영역만 원본에서 잘라 올린다. 자르지 못하면 사진 없이 → 서버가 그때까지의 값으로 끝낸다
+            setVerifying(true);
+            const closeup = new FormData();
+            const original = originalsRef.current[j.closeup?.image ?? 0];
+            if (original && j.closeup) {
+              const cropped = await cropFile(original, j.closeup.bbox).catch(() => null);
+              if (cropped) closeup.append('image', cropped, 'label.jpg');
+            }
+            ({ job: j } = await api<{ job: AnalysisJob }>(`/meals/analyze/${j.id}/closeup`, { method: 'POST', form: closeup, signal: ctrl.signal }));
+          } else {
+            ({ job: j } = await api<{ job: AnalysisJob }>(`/meals/analyze/${j.id}?wait=10`, { signal: ctrl.signal }));
+          }
+          setJob(j);
+        }
+        jobIdRef.current = null; // 끝난 작업은 취소할 필요 없음
+        if (j.status === 'succeeded' && j.result) {
+          if (!j.result.is_food || j.result.items.length === 0) {
+            setAnalysisError('사진에서 음식이나 영양성분표를 찾지 못했어요. 다른 사진을 쓰거나 직접 입력해 주세요.');
+            return;
+          }
+          setSource('ai');
+          const found = j.result.items.map(draftFromAnalysis);
+          const [only, ...others] = found;
+          setDrafts(found);
+          // 음식이 하나면 바로 고칠 수 있게 펼쳐 두고, 여럿이면 접어서 무엇이 잡혔는지부터 보여 준다
+          setOpenKey(only && others.length === 0 ? only.key : null);
+          dropImages(); // 분석과 확인이 끝난 사진은 더 이상 들고 있지 않는다
+          setStage('review');
+        } else {
+          setAnalysisError(j.error?.message ?? '사진을 분석하지 못했어요. 직접 입력해 주세요.');
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') return;
+        setAnalysisError(errorMessage(err));
+      }
+    },
+    [dropImages],
+  );
+
+  const acceptImages = useCallback(
+    async (raws: Blob[]) => {
+      try {
+        const sent = await Promise.all(raws.map((raw) => (raw.type === 'image/jpeg' && raw.size < SEND_AS_IS_BYTES ? raw : resizeFile(raw))));
+        imagesRef.current = sent;
+        originalsRef.current = raws;
+        setPreviewUrls(sent.map((blob) => URL.createObjectURL(blob)));
+        await runAnalysis(sent);
       } catch {
         setAnalysisError('사진을 읽지 못했어요. 다른 사진을 골라 주세요.');
         setStage('analyzing');
@@ -222,20 +255,22 @@ export function MealNewPage() {
     [runAnalysis],
   );
 
+  /** 앨범에서는 2장까지, 카메라는 1장 */
   const onFileChosen = (ev: ChangeEvent<HTMLInputElement>) => {
-    const file = ev.target.files?.[0];
+    const files = Array.from(ev.target.files ?? []);
     ev.target.value = ''; // 같은 파일 다시 선택 가능 + 참조 해제
-    if (!file) return;
+    if (files.length === 0) return;
+    if (files.length > MAX_PHOTOS) toast(`사진은 ${MAX_PHOTOS}장까지 올릴 수 있어요`);
     resetEntry();
-    void acceptImage(file);
+    void acceptImages(files.slice(0, MAX_PHOTOS));
   };
 
   const onCameraFallback = useCallback(() => setCameraFailed(true), []);
   const onCaptured = useCallback(
     (jpeg: Blob) => {
-      void acceptImage(jpeg);
+      void acceptImages([jpeg]);
     },
-    [acceptImage],
+    [acceptImages],
   );
 
   const cancelAnalysis = async () => {
@@ -301,7 +336,7 @@ export function MealNewPage() {
       </div>
 
       {/* 앨범 선택 (capture 없음 → 카메라 앱을 열지 않음) */}
-      <input ref={albumInput} type="file" accept="image/*" hidden onChange={onFileChosen} />
+      <input ref={albumInput} type="file" accept="image/*" multiple hidden onChange={onFileChosen} />
       {/* 기기의 기본 카메라 앱 */}
       <input ref={nativeCamInput} type="file" accept="image/*" capture="environment" hidden onChange={onFileChosen} />
 
@@ -369,7 +404,13 @@ export function MealNewPage() {
 
       {stage === 'analyzing' && (
         <div className="stack">
-          {previewUrl && <img className="preview" src={previewUrl} alt="분석할 사진" />}
+          {previewUrls.length > 0 && (
+            <div className={previewUrls.length > 1 ? 'preview-row' : undefined}>
+              {previewUrls.map((url, i) => (
+                <img key={url} className="preview" src={url} alt={previewUrls.length > 1 ? `분석할 사진 ${i + 1}` : '분석할 사진'} />
+              ))}
+            </div>
+          )}
           {!analysisError ? (
             <div className="card">
               <div className="split">
@@ -378,14 +419,16 @@ export function MealNewPage() {
                   <strong>
                     {job?.status === 'queued' && job.queue_position && job.queue_position > 1
                       ? `분석을 기다리는 중 (${job.queue_position}번째)`
-                      : '사진을 분석하는 중'}
+                      : verifying
+                        ? '숫자를 한 번 더 확인하는 중'
+                        : '사진을 분석하는 중'}
                   </strong>
                 </div>
                 <Button size="sm" onClick={cancelAnalysis}>
                   취소
                 </Button>
               </div>
-              <p className="small sub">사진은 분석이 끝나면 서버에서 바로 지워요.</p>
+              <p className="small sub">사진은 분석하려고 외부 AI(Google, Meta)에 보내고, 서버에는 저장하지 않아요.</p>
             </div>
           ) : (
             <div className="stack">
@@ -393,7 +436,7 @@ export function MealNewPage() {
                 {analysisError}
               </p>
               <div className="grid-2">
-                <Button onClick={() => (imageRef.current ? void runAnalysis(imageRef.current) : backToChoose())}>다시 분석</Button>
+                <Button onClick={() => (imagesRef.current.length > 0 ? void runAnalysis(imagesRef.current) : backToChoose())}>다시 분석</Button>
                 <Button variant="primary" onClick={startManual}>
                   직접 입력
                 </Button>

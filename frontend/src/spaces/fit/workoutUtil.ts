@@ -68,6 +68,23 @@ export const normalizeName = (text: string) => text.replace(/\s+/g, '').toLowerC
 export const minutesText = (sec: number) => fmtDuration(Math.max(60, Math.round(sec / 60) * 60));
 
 /** 숫자만 받는 칸의 값 → 정수 (비었으면 null, 숫자가 아니면 NaN) */
+/**
+ * 저장을 누르지 않고 시트를 닫을 때(✕ · 바깥 · Esc)의 동작: 적은 것이 있으면 저장하고 닫는다.
+ *  - 바뀐 것이 없으면 그냥 닫는다.
+ *  - 저장할 수 없는 값이면(빈 칸, 범위 밖) 닫지 않고 무엇이 틀렸는지 보여 준다. 그 상태에서 한 번 더 닫으면 저장하지 않고 닫는다.
+ * save 는 저장에 성공하면 true (성공하면 스스로 닫는다).
+ */
+export function leaveSaving(opts: { dirty: boolean; busy: boolean; warned: boolean; save: () => Promise<boolean>; close: () => void; warn: () => void }): void {
+  if (opts.busy) return;
+  if (!opts.dirty || opts.warned) return opts.close();
+  void opts.save().then((ok) => {
+    if (!ok) opts.warn();
+  });
+}
+
+/** 저장할 수 없는 값을 둔 채 닫으려 했을 때 오류 아래에 붙는 말 */
+export const LEAVE_HINT = '한 번 더 닫으면 저장하지 않고 닫아요.';
+
 export const toInt = (text: string): number | null => {
   const t = text.trim();
   if (t === '') return null;

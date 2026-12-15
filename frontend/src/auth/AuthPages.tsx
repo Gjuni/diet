@@ -5,10 +5,9 @@ import type { SessionResponse } from '../api/types';
 import { Button, ButtonLink, Field, IconChevronLeft, useToast } from '../design';
 import { useAuth } from './AuthContext';
 
-/** 비밀번호 정책: 8자 이상, 영문과 숫자 포함 (서버와 동일) */
+/** 비밀번호 정책: 10자 이상 (흔한 비밀번호, 이메일·닉네임이 들어간 것은 서버가 거른다) */
 export function passwordPolicyError(pw: string): string | null {
-  if (pw.length < 8) return '비밀번호는 8자 이상이어야 해요.';
-  if (!/[A-Za-z]/.test(pw) || !/[0-9]/.test(pw)) return '비밀번호에 영문과 숫자를 모두 넣어 주세요.';
+  if (pw.length < 10) return '비밀번호는 10자 이상이어야 해요.';
   return null;
 }
 
@@ -42,6 +41,7 @@ function FormError({ message }: { message: string | null }) {
 export function LoginPage() {
   const { login } = useAuth();
   const navigate = useNavigate();
+  const toast = useToast();
   const [email, setEmail] = useState('');
   const [pw, setPw] = useState('');
   const [err, setErr] = useState<string | null>(null);
@@ -53,6 +53,8 @@ export function LoginPage() {
     setBusy(true);
     try {
       const r = await login(email, pw);
+      // 예전 기준으로 만든 약한 비밀번호: 들어온 뒤에 바꾸라고 알린다
+      if (r === 'weak_password') toast('비밀번호가 약해요. 설정에서 바꿔 주세요.');
       navigate(r === 'password_change_required' ? '/password/reset' : '/', { replace: true });
     } catch (x) {
       // 승인 대기 계정: 관리자의 승인을 기다리는 화면으로
@@ -127,13 +129,14 @@ export function SignupPage() {
         <Field label="닉네임">
           <input className="input" maxLength={30} autoComplete="nickname" value={nickname} onChange={(e) => setNickname(e.target.value)} required />
         </Field>
-        <Field label="비밀번호" hint="8자 이상, 영문과 숫자를 모두 넣어 주세요.">
+        <Field label="비밀번호" hint="10자 이상. 흔한 비밀번호나 이메일·닉네임이 들어간 것은 쓸 수 없어요.">
           <input className="input" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} required />
         </Field>
         <Field label="비밀번호 확인">
           <input className="input" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} required />
         </Field>
         <FormError message={err} />
+        <p className="small sub">음식 사진은 분석하려고 외부 AI(Google, Meta)에 보내고, 서버에는 저장하지 않아요.</p>
         <Button type="submit" variant="primary" block disabled={busy}>
           {busy ? '가입하는 중' : '가입하기'}
         </Button>
@@ -250,7 +253,7 @@ export function ForcedPasswordChangePage() {
   return (
     <AuthShell title="새 비밀번호 설정" lead="임시 비밀번호로 로그인했어요. 계속하려면 새 비밀번호를 정해 주세요.">
       <form className="stack" onSubmit={submit}>
-        <Field label="새 비밀번호" hint="8자 이상, 영문과 숫자를 모두 넣어 주세요.">
+        <Field label="새 비밀번호" hint="10자 이상. 흔한 비밀번호나 이메일·닉네임이 들어간 것은 쓸 수 없어요.">
           <input className="input" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
         </Field>
         <Field label="새 비밀번호 확인">
@@ -310,7 +313,7 @@ export function ChangePasswordPage() {
         <Field label="현재 비밀번호">
           <input className="input" type="password" autoComplete="current-password" value={cur} onChange={(e) => setCur(e.target.value)} />
         </Field>
-        <Field label="새 비밀번호" hint="8자 이상, 영문과 숫자를 모두 넣어 주세요.">
+        <Field label="새 비밀번호" hint="10자 이상. 흔한 비밀번호나 이메일·닉네임이 들어간 것은 쓸 수 없어요.">
           <input className="input" type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} />
         </Field>
         <Field label="새 비밀번호 확인">

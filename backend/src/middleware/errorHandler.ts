@@ -1,9 +1,9 @@
 import type { NextFunction, Request, Response } from 'express';
 import multer from 'multer';
-import { HttpError } from '../lib/errors.js';
+import { API_NOT_FOUND_MESSAGE, HttpError } from '../lib/errors.js';
 
 export function notFoundHandler(_req: Request, res: Response) {
-  res.status(404).json({ error: { code: 'NOT_FOUND', message: '요청한 API 를 찾을 수 없습니다.' } });
+  res.status(404).json({ error: { code: 'NOT_FOUND', message: API_NOT_FOUND_MESSAGE } });
 }
 
 /**
@@ -19,7 +19,11 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
 
   if (err instanceof multer.MulterError) {
     if (err.code === 'LIMIT_FILE_SIZE') {
-      res.status(413).json({ error: { code: 'FILE_TOO_LARGE', message: '이미지 용량은 10MB 이하여야 합니다.' } });
+      res.status(413).json({ error: { code: 'FILE_TOO_LARGE', message: '사진이 너무 커요. 다른 사진으로 다시 시도해 주세요.' } });
+      return;
+    }
+    if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE' || err.code === 'LIMIT_PART_COUNT') {
+      res.status(400).json({ error: { code: 'TOO_MANY_IMAGES', message: '사진은 2장까지 올릴 수 있어요.' } });
       return;
     }
     res.status(400).json({ error: { code: 'UPLOAD_ERROR', message: '이미지 업로드 형식이 올바르지 않습니다.' } });

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { itemNutrition } from '../src/lib/nutrition.js';
-import { aiFailure, alcoholKcalPer100, resolveLabel, runFoodAnalysis, validateFoodAnalysis } from '../src/services/foodAnalysis.js';
+import { isValidPer100, servingNutrition } from '../src/lib/nutrition.js';
+import { aiFailure, alcoholKcalPer100, runFoodAnalysis, slimAiRaw, validateFoodAnalysis } from '../src/services/foodAnalysis.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
 import { answerChunks, keyOf, rateLimit, sse } from './helpers/fakeGemini.js';
@@ -60,7 +60,7 @@ describe('AI 분석 결과 검증 / 정규화', () => {
   it('스키마 불일치 실패, 음식 아님 → 빈 목록', () => {
     expect(validateFoodAnalysis({ is_food: true }).ok).toBe(false);
     expect(validateFoodAnalysis({ is_food: true, items: [{ name: 'x' }] }).ok).toBe(false);
-    expect(validateFoodAnalysis({ is_food: false, items: [] })).toEqual({ ok: true, value: { is_food: false, items: [] } });
+    expect(validateFoodAnalysis({ is_food: false, items: [] })).toEqual({ ok: true, value: { is_food: false, image_types: ['none'], items: [] } });
   });
 
   it('실패 시 사용자 친화 메시지 + 수동 입력 안내', () => {
@@ -82,7 +82,7 @@ describe('runFoodAnalysis: 검증 재시도 / 키 풀 연동', () => {
     bad.items[0]!.per_100g = { carbs: 90, protein: 20, fat: 10 };
     let n = 0;
     const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks(n++ === 0 ? bad : VALID), init.signal));
-    const run = await runFoodAnalysis(image, 'image/jpeg', { pool, fetchImpl, tuning });
+    const run = await runFoodAnalysis([{ data: image, mimeType: 'image/jpeg' }], { pool, fetchImpl, tuning });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(run.result?.items).toHaveLength(2);
     expect(run.attempts).toBe(2);
@@ -91,13 +91,16 @@ describe('runFoodAnalysis: 검증 재시도 / 키 풀 연동', () => {
     // 요청: 서버 키 헤더, 이미지는 inlineData, 이미지 원문은 로그/결과에 없음
     const body = JSON.parse(fetchImpl.mock.calls[0]![1].body as string);
     expect(body.contents[0].parts[1].inlineData.mimeType).toBe('image/jpeg');
+    // 1장이면 2장 안내가 붙지 않는다 (1장일 때의 요청은 2장 지원과 상관없이 같다)
+    expect(body.contents[0].parts).toHaveLength(2);
+    expect(body.contents[0].parts[0].text).not.toContain('2장');
     expect(JSON.stringify(run)).not.toContain(image.toString('base64'));
   });
 
   it('두 번 모두 검증 실패 → 수동 입력 안내용 오류 코드', async () => {
     const pool = new GeminiKeyPool(['k1']);
     const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks({ is_food: 'yes' }), init.signal));
-    const run = await runFoodAnalysis(image, 'image/jpeg', { pool, fetchImpl, tuning });
+    const run = await runFoodAnalysis([{ data: image, mimeType: 'image/jpeg' }], { pool, fetchImpl, tuning });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(run.result).toBeNull();
     expect(run.errorCode).toBe('schema_mismatch');
@@ -108,9 +111,42 @@ describe('runFoodAnalysis: 검증 재시도 / 키 풀 연동', () => {
     const fetchImpl = vi.fn(async (_u: string, init: RequestInit) =>
       keyOf(init) === 'k1' ? rateLimit('tokens', '5s') : sse(answerChunks(VALID), init.signal),
     );
-    const run = await runFoodAnalysis(image, 'image/jpeg', { pool, fetchImpl, tuning });
+    const run = await runFoodAnalysis([{ data: image, mimeType: 'image/jpeg' }], { pool, fetchImpl, tuning });
     expect(run.result).not.toBeNull();
     expect(run.attempts).toBe(2);
+  });
+
+  it('사진 2장: 한 번의 요청에 두 장을 함께 보내고, 2장 규칙을 따르라고 알린다', async () => {
+    const pool = new GeminiKeyPool(['k1']);
+    const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks(VALID), init.signal));
+    const second = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 9]);
+    const run = await runFoodAnalysis([{ data: image, mimeType: 'image/jpeg' }, { data: second, mimeType: 'image/png' }], { pool, fetchImpl, tuning, foodDb: null });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const parts = JSON.parse(fetchImpl.mock.calls[0]![1].body as string).contents[0].parts;
+    expect(parts).toHaveLength(3);
+    expect(parts[0].text).toContain('사진이 2장');
+    expect([parts[1].inlineData.mimeType, parts[2].inlineData.mimeType]).toEqual(['image/jpeg', 'image/png']);
+    // 음식 사진: 먹은 양을 추정하지 못한 항목도 빈칸으로 두지 않는다 (그 종류의 일반적인 1인분, 정확도 낮음)
+    expect(run.result!.items.every((it) => it.estimated_grams !== null && it.nutrition !== null)).toBe(true);
+    expect(run.result!.items[1]).toMatchObject({ estimated_grams: 150, grams_confidence: 'low' });
+  });
+
+  it('아무것도 찾지 못하면(항목 0개) 더 깊이 추론하게 해서 한 번만 다시 본다', async () => {
+    const pool = new GeminiKeyPool(['k1']);
+    const none = { image_type: 'none', is_food: false, list_total_kcal: null, items: [] };
+    let n = 0;
+    const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks(n++ === 0 ? none : VALID), init.signal));
+    const found = await runFoodAnalysis([{ data: image, mimeType: 'image/jpeg' }], { pool, fetchImpl, tuning, foodDb: null });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(found.result!.items).toHaveLength(2);
+    const levels = fetchImpl.mock.calls.map((c) => JSON.parse(c[1].body as string).generationConfig.thinkingConfig.thinkingLevel);
+    expect(levels[0]).not.toBe(levels[1]);
+    // 두 번째에도 없으면 음식이 아닌 사진이다 (더 보지 않는다)
+    __resetGeminiStateForTests();
+    const empty = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks(none), init.signal));
+    const nothing = await runFoodAnalysis([{ data: image, mimeType: 'image/jpeg' }], { pool: new GeminiKeyPool(['k1']), fetchImpl: empty, tuning, foodDb: null });
+    expect(empty).toHaveBeenCalledTimes(2);
+    expect(nothing.result).toMatchObject({ is_food: false, items: [] });
   });
 
   it('제한 시간 초과 → timeout (재시도하지 않음)', async () => {
@@ -118,149 +154,246 @@ describe('runFoodAnalysis: 검증 재시도 / 키 풀 연동', () => {
     const fetchImpl = vi.fn(async (_u: string, init: RequestInit) =>
       sse(answerChunks(VALID), init.signal, { firstDelayMs: 5_000 }),
     );
-    const run = await runFoodAnalysis(image, 'image/jpeg', { pool, fetchImpl, tuning: { ...tuning, stallTimeoutMs: 10_000 }, deadlineMs: 600 });
+    const run = await runFoodAnalysis([{ data: image, mimeType: 'image/jpeg' }], { pool, fetchImpl, tuning: { ...tuning, stallTimeoutMs: 10_000 }, deadlineMs: 600 });
     expect(run.errorCode).toBe('timeout');
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });
 
-describe('영양성분표 사진 (from_label)', () => {
-  const LABEL = {
-    is_food: true,
-    items: [
-      {
-        from_label: true,
-        name: '영양성분표 식품',
-        category: '디저트/간식',
-        estimated_grams: 120,
-        grams_confidence: 'high',
-        per_100g: { carbs: 56.7, protein: 6.7, fat: 20 },
-        note: '총 120g, 표기 520kcal',
-      },
-    ],
-  };
+// -----------------------------------------------------------------------------
+// 영양성분을 읽은 사진: 적힌 숫자가 정답이다. 아래 값들은 수정사항 문서의 완료 기준이다.
+// -----------------------------------------------------------------------------
+const LABEL_BASE = { serving_name: null, serving_grams: null, total_grams: null, per_serving: null, per_total: null, per_100: null, check: null, legible: true, bbox: [0, 0, 1, 1] };
+const ITEM_BASE = { name: '영양성분표 식품', generic_name: null, category: '기타', count: null, grams_each: null, estimated_grams: null, grams_confidence: 'high', reference: null, per_100g: null, note: null };
+/** AI 가 영양성분을 읽고 답한 항목 */
+const labelled = (label: Record<string, unknown>, over: Record<string, unknown> = {}) => ({ ...ITEM_BASE, from_label: true, label: { ...LABEL_BASE, ...label }, ...over });
+const col = (kcal: number | null, carbs: number | null = null, protein: number | null = null, fat: number | null = null) => ({ kcal, carbs_g: carbs, protein_g: protein, fat_g: fat });
+const analyze = (items: unknown[], top: Record<string, unknown> = {}) => {
+  const r = validateFoodAnalysis({ image_type: 'label', is_food: true, list_total_kcal: null, items, ...top });
+  if (!r.ok) throw new Error(r.reason);
+  return r.value;
+};
+const sum = (list: Array<number | undefined>) => Math.round(list.reduce<number>((s, v) => s + (v ?? 0), 0) * 10) / 10;
 
-  it('표에서 읽은 항목은 from_label 이 true 이고, 총 내용량 기준 섭취량이 계산된다', () => {
-    const r = validateFoodAnalysis(LABEL);
-    expect(r.ok).toBe(true);
-    if (!r.ok) return;
-    expect(r.value.items[0]).toMatchObject({
+describe('영양성분: g 이 적혀 있지 않으면 "제공량 × 1" 로 기록한다', () => {
+  it('카페 키오스크 "1회 제공량 기준" → 1회 제공량 × 1 · 255 kcal. AI 가 적은 100g당 값·먹은 양은 쓰지 않는다', () => {
+    const [it] = analyze(
+      [
+        labelled(
+          { serving_name: '1회 제공량', per_serving: col(255, 43.42, 12.18, 10.27) },
+          // AI 가 "참고용"으로 지어낸 값: 1회 제공량 값을 100g당에 그대로 적고, 무게를 100g 으로 짐작했다
+          { name: '미숫가루라떼', category: '음료', per_100g: { carbs: 43.4, protein: 12.2, fat: 10.3 }, estimated_grams: 100 },
+        ),
+      ],
+      { image_type: 'nutrition_screen' },
+    ).items;
+    expect(it).toMatchObject({
+      name: '미숫가루라떼',
       from_label: true,
-      estimated_grams: 120,
+      amount_unit: 'serving',
+      estimated_grams: null,
       grams_confidence: 'high',
-      nutrition: { carbs_g: 68, protein_g: 8, fat_g: 24, kcal: 520 },
+      serving: { name: '1회 제공량', count: 1, per: { carbs: 43.4, protein: 12.2, fat: 10.3, kcal: 255 } },
+      nutrition: { carbs_g: 43.4, protein_g: 12.2, fat_g: 10.3, kcal: 255 },
+      macros_estimated: false,
+      note: null,
     });
   });
 
-  it('from_label 이 없거나 null 이면 false (음식 사진 추정)', () => {
-    const r = validateFoodAnalysis(VALID);
-    expect(r.ok && r.value.items.every((it) => it.from_label === false)).toBe(true);
-    const withNull = structuredClone(LABEL);
-    (withNull.items[0] as { from_label: boolean | null }).from_label = null;
-    const n = validateFoodAnalysis(withNull);
-    expect(n.ok && n.value.items[0]!.from_label).toBe(false);
+  it('앱의 영양소 상세 화면 (기준 표시 없음) → 1인분 × 1 · 977 kcal', () => {
+    const [it] = analyze([labelled({ per_serving: col(977, 121, 34, 39) }, { name: '꽃게백짬뽕', per_100g: { carbs: 15, protein: 4.2, fat: 4.8 } })], { image_type: 'nutrition_screen' }).items;
+    expect(it).toMatchObject({ amount_unit: 'serving', serving: { name: '1인분', count: 1 }, nutrition: { carbs_g: 121, protein_g: 34, fat_g: 39, kcal: 977 } });
+  });
+
+  it('"1개당 70kcal · 탄 9 · 단 1 · 지 3.5" → 1개 × 1 · 70 kcal, 2개면 140 kcal', () => {
+    const [it] = analyze([labelled({ serving_name: '1개', per_serving: col(70, 9, 1, 3.5) })]).items;
+    expect(it).toMatchObject({ amount_unit: 'serving', serving: { name: '1개', count: 1 }, nutrition: { kcal: 70 } });
+    expect(servingNutrition(2, it!.serving!.per)).toEqual({ carbs_g: 18, protein_g: 2, fat_g: 7, kcal: 140 });
+    expect(servingNutrition(1.5, it!.serving!.per)).toEqual({ carbs_g: 13.5, protein_g: 1.5, fat_g: 5.3, kcal: 105 });
+  });
+
+  it('분량을 나타내지 않는 말(제목의 "세트", 제품명)은 제공량의 이름으로 쓰지 않는다 → 1인분', () => {
+    const name = (serving_name: string) => analyze([labelled({ serving_name, per_serving: col(977, 121, 34, 39) })]).items[0]!.serving!.name;
+    expect(name('세트')).toBe('1인분');
+    expect(name('꽃게백짬뽕')).toBe('1인분');
+    expect(name('2조각')).toBe('2조각');
+    expect(name('한 끼 1인분')).toBe('한 끼 1인분');
+  });
+
+  it('표에서 읽은 제공량의 이름은 12자까지, 줄바꿈·제어문자 없이', () => {
+    const [it] = analyze([labelled({ serving_name: '1회\n제공량\u0007 기준으로 적은 아주 긴 이름입니다', per_serving: col(70, 9, 1, 3.5) })]).items;
+    expect(it!.serving!.name).toBe('1회 제공량 기준으로');
+    expect(Array.from(it!.serving!.name).length).toBeLessThanOrEqual(12);
   });
 });
 
-describe('영양성분표: 표에 적힌 숫자로 서버가 계산한다 (label)', () => {
-  // 실제 제품의 표: 총 내용량 74g (18.5g × 4봉지), 1봉지당 85kcal / 총 343kcal
-  const RAW = {
-    serving_name: '1봉지',
-    serving_grams: 18.5,
-    total_grams: 74,
-    per_serving: { kcal: 85, carbs_g: 14, protein_g: 2, fat_g: 2.6 },
-    per_total: { kcal: 343, carbs_g: 54, protein_g: 7, fat_g: 11 },
-    per_100: null,
-  };
-  const item = (label: unknown, extra: Record<string, unknown> = {}) => ({
-    is_food: true,
-    items: [
-      {
-        from_label: true,
-        label,
-        name: '영양성분표 식품',
-        category: '디저트/간식',
-        // AI 가 직접 계산해 적은 값은 일부러 틀리게 둔다 → 서버는 쓰지 않아야 한다
-        estimated_grams: 999,
-        grams_confidence: 'low',
-        per_100g: { carbs: 1, protein: 1, fat: 1 },
-        note: '1봉지 18.5g, 표기 85kcal',
-        ...extra,
-      },
-    ],
+describe('영양성분: 표기 열량을 그대로 쓴다', () => {
+  it('제로 음료 "총 내용량 350ml 15kcal · 탄 22(에리스리톨 20)" → 350g · 15 kcal (공식으로 다시 만든 88kcal 이 아니다)', () => {
+    const [it] = analyze([
+      labelled({ total_grams: 350, per_total: col(15, 22, 0, 0), check: { basis: 'total', sugar_g: 0, fiber_g: null, sugar_alcohol_g: 20, sat_fat_g: 0, trans_fat_g: 0, sodium_mg: 35, carbs_pct: 7, protein_pct: 0, fat_pct: 0 } }, { category: '음료' }),
+    ]).items;
+    expect(it).toMatchObject({ amount_unit: 'g', estimated_grams: 350, grams_confidence: 'high', verify: 'ok', note: null });
+    // 고를 수 있는 분량에는 적힌 숫자 그대로, 합계는 100g당 값(0.1 단위)을 거치므로 ±0.2 안에서 같다
+    expect(it!.label!.options[0]).toMatchObject({ kind: 'total', grams: 350, per: { carbs: 22, protein: 0, fat: 0, kcal: 15 } });
+    expect(Math.abs(it!.nutrition!.kcal - 15)).toBeLessThanOrEqual(0.2);
+    expect(Math.round(it!.nutrition!.kcal)).toBe(15);
   });
 
-  it('분량마다 표의 그 열로 계산한다: 1봉지를 고르면 1봉지당 숫자, 전부를 고르면 총 내용량당 숫자가 그대로 나온다', () => {
-    const r = resolveLabel(RAW)!;
-    expect(r.view.consistent).toBe(true);
-    expect(r.view.options).toEqual([
-      // 100g당 열량도 표기 열량에서 낸다: 85 ÷ 18.5 × 100 = 459.5, 343 ÷ 74 × 100 = 463.5
-      { kind: 'serving', name: '1봉지', grams: 18.5, per_100g: { carbs: 75.7, protein: 10.8, fat: 14.1, kcal: 459.5 }, printed: { kcal: 85, carbs_g: 14, protein_g: 2, fat_g: 2.6 } },
-      { kind: 'total', name: '총 내용량', grams: 74, per_100g: { carbs: 73, protein: 9.5, fat: 14.9, kcal: 463.5 }, printed: { kcal: 343, carbs_g: 54, protein_g: 7, fat_g: 11 } },
-    ]);
-    // 기본 분량은 1봉지
-    expect(r.grams).toBe(18.5);
-    expect(r.per100).toEqual({ carbs: 75.7, protein: 10.8, fat: 14.1, kcal: 459.5 });
-    // 그래서 고른 분량의 합계가 표에 적힌 숫자와 같다 (4·4·9 로 계산하면 1봉지가 87.4kcal 로 나온다)
-    expect(r.view.options.map((o) => itemNutrition(o.grams, o.per_100g))).toEqual([
-      { carbs_g: 14, protein_g: 2, fat_g: 2.6, kcal: 85 },
-      { carbs_g: 54, protein_g: 7, fat_g: 11, kcal: 343 },
+  it('"총 내용량 450g / 1회 제공량 150g당 135kcal" → 150g · 135 kcal, 전부는 450g · 405 kcal (지금까지와 같다)', () => {
+    const [it] = analyze([labelled({ serving_name: '1회 제공량', serving_grams: 150, total_grams: 450, per_serving: col(135, 6, 9, 8) })]).items;
+    expect(it).toMatchObject({ amount_unit: 'g', estimated_grams: 150, nutrition: { carbs_g: 6, protein_g: 9, fat_g: 8, kcal: 135 }, serving: null });
+    expect(it!.label!.options.map((o) => [o.kind, o.name, o.grams, o.per.kcal])).toEqual([
+      ['serving', '1회 제공량', 150, 135],
+      ['total', '총 내용량', 450, 405],
     ]);
   });
 
-  it('AI 가 적은 100g당 값·먹은 양은 쓰지 않고, 표의 숫자로 계산한 값을 쓴다', () => {
-    const v = validateFoodAnalysis(item(RAW));
-    expect(v.ok).toBe(true);
-    if (!v.ok) return;
-    const it0 = v.value.items[0]!;
-    expect(it0).toMatchObject({ from_label: true, estimated_grams: 18.5, grams_confidence: 'high', per_100g: { carbs: 75.7, protein: 10.8, fat: 14.1 } });
-    // 1봉지: 표의 85kcal / 탄 14 / 단 2 / 지 2.6 과 같다
-    expect(it0.nutrition).toEqual({ carbs_g: 14, protein_g: 2, fat_g: 2.6, kcal: 85 });
-    expect(it0.label?.options).toHaveLength(2);
+  it('2열 표: 1봉지를 고르면 1봉지당 숫자, 전부를 고르면 총 내용량당 숫자가 그대로 나온다', () => {
+    const [it] = analyze([labelled({ serving_name: '1봉지', serving_grams: 18.5, total_grams: 74, per_serving: col(85, 14, 2, 2.6), per_total: col(343, 54, 7, 11) })]).items;
+    const [one, all] = it!.label!.options;
+    expect(one).toMatchObject({ kind: 'serving', name: '1봉지', grams: 18.5, per: { carbs: 14, protein: 2, fat: 2.6, kcal: 85 } });
+    expect(all).toMatchObject({ kind: 'total', grams: 74, per: { carbs: 54, protein: 7, fat: 11, kcal: 343 } });
+    expect(it!.nutrition).toEqual({ carbs_g: 14, protein_g: 2, fat_g: 2.6, kcal: 85 });
+    expect(isValidPer100(one!.per_100g!)).toBe(true);
   });
 
-  it('총 내용량당 열만 있는 표, 100g당 열만 있는 표', () => {
-    const totalOnly = resolveLabel({ serving_name: null, serving_grams: null, total_grams: 120, per_serving: null, per_total: { kcal: 520, carbs_g: 68, protein_g: 8, fat_g: 24 }, per_100: null })!;
-    expect(totalOnly.grams).toBe(120);
-    expect(totalOnly.view.options.map((o) => [o.kind, o.grams])).toEqual([['total', 120]]);
-    expect(totalOnly.per100).toEqual({ carbs: 56.7, protein: 6.7, fat: 20, kcal: 433.3 });
-
-    // 음료: 100ml당 열 + 총 내용량 500ml → 100g당 값은 표 그대로, 분량은 총 내용량 (그 기준으로 적힌 값은 없다)
-    const per100 = resolveLabel({ serving_name: null, serving_grams: null, total_grams: 500, per_serving: null, per_total: null, per_100: { kcal: 45, carbs_g: 11, protein_g: 0.3, fat_g: 0 } })!;
-    expect(per100.per100).toEqual({ carbs: 11, protein: 0.3, fat: 0, kcal: 45 });
-    expect(per100.view.options).toEqual([{ kind: 'total', name: '총 내용량', grams: 500, per_100g: { carbs: 11, protein: 0.3, fat: 0, kcal: 45 }, printed: null }]);
-    expect(per100.view.per_100).toEqual({ kcal: 45, carbs_g: 11, protein_g: 0.3, fat_g: 0 });
-
-    // 분량이 전혀 없으면 100g당 값만 알고, 먹은 양은 사용자가 적는다
-    const noGrams = resolveLabel({ serving_name: null, serving_grams: null, total_grams: null, per_serving: null, per_total: null, per_100: { kcal: 45, carbs_g: 11, protein_g: 0.3, fat_g: 0 } })!;
-    expect(noGrams.grams).toBeNull();
-    expect(noGrams.view.options).toEqual([]);
+  it('총 내용량당 열만 있는 표, 100g당 열만 있는 표, 100g당 + 총 내용량', () => {
+    const total = analyze([labelled({ total_grams: 120, per_total: col(520, 68, 8, 24) })]).items[0]!;
+    expect(total).toMatchObject({ estimated_grams: 120, nutrition: { carbs_g: 68, protein_g: 8, fat_g: 24, kcal: 520 } });
+    const hundred = analyze([labelled({ per_100: col(450, 60, 6, 20) })]).items[0]!;
+    expect(hundred).toMatchObject({ estimated_grams: 100, nutrition: { kcal: 450 } });
+    expect(hundred.label!.options[0]).toMatchObject({ kind: 'hundred', name: '100g' });
+    const both = analyze([labelled({ total_grams: 80, per_100: col(450, 60, 6, 20) })]).items[0]!;
+    expect(both).toMatchObject({ estimated_grams: 80, nutrition: { carbs_g: 48, protein_g: 4.8, fat_g: 16, kcal: 360 } });
   });
 
-  it('1회 분량 열만 있으면 총 내용량도 그 값으로 환산한다 (적힌 값은 아니다)', () => {
-    const r = resolveLabel({ serving_name: '1회 제공량', serving_grams: 30, total_grams: 300, per_serving: { kcal: 150, carbs_g: 19, protein_g: 2, fat_g: 7 }, per_total: null, per_100: null })!;
-    expect(r.view.options[1]).toEqual({ kind: 'total', name: '총 내용량', grams: 300, per_100g: { carbs: 63.3, protein: 6.7, fat: 23.3, kcal: 500 }, printed: null });
+  it('숫자가 서로 맞지 않는 표: 경고 문구도, 낮은 정확도도 없이 적힌 값이 채워진다 (다시 확인할 대상이라는 기록만 남는다)', () => {
+    const [it] = analyze([labelled({ serving_name: '1봉지', serving_grams: 50, per_serving: col(300, 10, 2, 1) })]).items;
+    expect(it).toMatchObject({ estimated_grams: 50, grams_confidence: 'high', note: null, nutrition: { carbs_g: 10, protein_g: 2, fat_g: 1, kcal: 300 }, verify: 'unresolved' });
+    expect(JSON.stringify(it)).not.toMatch(/맞지 않|확인해|consistent/);
   });
 
-  it('잘못 읽은 표는 알아챈다: 열량이 탄단지와 맞지 않거나, 1봉지 × 개수가 총 내용량과 맞지 않으면 확인을 부탁한다', () => {
-    // 지방 2.6 을 26 으로 읽음 → 1봉지 18.5g 에 영양소가 42g: 그 열은 쓰지 않고 총 내용량 열로 계산한다
-    const misread = resolveLabel({ ...RAW, per_serving: { kcal: 85, carbs_g: 14, protein_g: 2, fat_g: 26 } })!;
-    expect(misread.view.consistent).toBe(false);
-    expect(misread.view.options[0]).toMatchObject({ kind: 'serving', per_100g: { carbs: 73, protein: 9.5, fat: 14.9 }, printed: null });
-
-    // % 값(4%)을 탄수화물로 읽음 → 4 × 4봉지 ≠ 54
-    const pct = resolveLabel({ ...RAW, per_serving: { kcal: 85, carbs_g: 4, protein_g: 2, fat_g: 2.6 } })!;
-    expect(pct.view.consistent).toBe(false);
-
-    const v = validateFoodAnalysis(item({ ...RAW, per_serving: { kcal: 85, carbs_g: 4, protein_g: 2, fat_g: 2.6 } }));
-    expect(v.ok && v.value.items[0]).toMatchObject({ grams_confidence: 'low', note: '표의 숫자가 서로 맞지 않아요. 표와 비교해 확인해 주세요.' });
+  it('표가 있는 술(캔 뒷면): 표기 열량에 알코올이 이미 들어 있다 → 도수로 열량을 더하지 않는다', () => {
+    const [it] = analyze([labelled({ total_grams: 500, per_total: col(225, 16, 2, 0) }, { name: '캔맥주', category: '음료', alcohol_abv: 4.5 })]).items;
+    expect(it).toMatchObject({ estimated_grams: 500, note: null });
+    expect(Math.abs(it!.nutrition!.kcal - 225)).toBeLessThanOrEqual(0.5);
   });
 
-  it('표에서 쓸 숫자가 없으면 표로 다루지 않는다 (AI 가 적은 값은 100g 합계 규칙을 그대로 지켜야 한다)', () => {
-    expect(resolveLabel(null)).toBeNull();
-    expect(resolveLabel({ serving_name: '1봉지', serving_grams: 18.5, total_grams: 74, per_serving: null, per_total: null, per_100: null })).toBeNull();
-    const v = validateFoodAnalysis(item(null, { per_100g: { carbs: 60, protein: 30, fat: 20 } }));
-    expect(v).toEqual({ ok: false, reason: 'macro_sum_over_100' });
+  it('표에 쓸 숫자가 없는 항목은 버린다. AI 가 추정값을 적었으면 음식으로 다룬다', () => {
+    expect(analyze([labelled({})]).items).toEqual([]);
+    const guessed = analyze([labelled({}, { name: '초코과자', per_100g: { carbs: 60, protein: 6, fat: 25 }, estimated_grams: 40, reference: '손' })]).items[0]!;
+    expect(guessed).toMatchObject({ from_label: false, amount_unit: 'g', estimated_grams: 40, label: null });
+  });
+
+  it('저장할 때 붙이는 AI 원본은 이름·먹은 양·읽은 숫자·자료·검증 상태뿐이다', () => {
+    const [it] = analyze([labelled({ serving_name: '1개', per_serving: col(70, 9, 1, 3.5) }, { name: '초코파이', note: '메모', per_100g: { carbs: 50, protein: 5.6, fat: 19.4 } })]).items;
+    const raw = slimAiRaw(it!);
+    expect(Object.keys(raw).sort()).toEqual(['estimated_grams', 'food_db', 'label', 'name', 'verify']);
+    expect(raw).toMatchObject({ name: '초코파이', estimated_grams: null, verify: 'ok' });
+  });
+});
+
+describe('열량만 적힌 화면 (메뉴별 칼로리 목록)', () => {
+  const ROWS: Array<[string, number, { carbs: number; protein: number; fat: number }]> = [
+    ['꽃게백짬뽕', 595, { carbs: 9, protein: 4, fat: 2 }],
+    ['동파육만두튀김', 133, { carbs: 25, protein: 8, fat: 12 }],
+    ['콘샐러드', 173, { carbs: 12, protein: 2, fat: 9 }],
+    ['중국식오이무침', 72, { carbs: 6, protein: 1, fat: 3 }],
+    ['단무지', 4, { carbs: 3, protein: 0.2, fat: 0 }],
+  ];
+  const rows = (over: (i: number) => Record<string, unknown> = () => ({})) =>
+    ROWS.map(([name, kcal, ratio], i) => labelled({ per_serving: col(kcal) }, { name, generic_name: name, category: '중식', per_100g: ratio, ...over(i) }));
+
+  it('줄마다 항목 1개: 595 / 133 / 173 / 72 / 4 kcal, 합계 977 kcal. 탄·단·지는 추정 표시', () => {
+    const { items, image_types } = analyze(rows(), { image_type: 'menu_kcal', list_total_kcal: 977 });
+    expect(image_types).toEqual(['menu_kcal']);
+    expect(items.map((i) => [i.name, i.nutrition!.kcal])).toEqual(ROWS.map(([name, kcal]) => [name, kcal]));
+    expect(sum(items.map((i) => i.nutrition!.kcal))).toBe(977);
+    for (const it of items) {
+      expect(it).toMatchObject({ amount_unit: 'serving', serving: { name: '1인분', count: 1 }, macros_estimated: true, verify: 'ok' });
+      // 탄·단·지는 그 음식의 일반적인 비율을 표기 열량에 맞춰 나눈 값이다
+      const { carbs, protein, fat, kcal } = it.serving!.per;
+      expect(Math.abs(carbs * 4 + protein * 4 + fat * 9 - kcal!)).toBeLessThan(1.5);
+    }
+  });
+
+  it('"총 칼로리" 줄은 항목이 아니라 검산용이다: 줄의 합과 다르면 다시 확인할 대상으로 남긴다', () => {
+    const { items } = analyze(rows(), { image_type: 'menu_kcal', list_total_kcal: 1077 });
+    expect(items).toHaveLength(5);
+    expect(items.every((i) => i.verify === 'unresolved')).toBe(true);
+  });
+
+  it('메뉴 목록 + 영양소 상세 2장 (음식 사진 없음): 끼니 합계 977 kcal · 탄 121 · 단 34 · 지 39', () => {
+    const { items } = analyze(rows(), { image_type: 'menu_kcal', image_types: ['menu_kcal', 'nutrition_screen'], list_total_kcal: 977, list_total: col(977, 121, 34, 39) });
+    expect(items).toHaveLength(5);
+    expect(sum(items.map((i) => i.nutrition!.kcal))).toBe(977);
+    expect(sum(items.map((i) => i.nutrition!.carbs_g))).toBe(121);
+    expect(sum(items.map((i) => i.nutrition!.protein_g))).toBe(34);
+    expect(sum(items.map((i) => i.nutrition!.fat_g))).toBe(39);
+  });
+
+  it('모델이 합계를 줄마다 나눠 적어 왔어도(계산한 값) 다시 나눈다: 더하면 적힌 합계와 정확히 같다', () => {
+    // 실제 모델의 답: 121·34·39 를 열량의 몫대로 나눠 줄마다 적었다 → 그대로 더하면 121.3 · 33.9 가 된다
+    const invented = ROWS.map(([name, kcal]) =>
+      labelled({ per_serving: col(kcal, Math.round((kcal / 977) * 1213) / 10, Math.round((kcal / 977) * 339) / 10, Math.round((kcal / 977) * 390) / 10) }, { name, category: '중식' }),
+    );
+    const { items } = analyze(invented, { image_type: 'menu_kcal', image_types: ['menu_kcal', 'nutrition_screen'], list_total_kcal: 977, list_total: col(977, 121, 34, 39) });
+    expect(sum(items.map((i) => i.nutrition!.carbs_g))).toBe(121);
+    expect(sum(items.map((i) => i.nutrition!.protein_g))).toBe(34);
+    expect(sum(items.map((i) => i.nutrition!.fat_g))).toBe(39);
+    expect(sum(items.map((i) => i.nutrition!.kcal))).toBe(977);
+    expect(items.every((i) => i.macros_estimated && i.label!.macros_estimated)).toBe(true);
+  });
+
+  it('다른 세트의 상세 화면이면(열량 합이 다르다) 합계를 섞지 않는다', () => {
+    const { items } = analyze(rows(), { image_type: 'menu_kcal', list_total_kcal: 977, list_total: col(1500, 200, 50, 60) });
+    expect(sum(items.map((i) => i.nutrition!.carbs_g))).not.toBe(200);
+  });
+});
+
+describe('음식 사진 + 영양성분 2장: 무엇을 얼마나 먹었는지는 음식 사진, 숫자는 영양성분', () => {
+  const MATCHED = [
+    labelled({ per_serving: col(595), image: 2 }, { name: '꽃게백짬뽕', generic_name: '짬뽕', category: '중식', estimated_grams: 700, grams_confidence: 'medium', reference: '숟가락', per_100g: { carbs: 9, protein: 4, fat: 2 }, source_image: 1 }),
+    labelled({ per_serving: col(133), image: 2 }, { name: '동파육만두튀김', generic_name: '군만두', category: '중식', count: 4, grams_each: 30, estimated_grams: 120, grams_confidence: 'medium', reference: '젓가락', per_100g: { carbs: 25, protein: 8, fat: 12 }, source_image: 1 }),
+    labelled({ per_serving: col(72), image: 2 }, { name: '중국식오이무침', generic_name: '오이무침', category: '중식', estimated_grams: 40, grams_confidence: 'low', reference: null, per_100g: { carbs: 6, protein: 1, fat: 3 }, source_image: 1 }),
+  ];
+
+  it('사진에 있는 3개만: 꽃게백짬뽕 595 / 동파육만두튀김 133 / 중국식오이무침 72, 합계 800 kcal. 먹은 양은 사진에서 추정한 g', () => {
+    const { items } = analyze(MATCHED, { image_type: 'food', image_types: ['food', 'menu_kcal'], list_total_kcal: 977 });
+    expect(items.map((i) => i.name)).toEqual(['꽃게백짬뽕', '동파육만두튀김', '중국식오이무침']);
+    expect(items.map((i) => [i.amount_unit, i.estimated_grams])).toEqual([['g', 700], ['g', 120], ['g', 40]]);
+    // 100g당 값을 0.1 단위로 담기 때문에 표기 값과 조금 어긋날 수 있다
+    const want = [595, 133, 72];
+    items.forEach((it, i) => {
+      expect(Math.abs(it.nutrition!.kcal - want[i]!)).toBeLessThanOrEqual(0.5);
+      expect(isValidPer100(it.per_100g)).toBe(true);
+      expect(it.from_label).toBe(true);
+    });
+    expect(Math.abs(sum(items.map((i) => i.nutrition!.kcal)) - 800)).toBeLessThanOrEqual(1);
+    // 목록의 합계(977)는 사진에 없는 음식의 몫이 들어 있다 → 검산에 쓰지 않는다
+    expect(items.every((i) => i.verify === 'ok')).toBe(true);
+  });
+
+  it('추정한 g 이 너무 작으면 100g당 값이 담기는 최소 g 으로 올리고 정확도를 낮춘다', () => {
+    const [it] = analyze([labelled({ per_serving: col(600, 80, 25, 15) }, { name: '덮밥', estimated_grams: 20, grams_confidence: 'high', reference: '숟가락' })], { image_type: 'food', image_types: ['food', 'nutrition_screen'] }).items;
+    expect(it!.amount_unit).toBe('g');
+    expect(it!.estimated_grams!).toBeGreaterThan(114);
+    expect(it!.grams_confidence).toBe('low');
+    expect(isValidPer100(it!.per_100g)).toBe(true);
+    expect(Math.abs(it!.nutrition!.kcal - 600)).toBeLessThanOrEqual(1);
+  });
+
+  it('음식 사진: 개수로 센 음식은 개수 × 1개의 무게, 크기의 기준이 없으면 정확도는 낮음', () => {
+    const food = { ...ITEM_BASE, from_label: false, label: null, category: '중식', per_100g: { carbs: 25, protein: 8, fat: 12 } };
+    const { items } = analyze(
+      [
+        { ...food, name: '군만두', count: 4, grams_each: 30, estimated_grams: 200, grams_confidence: 'high', reference: '젓가락' },
+        { ...food, name: '오이무침', estimated_grams: 40, grams_confidence: 'high', reference: null },
+      ],
+      { image_type: 'food' },
+    );
+    expect(items[0]).toMatchObject({ estimated_grams: 120, grams_confidence: 'high' });
+    expect(items[1]).toMatchObject({ estimated_grams: 40, grams_confidence: 'low' });
   });
 });
 

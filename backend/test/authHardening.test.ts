@@ -30,7 +30,7 @@ describe('계정 잠금: 남이 잠가 두어도 주인은 메일로 받은 임�
   it('틀린 비밀번호 5번이면 잠기고, 잠긴 동안에는 맞는 비밀번호도 거부되지만 임시 비밀번호는 통한다', async () => {
     const victim = await app.signup('피해자');
     for (let i = 0; i < 5; i++) expect((await login(victim.email, `wrong-password-${i}`)).status).toBe(i < 4 ? 401 : 423);
-    const locked = await login(victim.email, 'password1234');
+    const locked = await login(victim.email, 'maple-river-4821');
     expect(locked.status).toBe(423);
     expect(locked.body.error.code).toBe('ACCOUNT_LOCKED');
 
@@ -61,7 +61,7 @@ describe('계정 잠금: 남이 잠가 두어도 주인은 메일로 받은 임�
 });
 
 describe('이메일: 정규화한 뒤에 형식을 검사한다', () => {
-  const signup = (email: string) => app.call('POST', '/auth/signup', { body: { email, password: 'password1234', nickname: '테스터' } });
+  const signup = (email: string) => app.call('POST', '/auth/signup', { body: { email, password: 'maple-river-4821', nickname: '테스터' } });
 
   it('전각 문자로 쉼표·@ 를 숨겨 받는 사람을 여러 명으로 만들 수 없다', async () => {
     for (const bad of ['victim＠example.com，attacker@evil.example', 'a@x.com,b@y.com', 'a@x.com;b@y.com', '"a b"@x.com', 'a@x.com <b@y.com>', 'no-at-sign.example']) {
@@ -77,7 +77,7 @@ describe('이메일: 정규화한 뒤에 형식을 검사한다', () => {
     const r = await signup(`Ｎormal-${tag}＠Example.COM`);
     expect(r.status).toBe(201);
     expect(r.body.user.email).toBe(`normal-${tag}@example.com`);
-    expect((await login(`normal-${tag}@example.com`, 'password1234')).status).toBe(200);
+    expect((await login(`normal-${tag}@example.com`, 'maple-river-4821')).status).toBe(200);
   });
 });
 
@@ -91,7 +91,7 @@ describe('회원 탈퇴: 비밀번호를 확인하는 요청은 횟수를 제한
     expect(statuses.at(-1)).toBe(429);
     expect(statuses.filter((x) => x === 400).length).toBeGreaterThanOrEqual(5);
     expect(statuses.every((x) => x === 400 || x === 429)).toBe(true);
-    const blocked = await u.del('/me', { password: 'password1234' });
+    const blocked = await u.del('/me', { password: 'maple-river-4821' });
     expect(blocked.status).toBe(429);
     // 계정은 그대로다
     expect((await u.get('/me')).status).toBe(200);
@@ -124,7 +124,7 @@ describe('세션: 재사용 탐지와 수명 상한', () => {
 
   it('폐기된 refresh token 이 다시 쓰이면, 그 계정으로 이미 발급된 access token 도 바로 무효가 된다', async () => {
     const tag = Date.now().toString(36);
-    const signed = await raw('/auth/signup', { method: 'POST', body: JSON.stringify({ email: `reuse-${tag}@example.com`, password: 'password1234', nickname: '재사용' }) });
+    const signed = await raw('/auth/signup', { method: 'POST', body: JSON.stringify({ email: `reuse-${tag}@example.com`, password: 'maple-river-4821', nickname: '재사용' }) });
     const first = cookieOf(signed);
     // 정상 갱신 → 훔친 쪽이 가진 것과 같은 상황: 예전 쿠키(first)는 폐기됐다
     const rotated = await raw('/auth/refresh', { method: 'POST', headers: { cookie: first } });

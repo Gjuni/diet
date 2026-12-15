@@ -34,13 +34,17 @@ const DB = new FoodDb([
 const item = (name: string, over: Partial<AnalyzedItem> = {}): AnalyzedItem => ({
   name,
   category: '한식',
+  amount_unit: 'g',
   estimated_grams: 300,
   grams_confidence: 'medium',
   per_100g: { carbs: 33, protein: 6, fat: 4 }, // AI 가 추정한 값
+  serving: null,
+  macros_estimated: false,
   note: null,
   from_label: false,
   label: null,
   db: null,
+  verify: null,
   nutrition: { carbs_g: 99, protein_g: 18, fat_g: 12, kcal: 576 },
   ai_raw: { name },
   ...over,
@@ -111,7 +115,7 @@ describe('사진 분석: 100g당 값을 자료에서 찾아 넣는다', () => {
     expect(body.systemInstruction.parts[0].text).toContain('식품 영양성분 자료의 이름');
     expect(body.generationConfig.temperature).toBe(0);
     const sent = JSON.parse(body.contents[0].parts[0].text);
-    expect(sent.items[0]).toEqual({ i: 0, name: '불고기', category: '한식', note: null, candidates: [{ k: 0, name: '소불고기', group: '구이류' }, { k: 1, name: '오리불고기', group: '구이류' }] });
+    expect(sent.items[0]).toEqual({ i: 0, name: '불고기', generic_name: null, category: '한식', note: null, candidates: [{ k: 0, name: '소불고기', group: '구이류' }, { k: 1, name: '오리불고기', group: '구이류' }] });
     expect(JSON.stringify(sent)).not.toContain('kcal');
   });
 
@@ -138,7 +142,7 @@ describe('사진 분석: 100g당 값을 자료에서 찾아 넣는다', () => {
     expect(validateFoodAnalysis(analysis).ok).toBe(true);
     let n = 0;
     const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks(n++ === 0 ? analysis : { picks: [{ i: 1, k: 0 }] }), init.signal));
-    const run = await runFoodAnalysis(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), 'image/jpeg', { pool: new GeminiKeyPool(['k1']), fetchImpl, tuning, foodDb: DB });
+    const run = await runFoodAnalysis([{ data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), mimeType: 'image/jpeg' }], { pool: new GeminiKeyPool(['k1']), fetchImpl, tuning, foodDb: DB });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(run.errorCode).toBeNull();
     expect(run.attempts).toBe(2);
@@ -146,5 +150,80 @@ describe('사진 분석: 100g당 값을 자료에서 찾아 넣는다', () => {
       ['돌솥비빔밥', '돌솥 비빔밥', 101, 454.5],
       ['불고기', '소불고기', 170, 255],
     ]);
+  });
+});
+
+describe('먹은 양: 자료의 1인분을 사전값으로 쓴다', () => {
+  const fill = async (it: AnalyzedItem) => (await fillFromFoodDb([it], DB, {}, 0, usage()))[0]!;
+
+  it('사진에서 본 양이 1인분의 0.4~2배 안이면 그대로, 벗어나면 1인분 쪽으로 당기고 정확도를 낮춘다', async () => {
+    expect(await fill(item('김밥', { estimated_grams: 300, grams_confidence: 'high' }))).toMatchObject({ estimated_grams: 300, grams_confidence: 'high' });
+    // 1인분 230g: 2,000g 은 말이 안 된다 → 460g (2배)
+    expect(await fill(item('김밥', { estimated_grams: 2000, grams_confidence: 'high' }))).toMatchObject({ estimated_grams: 460, grams_confidence: 'low', nutrition: { kcal: 644 } });
+    // 30g 도 → 92g (0.4배)
+    expect(await fill(item('김밥', { estimated_grams: 30, grams_confidence: 'medium' }))).toMatchObject({ estimated_grams: 92, grams_confidence: 'low' });
+  });
+
+  it('먹은 양을 추정하지 못했으면 자료의 1인분, 자료에도 없으면 그 종류의 일반적인 1인분 (빈칸으로 두지 않는다)', async () => {
+    expect(await fill(item('김밥', { estimated_grams: null, nutrition: null }))).toMatchObject({ estimated_grams: 230, grams_confidence: 'low', nutrition: { kcal: 322 } });
+    expect(await fill(item('달걀말이', { estimated_grams: null, nutrition: null }))).toMatchObject({ estimated_grams: 300, grams_confidence: 'low' });
+    const unknown = await fill(item('처음 보는 음식', { category: '디저트/간식', estimated_grams: null, nutrition: null }));
+    expect(unknown).toMatchObject({ estimated_grams: 80, grams_confidence: 'low', db: null });
+    expect(unknown.nutrition).not.toBeNull();
+  });
+
+  it('보이는 이름이 자료에 없으면 흔한 이름으로 찾는다 (이름은 보이는 대로 둔다)', async () => {
+    const r = await fill(item('꽃게백김밥', { ai_raw: { name: '꽃게백김밥', generic_name: '김밥' } }));
+    expect(r).toMatchObject({ name: '꽃게백김밥', db: { name: '김밥', matched: 'name' }, per_100g: { kcal: 140 } });
+  });
+});
+
+describe('메뉴 목록 + 영양소 상세: 자료를 찾은 뒤에도 더하면 적힌 합계와 같다', () => {
+  beforeEach(() => __resetGeminiStateForTests());
+  it('자료에서 찾은 음식은 그 비율을 몫으로 삼아 다시 나눈다 (합계 300 kcal · 탄 40 · 단 10 · 지 11)', async () => {
+    const row = (name: string, kcal: number) => ({
+      from_label: true,
+      label: { serving_name: null, serving_grams: null, total_grams: null, per_serving: { kcal, carbs_g: null, protein_g: null, fat_g: null }, per_total: null, per_100: null, check: null, legible: true, bbox: [0, 0, 1, 1] },
+      name, generic_name: name, category: '분식', count: null, grams_each: null, estimated_grams: null, grams_confidence: 'high', reference: null, per_100g: { carbs: 20, protein: 5, fat: 5 },
+    });
+    const analysis = { image_type: 'menu_kcal', image_types: ['menu_kcal', 'nutrition_screen'], is_food: true, list_total_kcal: 300, list_total: { kcal: 300, carbs_g: 40, protein_g: 10, fat_g: 11 }, items: [row('김밥', 200), row('처음 보는 반찬', 100)] };
+    const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks(analysis), init.signal));
+    const run = await runFoodAnalysis([{ data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1]), mimeType: 'image/jpeg' }, { data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 2]), mimeType: 'image/jpeg' }], {
+      pool: new GeminiKeyPool(['k1']), fetchImpl, tuning: { stallTimeoutMs: 1000, hedgeAfterMs: 0, minAttemptMs: 10, acquireWaitMs: 100 }, foodDb: DB,
+    });
+    const items = run.result!.items;
+    expect(items[0]!.db?.name).toBe('김밥');
+    const total = (k: 'carbs_g' | 'protein_g' | 'fat_g' | 'kcal') => Math.round(items.reduce((s, i) => s + i.nutrition![k], 0) * 10) / 10;
+    expect([total('kcal'), total('carbs_g'), total('protein_g'), total('fat_g')]).toEqual([300, 40, 10, 11]);
+    expect(items.every((i) => i.macros_estimated)).toBe(true);
+  });
+});
+
+describe('열량만 적힌 줄: 탄·단·지는 자료의 비율을 표기 열량에 맞춰 나눈다', () => {
+  it('열량은 적힌 값 그대로, 탄·단·지는 자료의 비율, 추정 표시는 남는다', async () => {
+    const v = validateFoodAnalysis({
+      image_type: 'menu_kcal',
+      is_food: true,
+      list_total_kcal: null,
+      items: [
+        {
+          from_label: true,
+          label: { serving_name: null, serving_grams: null, total_grams: null, per_serving: { kcal: 300, carbs_g: null, protein_g: null, fat_g: null }, per_total: null, per_100: null, check: null, legible: true, bbox: [0, 0, 1, 1] },
+          name: '김밥', generic_name: '김밥', category: '분식', count: null, grams_each: null, estimated_grams: null, grams_confidence: 'high', reference: null,
+          per_100g: { carbs: 50, protein: 1, fat: 1 }, // AI 가 적은 비율
+        },
+      ],
+    });
+    if (!v.ok) throw new Error(v.reason);
+    const [r] = await fillFromFoodDb(v.value.items, DB, {}, 0, usage());
+    // 자료의 김밥 100g: 탄 20 · 단 4.8 · 지 4.6 → 4·4·9 로 140.6kcal → 300kcal 이면 2.134배
+    expect(r).toMatchObject({
+      amount_unit: 'serving',
+      macros_estimated: true,
+      from_label: true,
+      db: { name: '김밥', matched: 'name' },
+      serving: { name: '1인분', count: 1, per: { carbs: 42.7, protein: 10.2, fat: 9.8, kcal: 300 } },
+      nutrition: { kcal: 300 },
+    });
   });
 });

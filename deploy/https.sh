@@ -97,6 +97,8 @@ if ! grep -q 'listen 443' "$OLD" && [ ! -f "$KEEP" ]; then
 fi
 sudo mkdir -p "$NGINX_ETC/snippets"
 sudo cp "$ROOT/deploy/nginx/jjanfit-security-headers.conf" "$NGINX_ETC/snippets/jjanfit-security-headers.conf"
+# 관리자 API 에 닿을 수 있는 IP 목록: 없으면 빈 파일(제한 없음)로 만든다. 이미 적어 둔 것은 건드리지 않는다
+[ -f "$NGINX_ETC/snippets/jjanfit-admin-allow.conf" ] || echo "# 관리자 API(/api/admin/)에 닿을 수 있는 IP. 예:  allow 203.0.113.10;  deny all;   (비워 두면 제한 없음)" | sudo tee "$NGINX_ETC/snippets/jjanfit-admin-allow.conf" >/dev/null
 sudo cp "$NEW" "$REAL"
 if sudo nginx -t; then
   sudo systemctl reload nginx

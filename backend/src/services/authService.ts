@@ -53,10 +53,11 @@ export interface SessionTokens {
 }
 
 /** 가입 결과: 바로 로그인되거나, 승인 대기 상태로 만들어진다 */
-export type SignupResult = { kind: 'session'; session: SessionTokens } | { kind: 'approval_required'; user: PublicUser };
+export type SignupResult = { kind: 'session'; session: SessionTokens } | { kind: 'approval_required' };
 
 export type LoginResult =
-  | { kind: 'session'; session: SessionTokens }
+  /** weakPassword: 로그인은 됐지만 지금의 비밀번호 정책에 맞지 않는다 → 바꾸라고 안내한다 */
+  | { kind: 'session'; session: SessionTokens; weakPassword: boolean }
   | { kind: 'password_change_required'; passwordChangeToken: string; user: PublicUser };
 
 export type PasswordChangeAuth =
@@ -85,7 +86,7 @@ const accountLocked = (until: Date, now: Date) =>
   new HttpError(
     423,
     'ACCOUNT_LOCKED',
-    `로그인에 ${config.login.maxFailures}회 연속 실패해 계정이 잠겼습니다. ${Math.max(
+    `로그인에 ${config.login.maxFailures}회 연속 실패했습니다. ${Math.max(
       1,
       Math.ceil((until.getTime() - now.getTime()) / 60000),
     )}분 후 다시 시도해 주세요.`,
@@ -97,10 +98,14 @@ function isUniqueViolation(err: unknown, constraint: string): boolean {
   return e?.code === '23505' && e.constraint === constraint;
 }
 
-function assertPasswordPolicy(password: string) {
-  const msg = passwordPolicyError(password);
+function assertPasswordPolicy(password: string, ctx?: { email?: string; nickname?: string }) {
+  const msg = passwordPolicyError(password, ctx);
   if (msg) throw badRequest(msg, 'WEAK_PASSWORD');
 }
+
+/** 계정 전체로 실패가 이보다 많으면(1시간) 잠그지는 않고 응답만 늦춘다. 테스트에서는 sleep 을 바꿔 끼운다 */
+const THROTTLE_AFTER_FAILURES = 30;
+export const loginThrottle = { sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)) };
 
 async function createSession(db: Db, user: UserRow, client: ClientInfo): Promise<SessionTokens> {
   // 로그인 상태를 만드는 곳은 여기 하나다 → 승인 대기 계정은 어떤 길로도 들어올 수 없다
@@ -132,10 +137,18 @@ export async function signup(
   client: ClientInfo,
 ): Promise<SignupResult> {
   const email = normalizeEmail(input.email);
-  assertPasswordPolicy(input.password);
-  const pw = await hashPassword(input.password, config.passwordIterations);
+  assertPasswordPolicy(input.password, { email, nickname: input.nickname });
   // 승인이 필요하면 "승인 대기"로 만든다. 관리자가 관리자 화면에서 활성으로 바꾸면 로그인할 수 있다
   const pending = config.signupRequiresApproval;
+  if (pending) {
+    // 이메일 소유를 확인하지 않으므로 아무 주소로나 대기 계정을 만들 수 있다 → 쌓인 수에 상한을 둔다
+    const waiting = await queryOne<{ n: number }>(pool, `SELECT count(*)::int AS n FROM users WHERE status = 'pending' AND deleted_at IS NULL`);
+    if ((waiting?.n ?? 0) >= config.signupPendingLimit) {
+      console.warn(`[signup] 승인 대기 계정이 ${waiting?.n}개 → 가입을 받지 않습니다 (관리자 화면에서 승인하거나 지워 주세요).`);
+      throw new HttpError(503, 'SIGNUP_PAUSED', '지금은 가입을 받을 수 없어요. 잠시 후 다시 시도해 주세요.');
+    }
+  }
+  const pw = await hashPassword(input.password, config.passwordIterations);
   try {
     return await withTransaction(async (db): Promise<SignupResult> => {
       const user = await queryOne<UserRow>(
@@ -144,19 +157,24 @@ export async function signup(
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
         [email, pw.hash, pw.salt, pw.algo, pw.iterations, input.nickname.trim(), pending ? 'pending' : 'active'],
       );
+      // 승인 대기 계정에는 아직 아무것도 만들지 않는다. 기본 카테고리는 승인할 때 만든다 (adminService.approveUser)
+      if (pending) return { kind: 'approval_required' };
       // 가계부·운동 기본 카테고리 (가입과 같은 트랜잭션)
       await seedUserDefaults(db, user!.id);
-      if (pending) return { kind: 'approval_required', user: toPublic(user!) };
       return { kind: 'session', session: await createSession(db, user!, client) };
     });
   } catch (err) {
-    if (isUniqueViolation(err, 'users_email_key')) throw conflict('이미 가입된 이메일입니다.', 'EMAIL_TAKEN');
+    if (isUniqueViolation(err, 'users_email_key')) {
+      // 승인 방식에서는 이미 있는 이메일이어도 같은 답을 한다 → 가입 응답으로 그 이메일의 가입 여부를 알 수 없다
+      if (pending) return { kind: 'approval_required' };
+      throw conflict('이미 가입된 이메일입니다.', 'EMAIL_TAKEN');
+    }
     throw err;
   }
 }
 
 // -----------------------------------------------------------------------------
-// 로그인 (5회 연속 실패 시 15분 잠금)
+// 로그인 (같은 곳에서 5회 연속 실패하면 그 접속 IP 만 15분 잠금)
 // -----------------------------------------------------------------------------
 export async function login(input: { email: string; password: string }, client: ClientInfo): Promise<LoginResult> {
   const email = normalizeEmail(input.email);
@@ -167,16 +185,34 @@ export async function login(input: { email: string; password: string }, client: 
     throw invalidCredentials();
   }
 
-  // 시도 횟수를 "먼저" 원자적으로 올린다 → 병렬 요청으로 잠금을 우회할 수 없다.
+  /**
+   * 실패 횟수는 (계정, 접속 IP) 별로 센다: 잠금은 틀린 쪽의 IP 에만 걸린다.
+   * 계정 단위로 잠그면 이메일만 아는 사람이 15분마다 5번 틀려서 남의 계정을 계속 잠가 둘 수 있다.
+   */
+  const ip = (client.ip ?? '').slice(0, 64);
+  const windowStart = new Date(now.getTime() - config.login.lockMinutes * 60_000);
+
+  // 계정 전체로 실패가 아주 많으면(여러 IP 에서 대입) 잠그지 않고 응답을 늦춘다
+  const total = await queryOne<{ n: number }>(pool, `SELECT coalesce(sum(count), 0)::int AS n FROM login_failures WHERE user_id = $1 AND window_start > $2`, [
+    user.id,
+    new Date(now.getTime() - 3_600_000),
+  ]);
+  const over = (total?.n ?? 0) - THROTTLE_AFTER_FAILURES;
+  if (over > 0) await loginThrottle.sleep(Math.min(5_000, over * 250));
+
+  // 시도 횟수를 "먼저" 원자적으로 올린다 → 병렬 요청으로 잠금을 우회할 수 없다. 잠겨 있으면 행이 돌아오지 않는다.
   const attempt = await queryOne<{ failed_login_count: number }>(
     pool,
-    `UPDATE users SET failed_login_count = failed_login_count + 1
-      WHERE id = $1 AND (locked_until IS NULL OR locked_until <= $2)
-      RETURNING failed_login_count`,
-    [user.id, now],
+    `INSERT INTO login_failures (user_id, ip, count, window_start) VALUES ($1, $2, 1, $3)
+     ON CONFLICT (user_id, ip) DO UPDATE
+        SET count = CASE WHEN login_failures.window_start <= $4 THEN 1 ELSE login_failures.count + 1 END,
+            window_start = CASE WHEN login_failures.window_start <= $4 THEN $3 ELSE login_failures.window_start END,
+            locked_until = NULL
+      WHERE login_failures.locked_until IS NULL OR login_failures.locked_until <= $3
+     RETURNING count AS failed_login_count`,
+    [user.id, ip, now, windowStart],
   );
-  const clearFailures = (db: Db) =>
-    query(db, `UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE id = $1`, [user.id]);
+  const clearFailures = (db: Db) => query(db, `DELETE FROM login_failures WHERE user_id = $1 AND ip = $2`, [user.id, ip]);
 
   /**
    * 메일로 받은 임시 비밀번호(30분, 1회용)가 맞으면 비밀번호 변경 전용 토큰을 준다.
@@ -205,12 +241,13 @@ export async function login(input: { email: string; password: string }, client: 
   if (!attempt) {
     const viaTemp = await tryTempPassword();
     if (viaTemp) return viaTemp;
-    throw accountLocked(user.locked_until ?? now, now);
+    const locked = await queryOne<{ locked_until: Date | null }>(pool, `SELECT locked_until FROM login_failures WHERE user_id = $1 AND ip = $2`, [user.id, ip]);
+    throw accountLocked(locked?.locked_until ?? now, now);
   }
 
   const lockAccount = async () => {
     const until = new Date(now.getTime() + config.login.lockMinutes * 60_000);
-    await query(pool, `UPDATE users SET failed_login_count = 0, locked_until = $2 WHERE id = $1`, [user.id, until]);
+    await query(pool, `UPDATE login_failures SET locked_until = $3 WHERE user_id = $1 AND ip = $2`, [user.id, ip, until]);
     return accountLocked(until, now);
   };
   if (attempt.failed_login_count > config.login.maxFailures) {
@@ -247,7 +284,9 @@ export async function login(input: { email: string; password: string }, client: 
       );
       return createSession(db, user, client);
     });
-    return { kind: 'session', session };
+    // 정책을 강화하기 전에 만든 비밀번호일 수 있다 → 들어온 뒤에 바꾸라고 안내한다 (막지는 않는다)
+    const weakPassword = passwordPolicyError(input.password, { email: user.email, nickname: user.nickname }) !== null;
+    return { kind: 'session', session, weakPassword };
   }
 
   // 2) 임시 비밀번호 (기존 비밀번호와 별개로 유효, 30분, 1회용)
@@ -400,10 +439,10 @@ export async function changePassword(
   input: { currentPassword?: string; newPassword: string },
   client: ClientInfo,
 ): Promise<SessionTokens> {
-  assertPasswordPolicy(input.newPassword);
   const now = clock.now();
   const user = await queryOne<UserRow>(pool, `SELECT * FROM users WHERE id = $1 AND deleted_at IS NULL`, [auth.userId]);
   if (!user) throw unauthorized();
+  assertPasswordPolicy(input.newPassword, { email: user.email, nickname: user.nickname });
 
   if (auth.kind === 'session') {
     if (!input.currentPassword) throw badRequest('현재 비밀번호를 입력해 주세요.');
@@ -445,6 +484,7 @@ export async function changePassword(
         WHERE id = $1 RETURNING *`,
       [user.id, pw.hash, pw.salt, pw.algo, pw.iterations],
     );
+    await query(db, `DELETE FROM login_failures WHERE user_id = $1`, [user.id]);
     // 기존 refresh token 전부 폐기 → 이 요청 기기에만 새 세션 발급
     await pgRefreshTokenRepo(db).revokeAllForUser(user.id, 'password_changed', now);
     return createSession(db, updated!, client);

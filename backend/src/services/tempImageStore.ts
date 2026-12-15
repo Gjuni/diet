@@ -11,7 +11,11 @@ import path from 'node:path';
  *  - 파기(purge): 파일을 0으로 덮어쓰고 삭제 + 키를 0으로 지우고 버린다 (crypto-shredding).
  *    SSD/저널링 파일시스템에서 덮어쓰기가 보장되지 않아도, 키가 사라지면 남은 암호문은 쓸모가 없다.
  *  - 프로세스가 죽으면 키가 사라지므로, 재시작 시 남은 파일은 오래된 것부터 정리한다.
+ *  - 작업 하나에 사진이 여러 장(최대 2장)일 수 있다: index 로 구분하고, 파기는 작업 단위로 한다.
  */
+
+/** 작업 하나가 가질 수 있는 사진 수 */
+export const MAX_IMAGES_PER_JOB = 2;
 
 interface Entry {
   file: string;
@@ -37,38 +41,43 @@ export class TempImageStore {
     return this.dir;
   }
 
+  private keyOf(id: string, index: number): string {
+    return index === 0 ? id : `${id}#${index}`;
+  }
+
   has(id: string): boolean {
     return this.entries.has(id);
   }
 
-  private fileFor(id: string): string {
+  private fileFor(id: string, index = 0): string {
     if (!/^[0-9a-f-]{36}$/i.test(id)) throw new Error('invalid id');
-    return path.join(this.dir, `${id}.bin`);
+    if (!Number.isInteger(index) || index < 0 || index >= MAX_IMAGES_PER_JOB) throw new Error('invalid index');
+    return path.join(this.dir, index === 0 ? `${id}.bin` : `${id}.${index}.bin`);
   }
 
-  async put(id: string, image: Buffer): Promise<void> {
+  async put(id: string, image: Buffer, index = 0): Promise<void> {
     await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
     const key = crypto.randomBytes(32);
     const iv = crypto.randomBytes(12);
     const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
     const encrypted = Buffer.concat([cipher.update(image), cipher.final()]);
     const tag = cipher.getAuthTag();
-    const file = this.fileFor(id);
+    const file = this.fileFor(id, index);
     await fs.writeFile(file, encrypted, { mode: 0o600, flag: 'wx' });
-    this.entries.set(id, { file, key, iv, tag, size: encrypted.length, storedAt: Date.now() });
+    this.entries.set(this.keyOf(id, index), { file, key, iv, tag, size: encrypted.length, storedAt: Date.now() });
   }
 
   /** 보관 시간(TTL)을 넘긴 이미지를 DB 상태와 무관하게 강제로 파기 (절대 TTL 보장) */
   async purgeOlderThan(maxAgeMs: number): Promise<string[]> {
     const now = Date.now();
-    const old = [...this.entries.entries()].filter(([, e]) => now - e.storedAt > maxAgeMs).map(([id]) => id);
+    const old = [...new Set([...this.entries.entries()].filter(([, e]) => now - e.storedAt > maxAgeMs).map(([key]) => key.split('#')[0]!))];
     await Promise.all(old.map((id) => this.purge(id)));
     return old;
   }
 
   /** 복호화한 이미지 (사용 후 호출자가 fill(0) 으로 지운다) */
-  async read(id: string): Promise<Buffer | null> {
-    const e = this.entries.get(id);
+  async read(id: string, index = 0): Promise<Buffer | null> {
+    const e = this.entries.get(this.keyOf(id, index));
     if (!e) return null;
     const encrypted = await fs.readFile(e.file);
     const decipher = crypto.createDecipheriv('aes-256-gcm', e.key, e.iv);
@@ -76,10 +85,14 @@ export class TempImageStore {
     return Buffer.concat([decipher.update(encrypted), decipher.final()]);
   }
 
-  /** 파기: 키 폐기 + 파일 덮어쓰기 후 삭제. 여러 번 호출해도 안전하다. */
+  /** 파기: 그 작업의 사진을 모두 지운다 (키 폐기 + 파일 덮어쓰기 후 삭제). 여러 번 호출해도 안전하다. */
   async purge(id: string): Promise<void> {
-    const e = this.entries.get(id);
-    this.entries.delete(id);
+    for (let i = 0; i < MAX_IMAGES_PER_JOB; i++) await this.purgeOne(this.keyOf(id, i));
+  }
+
+  private async purgeOne(key: string): Promise<void> {
+    const e = this.entries.get(key);
+    this.entries.delete(key);
     if (!e) return;
     e.key.fill(0);
     e.iv.fill(0);
@@ -98,7 +111,7 @@ export class TempImageStore {
   }
 
   async purgeAll(): Promise<void> {
-    await Promise.all([...this.entries.keys()].map((id) => this.purge(id)));
+    await Promise.all([...this.entries.keys()].map((key) => this.purgeOne(key)));
   }
 
   /**

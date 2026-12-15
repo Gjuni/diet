@@ -4,17 +4,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from '../config.js';
 import { pool, query, queryOne, withTransaction } from '../db.js';
-import { HttpError, notFound, unauthorized } from '../lib/errors.js';
+import { apiNotFound, badRequest, notFound } from '../lib/errors.js';
 import { parseStoredPassword, verifyPassword, type StoredPassword } from '../lib/password.js';
 import { addDays, clock, todayKst } from '../lib/time.js';
 import { signAdminToken } from '../lib/tokens.js';
+import { verifyTotp } from '../lib/totp.js';
 import { closeAccount, purgeUserRecords } from './authService.js';
 import { seedUserDefaults } from './defaults.js';
 import { keyFingerprint, quotaDayKey } from './geminiKeyPool.js';
+import { getLabelVerifier } from './verifyLabel.js';
 
 /**
  * 관리자 (/admin)
  *  - 관리자 계정은 DB 에 없다. 이메일과 비밀번호 해시를 환경변수(ADMIN_EMAIL, ADMIN_PASSWORD_HASH)로만 둔다.
+ *  - 로그인에 실패하면(틀린 값, 잠김, 토큰 없음) 없는 주소와 똑같이 404 로 답한다 → 관리자 기능이 있다는 것을 밖에서 알 수 없다.
+ *  - ADMIN_TOTP_SECRET 을 넣으면 인증 앱의 6자리 코드도 있어야 한다 (2단계 인증).
  *  - 로그인하면 관리자 전용 토큰(1시간)을 준다. 일반 계정의 토큰과 키가 달라 서로 바꿔 쓸 수 없다.
  *  - 볼 수 있는 것: 가입한 계정(활성 / 승인 대기), 서버 여유 공간·메모리·DB 크기, AI 사용량.
  *  - 할 수 있는 것: 가입 승인(활성으로), 계정 삭제(기록까지 모두), 기록만 지우기.
@@ -41,14 +45,29 @@ export function adminAccount(): AdminAccount | null {
   return account;
 }
 
-// 로그인 잠금: 연속으로 5번 틀리면 15분 동안 받지 않는다 (서버를 다시 시작하면 풀린다)
+// 로그인 잠금: 같은 접속 IP 에서 연속으로 5번 틀리면 그 IP 만 15분 동안 받지 않는다 (서버를 다시 시작하면 풀린다).
+// 서버 전체를 하나로 잠그면 누구든 15분마다 5번 틀려서 관리자가 로그인하지 못하게 만들 수 있다.
 const MAX_FAILURES = 5;
 const LOCK_MS = 15 * 60_000;
-const guard = { failures: 0, lockedUntil: 0 };
+const MAX_GUARDS = 1_000;
+const guards = new Map<string, { failures: number; lockedUntil: number }>();
+/** 마지막으로 받은 인증 코드의 시간 칸 (같은 코드를 다시 쓰지 못하게) */
+let lastTotpCounter = 0;
 
 export function __resetAdminGuardForTests() {
-  guard.failures = 0;
-  guard.lockedUntil = 0;
+  guards.clear();
+  lastTotpCounter = 0;
+}
+
+function guardOf(ip: string) {
+  let g = guards.get(ip);
+  if (!g) {
+    // 주소를 바꿔 가며 두드려도 표가 끝없이 커지지 않게, 가장 오래된 것부터 버린다
+    if (guards.size >= MAX_GUARDS) guards.delete(guards.keys().next().value as string);
+    g = { failures: 0, lockedUntil: 0 };
+    guards.set(ip, g);
+  }
+  return g;
 }
 
 const sameText = (a: string, b: string) => {
@@ -57,24 +76,29 @@ const sameText = (a: string, b: string) => {
   return crypto.timingSafeEqual(x, y);
 };
 
-export async function adminLogin(email: string, password: string): Promise<{ token: string; expires_in: number }> {
+export async function adminLogin(email: string, password: string, ip: string | null, code?: string): Promise<{ token: string; expires_in: number }> {
   const admin = adminAccount();
-  if (!admin) throw notFound();
+  if (!admin) throw apiNotFound();
   const now = clock.now().getTime();
-  if (now < guard.lockedUntil) throw new HttpError(423, 'ADMIN_LOCKED', '로그인 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.');
+  const guard = guardOf(ip ?? '');
+  // 잠겨 있을 때도, 틀렸을 때도 답은 같다 (없는 주소와 같은 404)
+  if (now < guard.lockedUntil) throw apiNotFound();
   // 이메일이 틀려도 비밀번호 계산은 한다 → 걸리는 시간으로 이메일이 맞는지 알 수 없다
   const emailOk = sameText(email.trim().toLowerCase(), admin.email);
   const passwordOk = await verifyPassword(password, admin.stored);
-  if (!emailOk || !passwordOk) {
+  const counter = config.admin.totpSecret ? verifyTotp(config.admin.totpSecret, code ?? '', now) : null;
+  const codeOk = !config.admin.totpSecret || (counter !== null && counter > lastTotpCounter);
+  if (!emailOk || !passwordOk || !codeOk) {
     guard.failures += 1;
     if (guard.failures >= MAX_FAILURES) {
       guard.failures = 0;
       guard.lockedUntil = now + LOCK_MS;
-      console.warn('[admin] 로그인 연속 실패 → 15분 잠금');
+      console.warn('[admin] 로그인 연속 실패 → 그 접속 IP 를 15분 잠금');
     }
-    throw unauthorized('이메일 또는 비밀번호가 올바르지 않습니다.', 'INVALID_CREDENTIALS');
+    throw apiNotFound();
   }
-  guard.failures = 0;
+  guards.delete(ip ?? '');
+  if (counter !== null) lastTotpCounter = counter;
   console.info('[admin] 로그인');
   return { token: signAdminToken(admin.fingerprint), expires_in: config.admin.sessionTtlSec };
 }
@@ -105,7 +129,8 @@ export interface AdminUserRow {
 export async function listUsers(): Promise<AdminUserRow[]> {
   return query<AdminUserRow>(
     pool,
-    `SELECT u.id, u.email, u.nickname, u.created_at, u.status, u.locked_until,
+    `SELECT u.id, u.email, u.nickname, u.created_at, u.status,
+            (SELECT max(f.locked_until) FROM login_failures f WHERE f.user_id = u.id AND f.locked_until > now()) AS locked_until,
             (p.user_id IS NOT NULL) AS has_profile,
             (SELECT count(*)::int FROM meals m WHERE m.user_id = u.id) AS meals,
             (SELECT count(*)::int FROM workout_sessions w WHERE w.user_id = u.id) AS workout_sessions,
@@ -135,20 +160,31 @@ async function assertUserExists(userId: string): Promise<void> {
 /** 승인: 승인 대기 계정을 활성으로 바꾼다. 그 뒤로 그 사람은 로그인할 수 있다 */
 export async function approveUser(userId: string): Promise<void> {
   await assertUserExists(userId);
-  await query(pool, `UPDATE users SET status = 'active', approved_at = $2 WHERE id = $1 AND status = 'pending'`, [userId, clock.now()]);
+  await withTransaction(async (db) => {
+    const approved = await queryOne(db, `UPDATE users SET status = 'active', approved_at = $2 WHERE id = $1 AND status = 'pending' RETURNING id`, [userId, clock.now()]);
+    // 가계부·운동 기본 카테고리는 승인할 때 만든다 (승인 대기 계정에는 아무것도 만들어 두지 않는다)
+    if (approved) await seedUserDefaults(db, userId);
+  });
   console.info(`[admin] 가입 승인 user=${userId}`);
 }
 
+/** 지우는 요청에는 대상 계정의 이메일을 함께 적는다: 다른 계정을 잘못 지우는 실수와, 토큰만으로 아무 계정이나 지우는 일을 줄인다 */
+async function assertTargetEmail(userId: string, email: string): Promise<void> {
+  const row = await queryOne<{ email: string }>(pool, `SELECT email FROM users WHERE id = $1 AND deleted_at IS NULL`, [userId]);
+  if (!row) throw notFound('계정을 찾을 수 없습니다.');
+  if (row.email !== email.normalize('NFKC').trim().toLowerCase()) throw badRequest('대상 계정의 이메일이 맞지 않습니다.', 'EMAIL_MISMATCH');
+}
+
 /** 계정 삭제: 그 계정의 기록을 모두 지우고 계정을 닫는다. 되돌릴 수 없다 */
-export async function deleteUser(userId: string): Promise<void> {
-  await assertUserExists(userId);
+export async function deleteUser(userId: string, email: string): Promise<void> {
+  await assertTargetEmail(userId, email);
   await withTransaction((db) => closeAccount(db, userId));
   console.info(`[admin] 계정 삭제 user=${userId}`);
 }
 
 /** 기록만 지우기: 계정·프로필(목표 칼로리 등)은 남기고 식사·운동·가계부·체중 기록을 모두 지운다. 기본 카테고리는 다시 만든다 */
-export async function resetUserRecords(userId: string): Promise<void> {
-  await assertUserExists(userId);
+export async function resetUserRecords(userId: string, email: string): Promise<void> {
+  await assertTargetEmail(userId, email);
   await withTransaction(async (db) => {
     await purgeUserRecords(db, userId);
     await seedUserDefaults(db, userId);
@@ -204,7 +240,7 @@ export async function overview() {
   const today = todayKst(now);
   const weekAgo = addDays(today, -6);
 
-  const [disk, dbSize, tables, counts, users, byKind, daily, errors, topUsers, keyRows] = await Promise.all([
+  const [disk, dbSize, tables, counts, users, byKind, daily, errors, topUsers, keyRows, verifyRows] = await Promise.all([
     diskOf(process.cwd()),
     tryQuery<{ bytes: number }>(`SELECT pg_database_size(current_database()) AS bytes`),
     tryQuery<{ name: string; bytes: number }>(
@@ -261,7 +297,15 @@ export async function overview() {
          FROM gemini_key_usage WHERE usage_date = $1`,
       [quotaDayKey(now.getTime(), config.gemini.quotaTimeZone)],
     ),
+    // 영양성분을 읽은 분석이 어떻게 확정됐는지 (오늘)
+    query<{ verify: string; n: number }>(
+      pool,
+      `SELECT verify, count(*)::int AS n FROM food_analysis_jobs WHERE local_date = $1 AND verify IS NOT NULL GROUP BY verify`,
+      [today],
+    ),
   ]);
+  const verifier = getLabelVerifier().status();
+  const verified = (k: string) => verifyRows.find((r) => r.verify === k)?.n ?? 0;
 
   // 키는 지문(앞 12자리)으로만 기록돼 있다 → 설정의 몇 번째 키인지 맞춰 이름을 붙인다. 키 자체는 내보내지 않는다
   const pools: Array<[string, string[]]> = [
@@ -304,7 +348,12 @@ export async function overview() {
       largest_tables: tables ?? [],
       counts: counts ?? { meals: 0, meal_items: 0, workout_sessions: 0, money_records: 0, daily_logs: 0 },
     },
-    users: { ...(users ?? { total: 0, pending: 0, new_7d: 0, closed: 0 }), signup_requires_approval: config.signupRequiresApproval },
+    users: {
+      ...(users ?? { total: 0, pending: 0, new_7d: 0, closed: 0 }),
+      signup_requires_approval: config.signupRequiresApproval,
+      /** 승인 대기 계정이 상한에 닿아 가입을 받지 않는 중 */
+      signup_paused: config.signupRequiresApproval && (users?.pending ?? 0) >= config.signupPendingLimit,
+    },
     ai: {
       /** 사용자 한 명이 하루에 쓸 수 있는 횟수 */
       limits_per_user: {
@@ -318,6 +367,22 @@ export async function overview() {
       keys,
       recent_failures: errors.map((e) => ({ at: e.at, label: KIND_LABEL[e.kind] ?? e.kind, error_code: e.error_code })),
       top_users_today: topUsers,
+      /** 영양성분 검증: 지금 방식(muse = 다른 모델로 대조, gemini_only = Gemini 만으로), 오늘 검증 모델을 부른 횟수, 오늘 표 사진의 확정 방식 */
+      label_verify: {
+        configured: verifier.configured,
+        mode: verifier.mode,
+        fixed: verifier.fixed,
+        reason: verifier.reason,
+        changed_at: verifier.changed_at,
+        calls_today: verifier.today,
+        labels_today: {
+          ok: verified('ok'),
+          resolved_by_evidence: verified('resolved_by_evidence'),
+          resolved_by_closeup: verified('resolved_by_closeup'),
+          resolved_by_gemini: verified('resolved_by_gemini'),
+          unresolved: verified('unresolved'),
+        },
+      },
     },
   };
 }

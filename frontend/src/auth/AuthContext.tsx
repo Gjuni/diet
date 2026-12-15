@@ -11,7 +11,8 @@ interface AuthCtx {
   me: MeResponse | null;
   /** 임시 비밀번호 로그인 후 받은 비밀번호 변경 전용 토큰 (메모리에만 보관) */
   passwordChangeToken: string | null;
-  login: (email: string, password: string) => Promise<'ok' | 'password_change_required'>;
+  /** weak_password = 로그인은 됐지만 지금의 비밀번호 기준에 맞지 않는다 (바꾸라고 알린다) */
+  login: (email: string, password: string) => Promise<'ok' | 'password_change_required' | 'weak_password'>;
   /** approval_required = 가입은 됐지만 관리자가 승인해야 들어올 수 있다 */
   signup: (email: string, password: string, nickname: string) => Promise<'ok' | 'approval_required'>;
   completePasswordChange: (newPassword: string) => Promise<void>;
@@ -83,7 +84,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           return 'password_change_required';
         }
         await startSession(r as SessionResponse);
-        return 'ok';
+        return r.password_change_recommended ? 'weak_password' : 'ok';
       },
       async signup(email, password, nickname) {
         const r = await api<SignupResponse>('/auth/signup', { method: 'POST', body: { email, password, nickname }, auth: false });

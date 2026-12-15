@@ -4,7 +4,7 @@
  *  - kcal = 탄수화물 g × 4 + 단백질 g × 4 + 지방 g × 9
  *  - 100g당 열량을 따로 아는 음식(영양성분표의 표기 열량, 술)은 kcal = g / 100 × 100g당 kcal
  */
-import type { Per100g } from '../api/types';
+import type { Per100g, PerServing } from '../api/types';
 
 const tenths = (x: number) => Math.round((x + (x >= 0 ? Number.EPSILON : -Number.EPSILON)) * 10);
 const macroTenths = (grams: number, per100: number) => Math.floor((tenths(grams) * tenths(per100) + 500) / 1000);
@@ -22,6 +22,23 @@ export function itemNutrition(grams: number | null, per100: Per100g): Macros | n
   const p = macroTenths(grams, per100.protein);
   const f = macroTenths(grams, per100.fat);
   const k = per100.kcal === null || per100.kcal === undefined ? c * 4 + p * 4 + f * 9 : macroTenths(grams, per100.kcal);
+  return { carbs_g: c / 10, protein_g: p / 10, fat_g: f / 10, kcal: k / 10 };
+}
+
+/** 제공량 단위의 상한 (백엔드와 같은 값) */
+export const MAX_SERVINGS = 99;
+export const MAX_PER_SERVING_G = 2000;
+export const MAX_PER_SERVING_KCAL = 9999;
+
+const servingTenths = (servings: number, per: number) => Math.floor((tenths(servings) * tenths(per) + 5) / 10);
+
+/** 제공량 단위로 적은 음식의 섭취량 = 개수 × 제공량 1개의 값 (서버·DB 와 같은 정수 연산) */
+export function servingNutrition(servings: number | null, per: PerServing): Macros | null {
+  if (servings === null || !Number.isFinite(servings) || servings <= 0) return null;
+  const c = servingTenths(servings, per.carbs);
+  const p = servingTenths(servings, per.protein);
+  const f = servingTenths(servings, per.fat);
+  const k = per.kcal === null || per.kcal === undefined ? c * 4 + p * 4 + f * 9 : servingTenths(servings, per.kcal);
   return { carbs_g: c / 10, protein_g: p / 10, fat_g: f / 10, kcal: k / 10 };
 }
 

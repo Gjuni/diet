@@ -516,6 +516,17 @@ export class GeminiKeyPool {
     return remaining / (rpd * Math.max(1, live.length)) >= minBudgetRatio;
   }
 
+  /** 키 풀 전체의 남은 일일 예산이 이 비율 이상인가 (하루 한도를 모르면 true). 꼭 필요하지 않은 추가 호출을 할지 정할 때 쓴다 */
+  hasBudget(minBudgetRatio: number): boolean {
+    const rpd = this.opts.rpdPerKey;
+    const now = this.now();
+    const live = this.keys.filter((k) => this.stateOf(k, now, 'interactive') !== 'disabled');
+    if (live.length === 0) return false;
+    if (rpd <= 0) return live.some((k) => this.stateOf(k, now, 'interactive') === 'ok');
+    const remaining = live.reduce((a, k) => a + Math.max(0, rpd - k.dailyUsed), 0);
+    return remaining / (rpd * live.length) >= minBudgetRatio;
+  }
+
   status(): KeyStatus[] {
     const now = this.now();
     return this.keys.map((k) => {

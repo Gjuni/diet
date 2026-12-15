@@ -63,7 +63,8 @@ authRouter.post('/signup', signupLimiter, async (req, res) => {
   const result = await signup(body, clientInfo(req));
   if (result.kind === 'approval_required') {
     // 승인 대기: 로그인 상태를 만들지 않는다. 관리자가 활성으로 바꾼 뒤 로그인하면 그때 시작된다
-    res.status(201).json({ approval_required: true, user: result.user });
+    // 이미 있는 이메일이어도 같은 답이다 (가입 여부를 드러내지 않는다)
+    res.status(201).json({ approval_required: true });
     return;
   }
   setRefreshCookie(res, result.session.refreshToken);
@@ -84,7 +85,7 @@ authRouter.post('/login', loginLimiter, async (req, res) => {
     return;
   }
   setRefreshCookie(res, result.session.refreshToken);
-  res.json(sessionBody(result.session));
+  res.json({ ...sessionBody(result.session), ...(result.weakPassword ? { password_change_recommended: true } : {}) });
 });
 
 authRouter.post('/refresh', refreshLimiter, requireCsrfHeader, async (req, res) => {

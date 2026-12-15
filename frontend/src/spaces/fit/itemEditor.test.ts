@@ -1,32 +1,47 @@
 import { describe, expect, it } from 'vitest';
-import type { AnalyzedItem } from '../../api/types';
-import { itemNutrition } from '../../lib/nutrition';
-import { applyLabelPick, changeGrams, changeTotal, draftFromAnalysis, draftToPayload, draftTotals, emptyDraft, evaluateDraft, servingCountText, settleGrams, type DraftItem } from './ItemEditor';
+import type { AnalyzedItem, MealItem } from '../../api/types';
+import { cropRegion } from '../../lib/image';
+import {
+  applyLabelPick,
+  changeGrams,
+  changeServings,
+  changeTotal,
+  draftFromAnalysis,
+  draftFromMealItem,
+  draftToPatch,
+  draftToPayload,
+  draftTotals,
+  emptyDraft,
+  evaluateDraft,
+  servingAmountText,
+  servingCountText,
+  settleGrams,
+  switchUnit,
+  type DraftItem,
+} from './ItemEditor';
 
 // 실제 제품의 영양성분표: 총 내용량 74g (18.5g × 4봉지), 1봉지당 85kcal / 총 343kcal
 const LABEL_ITEM: AnalyzedItem = {
   name: '영양성분표 식품',
   category: '디저트/간식',
+  amount_unit: 'g',
   estimated_grams: 18.5,
   grams_confidence: 'high',
   per_100g: { carbs: 75.7, protein: 10.8, fat: 14.1, kcal: 459.5 },
-  note: '1봉지 18.5g, 표기 85kcal',
+  serving: null,
+  macros_estimated: false,
+  note: null,
   from_label: true,
   label: {
     options: [
-      { kind: 'serving', name: '1봉지', grams: 18.5, per_100g: { carbs: 75.7, protein: 10.8, fat: 14.1, kcal: 459.5 }, printed: { kcal: 85, carbs_g: 14, protein_g: 2, fat_g: 2.6 } },
-      { kind: 'total', name: '총 내용량', grams: 74, per_100g: { carbs: 73, protein: 9.5, fat: 14.9, kcal: 463.5 }, printed: { kcal: 343, carbs_g: 54, protein_g: 7, fat_g: 11 } },
+      { kind: 'serving', name: '1봉지', grams: 18.5, per: { carbs: 14, protein: 2, fat: 2.6, kcal: 85 }, per_100g: { carbs: 75.7, protein: 10.8, fat: 14.1, kcal: 459.5 } },
+      { kind: 'total', name: '총 내용량', grams: 74, per: { carbs: 54, protein: 7, fat: 11, kcal: 343 }, per_100g: { carbs: 73, protein: 9.5, fat: 14.9, kcal: 463.5 } },
     ],
-    per_100: null,
-    consistent: true,
+    macros_estimated: false,
   },
   nutrition: { carbs_g: 14, protein_g: 2, fat_g: 2.6, kcal: 85 },
-  ai_raw: {},
 };
-const eaten = (d: ReturnType<typeof emptyDraft>) => {
-  const e = evaluateDraft(d);
-  return e.per100 ? itemNutrition(e.grams, e.per100) : null;
-};
+const eaten = (d: ReturnType<typeof emptyDraft>) => evaluateDraft(d).nutrition;
 
 describe('영양성분표에서 먹은 만큼 고르기', () => {
   it('기본은 1봉지: 합계가 표의 1봉지당 숫자와 같다', () => {
@@ -86,14 +101,16 @@ describe('식약처 자료에서 찾은 음식', () => {
   const FOOD_ITEM: AnalyzedItem = {
     name: '김밥',
     category: '분식',
+    amount_unit: 'g',
     estimated_grams: 300,
     grams_confidence: 'medium',
     per_100g: { carbs: 20, protein: 4.8, fat: 4.6, kcal: 140 },
+    serving: null,
+    macros_estimated: false,
     note: null,
     from_label: false,
     label: null,
     nutrition: { carbs_g: 60, protein_g: 14.4, fat_g: 13.8, kcal: 420 },
-    ai_raw: {},
   };
 
   it('먹은 양은 사진에서 추정한 값으로 시작하고 g 으로 고친다. 영양값은 자료의 값(열량 포함)이 그대로 저장된다', () => {
@@ -199,5 +216,116 @@ describe('먹은 양을 고치면 "먹은 양 기준" 값이 따라 바뀐다', 
     expect(more.per100).toEqual(d.per100);
     expect(more.total).toEqual(d.total);
     expect(settleGrams(more)).toBe(more);
+  });
+});
+
+// -----------------------------------------------------------------------------
+// g 이 적혀 있지 않은 영양성분: 제공량 × 개수
+// -----------------------------------------------------------------------------
+describe('제공량 단위 (g 이 적혀 있지 않은 영양성분)', () => {
+  // 카페 키오스크: "1회 제공량 기준" 255kcal · 탄 43.42 · 단 12.18 · 지 10.27
+  const KIOSK: AnalyzedItem = {
+    name: '미숫가루라떼',
+    category: '음료',
+    amount_unit: 'serving',
+    estimated_grams: null,
+    grams_confidence: 'high',
+    per_100g: { carbs: 0, protein: 0, fat: 0 },
+    serving: { name: '1회 제공량', count: 1, per: { carbs: 43.4, protein: 12.2, fat: 10.3, kcal: 255 } },
+    macros_estimated: false,
+    note: null,
+    from_label: true,
+    label: { options: [{ kind: 'serving', name: '1회 제공량', grams: null, per: { carbs: 43.4, protein: 12.2, fat: 10.3, kcal: 255 }, per_100g: null }], macros_estimated: false },
+    nutrition: { carbs_g: 43.4, protein_g: 12.2, fat_g: 10.3, kcal: 255 },
+  };
+  const PIECE: AnalyzedItem = {
+    ...KIOSK,
+    name: '초코파이',
+    serving: { name: '1개', count: 1, per: { carbs: 9, protein: 1, fat: 3.5, kcal: 70 } },
+    label: { options: [{ kind: 'serving', name: '1개', grams: null, per: { carbs: 9, protein: 1, fat: 3.5, kcal: 70 }, per_100g: null }], macros_estimated: false },
+    nutrition: { carbs_g: 9, protein_g: 1, fat_g: 3.5, kcal: 70 },
+  };
+
+  it('입력 없이 바로 저장할 수 있다: 1회 제공량 × 1 · 255 kcal (g 을 묻지 않는다)', () => {
+    const d = draftFromAnalysis(KIOSK, 0);
+    expect(d).toMatchObject({ unit: 'serving', servingName: '1회 제공량', servings: '1', grams: '', analysisIndex: 0 });
+    expect(evaluateDraft(d)).toMatchObject({ error: null, grams: null, nutrition: { carbs_g: 43.4, protein_g: 12.2, fat_g: 10.3, kcal: 255 } });
+    expect(servingAmountText(d.servingName, 1)).toBe('1회 제공량 × 1');
+    expect(draftToPayload(d, 'ai')).toEqual({
+      name: '미숫가루라떼',
+      category: '음료',
+      note: null,
+      analysis_index: 0,
+      amount_unit: 'serving',
+      servings: 1,
+      serving_name: '1회 제공량',
+      per_serving: { carbs: 43.4, protein: 12.2, fat: 10.3, kcal: 255 },
+    });
+    expect(draftTotals([d]).kcal).toBe(255);
+  });
+
+  it('"1개당 70kcal" → 1개 × 2 = 140 kcal, 1.5개 = 105 kcal (0.5 단위, 0.5개보다 적게는 고르지 않는다)', () => {
+    const d = draftFromAnalysis(PIECE, 0);
+    expect(eaten(changeServings(d, 2))).toEqual({ carbs_g: 18, protein_g: 2, fat_g: 7, kcal: 140 });
+    expect(eaten(changeServings(d, 1.5))).toEqual({ carbs_g: 13.5, protein_g: 1.5, fat_g: 5.3, kcal: 105 });
+    expect(changeServings(d, 0).servings).toBe('0.5');
+    expect(changeServings(d, 99).servings).toBe('20');
+    expect(servingAmountText('1개', 2)).toBe('1개 × 2');
+    expect(servingAmountText(null, 0.5)).toBe('1인분 × 0.5');
+  });
+
+  it('g 을 아는 사람은 g 으로 적을 수 있다: 합계는 그대로 두고 g 칸만 비워 둔다. 다시 돌아갈 수도 있다', () => {
+    const d = changeServings(draftFromAnalysis(PIECE, 0), 2);
+    const g = switchUnit(d, 'g');
+    expect(g).toMatchObject({ unit: 'g', grams: '', mode: 'total', total: { carbs: '18', protein: '2', fat: '7', kcal: '140' } });
+    // g 을 적으면 그 양에 대한 값이 된다 → 합계는 140 kcal 그대로
+    const typed = settleGrams(changeGrams(g, '80'));
+    expect(eaten(typed)).toEqual({ carbs_g: 18, protein_g: 2, fat_g: 7, kcal: 140 });
+    expect(draftToPayload(typed, 'ai')).toMatchObject({ amount_unit: 'g', grams: 80, per_100g: { carbs: 22.5, protein: 2.5, fat: 8.8, kcal: 175 } });
+    const back = switchUnit(typed, 'serving');
+    expect(eaten(back)).toEqual({ carbs_g: 18, protein_g: 2, fat_g: 7, kcal: 140 });
+    expect(switchUnit(back, 'serving')).toBe(back);
+  });
+
+  it('열량이 적혀 있지 않으면 탄·단·지로 계산하고, 값이 말이 안 되면 저장하지 않는다', () => {
+    const d = draftFromAnalysis(PIECE, 0);
+    expect(eaten({ ...d, perServing: { carbs: '10', protein: '5', fat: '2', kcal: '' } })!.kcal).toBe(78);
+    expect(evaluateDraft({ ...d, servings: '0' }).error).toContain('먹은 개수');
+    expect(evaluateDraft({ ...d, servings: '120' }).error).toContain('먹은 개수');
+    expect(evaluateDraft({ ...d, perServing: { ...d.perServing, fat: '-1' } }).error).toContain('0 이상');
+    expect(evaluateDraft({ ...d, perServing: { ...d.perServing, kcal: '99999' } }).error).toContain('너무 커요');
+    expect(evaluateDraft({ ...d, name: ' ' }).error).toContain('이름');
+  });
+
+  it('저장한 뒤 다시 열어도 제공량 단위가 남아 있다 (g 만 남지 않는다)', () => {
+    const saved: MealItem = {
+      id: 'i1', meal_id: 'm1', name: '초코파이', category: '디저트/간식', grams: null, grams_source: null, grams_confidence: null, needs_grams: false,
+      per_100g: { carbs: 0, protein: 0, fat: 0, kcal: null }, amount_unit: 'serving', servings: 2, serving_name: '1개', per_serving: { carbs: 9, protein: 1, fat: 3.5, kcal: 70 },
+      carbs_g: 18, protein_g: 2, fat_g: 7, kcal: 140, note: null,
+    };
+    const d = draftFromMealItem(saved);
+    expect(d).toMatchObject({ unit: 'serving', servingName: '1개', servings: '2' });
+    expect(draftToPatch(changeServings(d, 3))).toEqual({ name: '초코파이', category: '디저트/간식', note: null, amount_unit: 'serving', servings: 3, serving_name: '1개', per_serving: { carbs: 9, protein: 1, fat: 3.5, kcal: 70 } });
+    // g 단위 음식을 고칠 때는 지금까지와 같은 칸만 보낸다
+    const rice = draftFromMealItem({ ...saved, amount_unit: 'g', grams: 200, grams_source: 'user', servings: null, serving_name: null, per_serving: null, per_100g: { carbs: 30, protein: 3, fat: 0.5, kcal: null } });
+    expect(draftToPatch(rice)).toEqual({ name: '초코파이', category: '디저트/간식', note: null, amount_unit: 'g', grams: 200, per_100g: { carbs: 30, protein: 3, fat: 0.5 } });
+  });
+
+  it('직접 추가한 음식에는 분석 번호가 붙지 않는다', () => {
+    const manual = { ...emptyDraft(), name: '쌀밥', grams: '200', mode: 'per100' as const, per100: { carbs: '30', protein: '3', fat: '0.5', kcal: '' } };
+    expect(draftToPayload(manual, 'ai').analysis_index).toBeNull();
+    expect(draftToPayload(draftFromAnalysis(PIECE, 3), 'manual').analysis_index).toBeNull();
+    expect(draftToPayload(draftFromAnalysis(PIECE, 3), 'ai').analysis_index).toBe(3);
+    expect(draftToPayload(manual, 'ai')).not.toHaveProperty('ai_raw');
+  });
+});
+
+describe('표 영역 잘라내기 (작은 글자를 다시 읽을 때)', () => {
+  it('사진 대비 좌표에 여백 5% 를 더해 원본 픽셀로 바꾼다', () => {
+    expect(cropRegion([0.2, 0.3, 0.8, 0.7], 4000, 3000)).toEqual({ x: 600, y: 750, width: 2800, height: 1500 });
+  });
+  it('여백이 사진 밖으로 나가지 않는다', () => {
+    expect(cropRegion([0, 0, 1, 1], 1000, 800)).toEqual({ x: 0, y: 0, width: 1000, height: 800 });
+    expect(cropRegion([0.97, 0.98, 1, 1], 1000, 800)).toEqual({ x: 920, y: 744, width: 80, height: 56 });
   });
 });

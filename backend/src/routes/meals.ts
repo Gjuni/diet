@@ -5,21 +5,25 @@ import { config } from '../config.js';
 import { pool, query, queryOne, withTransaction } from '../db.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { detectImageMime } from '../lib/image.js';
-import { CATEGORIES, MAX_GRAMS, MAX_KCAL_PER_100 } from '../lib/nutrition.js';
+import { CATEGORIES, MAX_GRAMS, MAX_KCAL_PER_100, MAX_PER_SERVING_G, MAX_PER_SERVING_KCAL, MAX_SERVINGS } from '../lib/nutrition.js';
 import { mealSlotForInstant, toKstDate } from '../lib/time.js';
 import { assertNotFuture, isoInstant, parse, parseUuidParam, uuid } from '../lib/validate.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
 import { analyzeLimiter } from '../middleware/rateLimits.js';
-import { assertOwnSucceededJob, getAnalysisJobs } from '../services/analysisJobs.js';
+import { getAnalysisJobs } from '../services/analysisJobs.js';
 import { getMealCoach } from '../services/coach.js';
+import type { AnalysisImage } from '../services/foodAnalysis.js';
 import {
+  AMOUNT_COLUMN_NAMES,
+  ITEM_COLUMNS,
+  amountValues,
   findMealAtSameMinute,
   findOwnItem,
   findOwnMeal,
   insertItems,
   loadMeal,
   mergeMeals,
-  preparePer100,
+  prepareAmount,
   serializeItem,
   type MealItemRow,
 } from '../services/mealService.js';
@@ -30,15 +34,35 @@ mealsRouter.use(requireAuth);
 mealItemsRouter.use(requireAuth);
 
 const SLOTS = ['breakfast', 'lunch', 'dinner', 'snack'] as const;
-const FINAL_JOB_STATUS = new Set(['succeeded', 'failed', 'canceled', 'expired']);
+/** 더 기다리지 않아도 되는 상태: 끝났거나, 앱이 확대한 사진을 올릴 차례 */
+const SETTLED_JOB_STATUS = new Set(['succeeded', 'failed', 'canceled', 'expired', 'needs_closeup']);
 
 // -----------------------------------------------------------------------------
-// 업로드: 메모리 저장소만 사용 (디스크/스토리지에 쓰지 않음), 최대 10MB, 파일 1개
+// 업로드: 메모리 저장소만 사용 (디스크/스토리지에 쓰지 않음), 장당 2MB, 사진 2장까지
+//   images = 앨범에서 고른 사진(1~2장), image = 촬영한 사진 1장 (이전 앱과의 호환)
 // -----------------------------------------------------------------------------
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: config.maxUploadBytes, files: 1, fields: 2, parts: 3 },
+  limits: { fileSize: config.maxUploadBytes, files: config.maxUploadImages, fields: 2, parts: config.maxUploadImages + 2 },
 });
+const uploadImages = upload.fields([
+  { name: 'images', maxCount: config.maxUploadImages },
+  { name: 'image', maxCount: 1 },
+]);
+const uploadCloseup = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: config.maxUploadBytes, files: 1, fields: 2, parts: 3 },
+}).single('image');
+
+type Uploaded = { buffer: Buffer };
+/** 올라온 파일을 모두 매직 바이트로 확인한다 (하나라도 이미지가 아니면 거절) */
+function toImages(files: Uploaded[]): AnalysisImage[] {
+  return files.map((f) => {
+    const mimeType = detectImageMime(f.buffer);
+    if (!mimeType) throw badRequest('JPEG, PNG, WEBP, HEIC 이미지만 분석할 수 있습니다.', 'UNSUPPORTED_IMAGE');
+    return { data: f.buffer, mimeType };
+  });
+}
 
 const per100Schema = z.object(
   {
@@ -57,6 +81,33 @@ const gramsSchema = z
   .max(MAX_GRAMS, { message: `g 은 ${MAX_GRAMS} 이하여야 합니다.` })
   .nullable();
 
+/** 제공량 1개의 값 (g 이 적혀 있지 않은 영양성분: "1회 제공량", "1개") */
+const perServingSchema = z.object(
+  {
+    carbs: z.number({ message: '탄수화물은 숫자여야 합니다.' }).min(0, { message: '음수는 입력할 수 없습니다.' }).max(MAX_PER_SERVING_G),
+    protein: z.number({ message: '단백질은 숫자여야 합니다.' }).min(0, { message: '음수는 입력할 수 없습니다.' }).max(MAX_PER_SERVING_G),
+    fat: z.number({ message: '지방은 숫자여야 합니다.' }).min(0, { message: '음수는 입력할 수 없습니다.' }).max(MAX_PER_SERVING_G),
+    kcal: z.number({ message: '열량은 숫자여야 합니다.' }).min(0, { message: '음수는 입력할 수 없습니다.' }).max(MAX_PER_SERVING_KCAL).nullable().optional(),
+  },
+  { message: '제공량 1개의 영양값을 입력해 주세요.' },
+);
+const servingsSchema = z
+  .number({ message: '먹은 개수는 숫자여야 합니다.' })
+  .gt(0, { message: '먹은 개수는 0보다 커야 합니다.' })
+  .max(MAX_SERVINGS, { message: `먹은 개수는 ${MAX_SERVINGS} 이하여야 합니다.` });
+/** 표에서 읽은 말이라 길이만 받고, 제어문자는 저장할 때 걸러 낸다 */
+const servingNameSchema = z.string().trim().max(12, { message: '제공량 이름은 12자 이하여야 합니다.' });
+
+/** 먹은 양: g 단위(grams + per_100g) 또는 제공량 단위(servings + per_serving) */
+const amountShape = {
+  amount_unit: z.enum(['g', 'serving']).optional(),
+  grams: gramsSchema.optional(),
+  per_100g: per100Schema.optional(),
+  servings: servingsSchema.nullable().optional(),
+  serving_name: servingNameSchema.nullable().optional(),
+  per_serving: perServingSchema.nullable().optional(),
+};
+
 const itemSchema = z.object({
   name: z
     .string({ message: '음식 이름을 입력해 주세요.' })
@@ -64,16 +115,12 @@ const itemSchema = z.object({
     .min(1, { message: '음식 이름을 입력해 주세요.' })
     .max(40, { message: '음식 이름은 40자 이하여야 합니다.' }),
   category: z.enum(CATEGORIES, { message: '카테고리를 선택해 주세요.' }),
-  grams: gramsSchema,
+  ...amountShape,
   grams_source: z.enum(['ai', 'user']).nullable().optional(),
   grams_confidence: z.enum(['high', 'medium', 'low']).nullable().optional(),
-  per_100g: per100Schema,
   note: z.string().trim().max(200).nullable().optional(),
-  ai_raw: z
-    .record(z.string(), z.unknown())
-    .nullable()
-    .optional()
-    .refine((v) => !v || JSON.stringify(v).length <= 4000, { message: 'ai_raw 가 너무 큽니다.' }),
+  /** 이 항목이 분석 결과의 몇 번째였는지. AI 원본은 서버가 작업 결과에서 직접 붙인다 (클라이언트가 보낸 원본은 받지 않는다) */
+  analysis_index: z.number().int().min(0).max(9).nullable().optional(),
 });
 
 const createMealSchema = z.object({
@@ -99,8 +146,7 @@ const patchItemSchema = z
   .object({
     name: itemSchema.shape.name.optional(),
     category: itemSchema.shape.category.optional(),
-    grams: gramsSchema.optional(),
-    per_100g: per100Schema.optional(),
+    ...amountShape,
     note: z.string().trim().max(200).nullable().optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), { message: '변경할 내용이 없습니다.' });
@@ -111,23 +157,41 @@ const patchItemSchema = z
 //   식사로 저장하지는 않는다 (사용자가 확인/수정 후 POST /api/meals).
 //   ?wait=초 (최대 25): 그 시간 안에 분석이 끝나면 결과를 이 응답에 바로 담는다 → 상태 조회 왕복 1번을 줄인다.
 // -----------------------------------------------------------------------------
-mealsRouter.post('/analyze', analyzeLimiter, upload.single('image'), async (req, res) => {
+mealsRouter.post('/analyze', analyzeLimiter, uploadImages, async (req, res) => {
   const { userId } = getAuth(req);
-  const file = req.file;
-  if (!file) throw badRequest('분석할 사진을 첨부해 주세요.', 'IMAGE_REQUIRED');
+  const uploaded = (req.files ?? {}) as Record<string, Uploaded[]>;
+  const files = [...(uploaded.images ?? []), ...(uploaded.image ?? [])];
   try {
-    const mimeType = detectImageMime(file.buffer);
-    if (!mimeType) throw badRequest('JPEG, PNG, WEBP, HEIC 이미지만 분석할 수 있습니다.', 'UNSUPPORTED_IMAGE');
+    if (files.length === 0) throw badRequest('분석할 사진을 첨부해 주세요.', 'IMAGE_REQUIRED');
+    if (files.length > config.maxUploadImages) throw badRequest(`사진은 ${config.maxUploadImages}장까지 올릴 수 있어요.`, 'TOO_MANY_IMAGES');
     const jobs = getAnalysisJobs();
-    let job = await jobs.submit(userId, file.buffer, mimeType);
+    let job = await jobs.submit(userId, toImages(files));
     const wait = Math.min(25, Math.max(0, Number(req.query.wait) || 0));
-    if (wait > 0 && !FINAL_JOB_STATUS.has(job.status)) {
+    if (wait > 0 && !SETTLED_JOB_STATUS.has(job.status)) {
       job = await jobs.waitFor(userId, job.id, wait * 1000);
     }
-    res.status(FINAL_JOB_STATUS.has(job.status) ? 200 : 202).json({ job });
+    res.status(SETTLED_JOB_STATUS.has(job.status) ? 200 : 202).json({ job });
   } finally {
     // 업로드 원본 버퍼는 암호화 저장 직후 메모리에서 지운다
-    file.buffer.fill(0);
+    for (const f of files) f.buffer.fill(0);
+    req.files = undefined;
+  }
+});
+
+/**
+ * POST /api/meals/analyze/:jobId/closeup — 표 영역을 확대한 사진 1장 (작업이 needs_closeup 일 때, 작업당 한 번)
+ *   앱이 자기가 가진 원본에서 서버가 알려 준 영역만 잘라 올린다. 사용자는 아무것도 하지 않는다.
+ *   사진 없이 부르면 다시 읽지 않고 그때까지의 값으로 끝낸다. 하루 한도는 더 쓰지 않는다.
+ */
+mealsRouter.post('/analyze/:jobId/closeup', analyzeLimiter, uploadCloseup, async (req, res) => {
+  const { userId } = getAuth(req);
+  const file = req.file;
+  try {
+    const id = parseUuidParam(req.params.jobId);
+    const image = file ? toImages([file])[0]! : null;
+    res.json({ job: await getAnalysisJobs().closeup(userId, id, image) });
+  } finally {
+    file?.buffer.fill(0);
     req.file = undefined;
   }
 });
@@ -157,7 +221,8 @@ mealsRouter.post('/', async (req, res) => {
   const localDate = toKstDate(body.eaten_at); // KST 날짜는 서버가 계산
   assertNotFuture(localDate);
   const slot = body.meal_slot ?? mealSlotForInstant(body.eaten_at);
-  if (body.analysis_job_id) await assertOwnSucceededJob(userId, body.analysis_job_id);
+  const jobs = getAnalysisJobs();
+  const aiRawOf = body.analysis_job_id ? await jobs.aiRawForSave(userId, body.analysis_job_id) : null;
 
   const meal = await withTransaction(async (db) => {
     const m = await queryOne<{ id: string }>(
@@ -169,9 +234,15 @@ mealsRouter.post('/', async (req, res) => {
     await insertItems(
       db,
       m!.id,
-      body.items.map((it) => ({ ...it, grams_confidence: body.source === 'ai' ? it.grams_confidence : null })),
+      body.items.map(({ analysis_index, ...it }) => ({
+        ...it,
+        grams_confidence: body.source === 'ai' ? it.grams_confidence : null,
+        ai_raw: aiRawOf ? aiRawOf(analysis_index) : null,
+      })),
       body.source,
     );
+    // 저장한 분석 결과는 더 들고 있지 않는다 (남아 있는 임시 사진도 지운다)
+    if (body.analysis_job_id) await jobs.markSaved(db, userId, body.analysis_job_id);
     const same = await findMealAtSameMinute(db, userId, body.eaten_at, m!.id);
     if (same) await mergeMeals(db, m!.id, same.id);
     const row = await findOwnMeal(db, userId, same?.id ?? m!.id);
@@ -262,37 +333,42 @@ mealItemsRouter.patch('/:id', async (req, res) => {
     if (!current) throw notFound('음식 항목을 찾을 수 없습니다.');
     assertNotFuture(current.local_date);
 
-    const per = body.per_100g
-      ? preparePer100(body.per_100g)
-      : { carbs: current.carbs_per_100g, protein: current.protein_per_100g, fat: current.fat_per_100g, kcal: current.kcal_per_100g };
-    let grams = current.grams;
-    let gramsSource = current.grams_source;
-    if (body.grams !== undefined) {
-      grams = body.grams === null ? null : Math.round(body.grams * 10) / 10;
-      // 사용자가 g 을 바꾸면 출처는 user
-      gramsSource = grams === null ? null : 'user';
-    }
+    // 보내지 않은 칸은 지금 값을 쓴다. 단위를 바꾸면(g ↔ 제공량) 다른 단위의 칸은 비워진다
+    const unit = body.amount_unit ?? current.amount_unit;
+    const amount = prepareAmount(
+      unit === 'serving'
+        ? {
+            amount_unit: 'serving',
+            servings: body.servings ?? current.servings,
+            serving_name: body.serving_name === undefined ? current.serving_name : body.serving_name,
+            per_serving:
+              body.per_serving ??
+              (current.amount_unit === 'serving'
+                ? { carbs: Number(current.carbs_per_serving), protein: Number(current.protein_per_serving), fat: Number(current.fat_per_serving), kcal: current.kcal_per_serving }
+                : null),
+          }
+        : {
+            amount_unit: 'g',
+            grams: body.grams !== undefined ? body.grams : current.amount_unit === 'g' ? current.grams : null,
+            // 사용자가 g 을 바꾸면 출처는 user
+            grams_source: body.grams !== undefined || current.amount_unit !== 'g' ? 'user' : current.grams_source,
+            per_100g:
+              body.per_100g ??
+              (current.amount_unit === 'g'
+                ? { carbs: current.carbs_per_100g, protein: current.protein_per_100g, fat: current.fat_per_100g, kcal: current.kcal_per_100g }
+                : undefined),
+          },
+      'user',
+    );
 
+    const head = [id, body.name ?? current.name, body.category ?? current.category, body.note === undefined ? current.note : body.note || null];
     const row = await queryOne<MealItemRow>(
       db,
       `UPDATE meal_items
-          SET name = $2, category = $3, grams = $4, grams_source = $5,
-              carbs_per_100g = $6, protein_per_100g = $7, fat_per_100g = $8, note = $9, kcal_per_100g = $10
+          SET name = $2, category = $3, note = $4, ${AMOUNT_COLUMN_NAMES.map((c, i) => `${c} = $${i + 5}`).join(', ')}
         WHERE id = $1
-        RETURNING id, meal_id, position, name, category, grams, grams_source, grams_confidence,
-                  carbs_per_100g, protein_per_100g, fat_per_100g, kcal_per_100g, note, carbs_g, protein_g, fat_g, kcal, created_at`,
-      [
-        id,
-        body.name ?? current.name,
-        body.category ?? current.category,
-        grams,
-        gramsSource,
-        per.carbs,
-        per.protein,
-        per.fat,
-        body.note === undefined ? current.note : body.note || null,
-        per.kcal ?? null,
-      ],
+        RETURNING ${ITEM_COLUMNS}`,
+      [...head, ...amountValues(amount)],
     );
     return row!;
   });

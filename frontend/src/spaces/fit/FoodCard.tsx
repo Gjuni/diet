@@ -1,7 +1,6 @@
 import { IconChevronDown } from '../../design';
 import { n0, n1 } from '../../lib/format';
-import { itemNutrition } from '../../lib/nutrition';
-import { evaluateDraft, ItemEditor, type DraftItem } from './ItemEditor';
+import { evaluateDraft, ItemEditor, servingAmountText, type DraftItem } from './ItemEditor';
 
 /**
  * 확인 화면의 음식 한 개 (사진 한 장에 음식이 여럿이어도 어느 것이 어느 것인지 헷갈리지 않게).
@@ -28,13 +27,15 @@ export function FoodCard({
   showError?: boolean;
 }) {
   const e = evaluateDraft(draft);
-  const n = e.per100 ? itemNutrition(e.grams, e.per100) : null;
+  const n = e.nutrition;
   const name = draft.name.trim();
-  const needsGrams = !e.error && e.grams === null;
+  const needsGrams = draft.unit === 'g' && !e.error && e.grams === null;
+  /** 먹은 양: "250g" 또는 "1회 제공량 × 1" */
+  const amount = e.serving ? servingAmountText(draft.servingName, e.serving.servings) : `${n1(e.grams)}g`;
   const bodyId = `food-body-${draft.key}`;
 
   const meta = n
-    ? `${n1(e.grams)}g, 탄 ${n1(n.carbs_g)} 단 ${n1(n.protein_g)} 지 ${n1(n.fat_g)}`
+    ? `${amount}, 탄 ${n1(n.carbs_g)} 단 ${n1(n.protein_g)} 지 ${n1(n.fat_g)}`
     : needsGrams
       ? '먹은 양을 적으면 합계에 들어가요'
       : showError

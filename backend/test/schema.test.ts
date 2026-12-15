@@ -56,6 +56,7 @@ describe('db:init — 빈 DB', () => {
       'public.food_analysis_jobs',
       'public.gemini_key_usage',
       'public.legacy_imports',
+      'public.login_failures',
       'public.meal_items',
       'public.meals',
       'public.password_resets',

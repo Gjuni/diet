@@ -1,6 +1,6 @@
 import { query, queryOne, type Db } from '../db.js';
 import { badRequest } from '../lib/errors.js';
-import { isValidPer100, normalizePer100, type Category, type Per100g } from '../lib/nutrition.js';
+import { MAX_SERVINGS, isValidPer100, isValidPerServing, normalizePer100, normalizePerServing, type Category, type Per100g, type PerServing } from '../lib/nutrition.js';
 import { toKstIso, toKstTime, type MealSlot } from '../lib/time.js';
 import { COACH_COLUMNS, mealCoachView, type CoachColumns } from './mealCoachView.js';
 
@@ -29,6 +29,14 @@ export interface MealItemRow {
   protein_per_100g: number;
   fat_per_100g: number;
   kcal_per_100g: number | null;
+  /** 먹은 양의 단위: g(grams × 100g당 값) 또는 serving(servings × 제공량 1개의 값. g 이 없는 영양성분표) */
+  amount_unit: 'g' | 'serving';
+  servings: number | null;
+  serving_name: string | null;
+  carbs_per_serving: number | null;
+  protein_per_serving: number | null;
+  fat_per_serving: number | null;
+  kcal_per_serving: number | null;
   note: string | null;
   carbs_g: number | null;
   protein_g: number | null;
@@ -37,19 +45,32 @@ export interface MealItemRow {
   created_at: Date;
 }
 
-export interface NewItem {
+/** 먹은 양: g 단위면 grams + per_100g, 제공량 단위면 servings + per_serving */
+export interface ItemAmount {
+  amount_unit?: 'g' | 'serving';
+  grams?: number | null;
+  grams_source?: 'ai' | 'user' | null;
+  per_100g?: Per100g;
+  servings?: number | null;
+  serving_name?: string | null;
+  per_serving?: PerServing | null;
+}
+
+export interface NewItem extends ItemAmount {
   name: string;
   category: Category;
-  grams: number | null;
-  grams_source?: 'ai' | 'user' | null;
   grams_confidence?: 'high' | 'medium' | 'low' | null;
-  per_100g: Per100g;
   note?: string | null;
   ai_raw?: Record<string, unknown> | null;
 }
 
-const ITEM_COLUMNS = `id, meal_id, position, name, category, grams, grams_source, grams_confidence,
-  carbs_per_100g, protein_per_100g, fat_per_100g, kcal_per_100g, note, carbs_g, protein_g, fat_g, kcal, created_at`;
+const ITEM_COLUMN_NAMES = [
+  'id', 'meal_id', 'position', 'name', 'category', 'grams', 'grams_source', 'grams_confidence',
+  'carbs_per_100g', 'protein_per_100g', 'fat_per_100g', 'kcal_per_100g',
+  'amount_unit', 'servings', 'serving_name', 'carbs_per_serving', 'protein_per_serving', 'fat_per_serving', 'kcal_per_serving',
+  'note', 'carbs_g', 'protein_g', 'fat_g', 'kcal', 'created_at',
+] as const;
+export const ITEM_COLUMNS = ITEM_COLUMN_NAMES.join(', ');
 
 export function serializeItem(r: MealItemRow) {
   return {
@@ -57,13 +78,21 @@ export function serializeItem(r: MealItemRow) {
     meal_id: r.meal_id,
     name: r.name,
     category: r.category,
+    amount_unit: r.amount_unit,
     grams: r.grams,
     grams_source: r.grams_source,
     grams_confidence: r.grams_confidence,
-    /** g 미입력 → "g 입력 필요" 배지, 일일 합계에서 제외 */
-    needs_grams: r.grams === null,
+    /** g 미입력 → "g 입력 필요" 배지, 일일 합계에서 제외. 제공량 단위는 g 이 없는 것이 정상이다 */
+    needs_grams: r.amount_unit === 'g' && r.grams === null,
     /** kcal: 100g당 열량을 따로 아는 경우(표기 열량, 술). null 이면 탄·단·지로 계산한 값을 쓴다 */
     per_100g: { carbs: r.carbs_per_100g, protein: r.protein_per_100g, fat: r.fat_per_100g, kcal: r.kcal_per_100g },
+    /** 제공량 단위일 때: 몇 개를 먹었는지, 제공량의 이름("1회 제공량", "1개"), 제공량 1개의 값 */
+    servings: r.servings,
+    serving_name: r.serving_name,
+    per_serving:
+      r.amount_unit === 'serving'
+        ? { carbs: r.carbs_per_serving ?? 0, protein: r.protein_per_serving ?? 0, fat: r.fat_per_serving ?? 0, kcal: r.kcal_per_serving }
+        : null,
     carbs_g: r.carbs_g,
     protein_g: r.protein_g,
     fat_g: r.fat_g,
@@ -173,9 +202,7 @@ export async function mergeMeals(db: Db, fromId: string, intoId: string): Promis
 export async function findOwnItem(db: Db, userId: string, itemId: string) {
   return queryOne<MealItemRow & { local_date: string; user_id: string }>(
     db,
-    `SELECT mi.id, mi.meal_id, mi.position, mi.name, mi.category, mi.grams, mi.grams_source, mi.grams_confidence,
-            mi.carbs_per_100g, mi.protein_per_100g, mi.fat_per_100g, mi.kcal_per_100g, mi.note,
-            mi.carbs_g, mi.protein_g, mi.fat_g, mi.kcal, mi.created_at, m.local_date, m.user_id
+    `SELECT ${ITEM_COLUMN_NAMES.map((c) => `mi.${c}`).join(', ')}, m.local_date, m.user_id
        FROM meal_items mi JOIN meals m ON m.id = mi.meal_id
       WHERE mi.id = $1 AND m.user_id = $2
       FOR UPDATE OF mi`,
@@ -191,32 +218,100 @@ export function preparePer100(v: Per100g): Per100g {
   return n;
 }
 
+/** 제공량의 이름: 12자 이하, 줄바꿈·제어문자 없이 (표에서 읽은 말이라 그대로 믿지 않는다) */
+export function cleanServingName(name: string | null | undefined): string | null {
+  const s = Array.from(name ?? '')
+    .map((ch) => (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127 ? ' ' : ch))
+    .join('')
+    .split(' ')
+    .filter(Boolean)
+    .join(' ');
+  return Array.from(s).slice(0, 12).join('').trim() || null;
+}
+
+/** meal_items 에 담을 먹은 양·영양값 (두 단위 가운데 하나만 채운다) */
+export interface AmountColumns {
+  amount_unit: 'g' | 'serving';
+  grams: number | null;
+  grams_source: 'ai' | 'user' | null;
+  carbs_per_100g: number;
+  protein_per_100g: number;
+  fat_per_100g: number;
+  kcal_per_100g: number | null;
+  servings: number | null;
+  serving_name: string | null;
+  carbs_per_serving: number | null;
+  protein_per_serving: number | null;
+  fat_per_serving: number | null;
+  kcal_per_serving: number | null;
+}
+
+/**
+ * 먹은 양을 검증하고 DB 컬럼 값으로 바꾼다.
+ *  - g 단위: grams(없어도 된다 → "g 입력 필요") + 100g당 값
+ *  - 제공량 단위: 개수 + 제공량 1개의 값. g 과 100g당 값은 비운다 (지어내지 않는다)
+ * defaultSource: g 을 적었는데 출처가 없을 때 쓸 값
+ */
+export function prepareAmount(it: ItemAmount, defaultSource: 'ai' | 'user'): AmountColumns {
+  if (it.amount_unit === 'serving') {
+    const servings = typeof it.servings === 'number' ? Math.round(it.servings * 10) / 10 : NaN;
+    if (!(servings > 0 && servings <= MAX_SERVINGS)) throw badRequest(`먹은 개수는 0보다 크고 ${MAX_SERVINGS} 이하여야 합니다.`, 'INVALID_SERVINGS');
+    if (!it.per_serving) throw badRequest('제공량 1개의 영양값을 입력해 주세요.', 'INVALID_MACROS');
+    const per = normalizePerServing(it.per_serving);
+    if (!isValidPerServing(per)) throw badRequest('제공량 1개의 영양값이 맞지 않습니다.', 'INVALID_MACROS');
+    return {
+      amount_unit: 'serving',
+      grams: null,
+      grams_source: null,
+      carbs_per_100g: 0,
+      protein_per_100g: 0,
+      fat_per_100g: 0,
+      kcal_per_100g: null,
+      servings,
+      serving_name: cleanServingName(it.serving_name) ?? '1인분',
+      carbs_per_serving: per.carbs,
+      protein_per_serving: per.protein,
+      fat_per_serving: per.fat,
+      kcal_per_serving: per.kcal ?? null,
+    };
+  }
+  if (!it.per_100g) throw badRequest('100g당 영양값을 입력해 주세요.', 'INVALID_MACROS');
+  const per = preparePer100(it.per_100g);
+  const grams = it.grams === null || it.grams === undefined ? null : Math.round(it.grams * 10) / 10;
+  return {
+    amount_unit: 'g',
+    grams,
+    grams_source: grams === null ? null : (it.grams_source ?? defaultSource),
+    carbs_per_100g: per.carbs,
+    protein_per_100g: per.protein,
+    fat_per_100g: per.fat,
+    kcal_per_100g: per.kcal ?? null,
+    servings: null,
+    serving_name: null,
+    carbs_per_serving: null,
+    protein_per_serving: null,
+    fat_per_serving: null,
+    kcal_per_serving: null,
+  };
+}
+
+/** AmountColumns 를 UPDATE / INSERT 에 넣는 순서 */
+export const AMOUNT_COLUMN_NAMES = [
+  'amount_unit', 'grams', 'grams_source', 'carbs_per_100g', 'protein_per_100g', 'fat_per_100g', 'kcal_per_100g',
+  'servings', 'serving_name', 'carbs_per_serving', 'protein_per_serving', 'fat_per_serving', 'kcal_per_serving',
+] as const;
+export const amountValues = (a: AmountColumns): unknown[] => AMOUNT_COLUMN_NAMES.map((k) => a[k]);
+
 export async function insertItems(db: Db, mealId: string, items: NewItem[], mealSource: 'ai' | 'manual') {
   let pos = 0;
   for (const it of items) {
-    const per = preparePer100(it.per_100g);
-    const grams = it.grams === null ? null : Math.round(it.grams * 10) / 10;
-    const gramsSource = grams === null ? null : (it.grams_source ?? (mealSource === 'ai' ? 'ai' : 'user'));
+    const amount = prepareAmount(it, mealSource === 'ai' ? 'ai' : 'user');
+    const head = [mealId, pos++, it.name.trim(), it.category, it.grams_confidence ?? null, it.note?.trim() || null, it.ai_raw ? JSON.stringify(it.ai_raw) : null];
     await query(
       db,
-      `INSERT INTO meal_items (meal_id, position, name, category, grams, grams_source, grams_confidence,
-                               carbs_per_100g, protein_per_100g, fat_per_100g, note, ai_raw, kcal_per_100g)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-      [
-        mealId,
-        pos++,
-        it.name.trim(),
-        it.category,
-        grams,
-        gramsSource,
-        it.grams_confidence ?? null,
-        per.carbs,
-        per.protein,
-        per.fat,
-        it.note?.trim() || null,
-        it.ai_raw ? JSON.stringify(it.ai_raw) : null,
-        per.kcal ?? null,
-      ],
+      `INSERT INTO meal_items (meal_id, position, name, category, grams_confidence, note, ai_raw, ${AMOUNT_COLUMN_NAMES.join(', ')})
+       VALUES (${[...head, ...AMOUNT_COLUMN_NAMES].map((_, i) => `$${i + 1}`).join(', ')})`,
+      [...head, ...amountValues(amount)],
     );
   }
 }

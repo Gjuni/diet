@@ -1,54 +1,80 @@
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { config } from '../config.js';
-import { pool, query, queryOne } from '../db.js';
+import { pool, query, queryOne, type Db } from '../db.js';
 import { HttpError, notFound, tooManyRequests } from '../lib/errors.js';
+import { itemNutrition, normalizePer100, isValidPer100 } from '../lib/nutrition.js';
 import { clock, todayKst } from '../lib/time.js';
-import { aiFailure, aiFailureInfo, runFoodAnalysis, type FoodAnalysis } from './foodAnalysis.js';
+import {
+  ANALYSIS_VERSION,
+  aiFailure,
+  aiFailureInfo,
+  runFoodAnalysis,
+  slimAiRaw,
+  type AnalysisImage,
+  type AnalyzedItem,
+  type FoodAnalysis,
+} from './foodAnalysis.js';
 import { getKeyPool } from './gemini.js';
 import { TempImageStore } from './tempImageStore.js';
+import { verifyCloseup, verifyFirstPass, type PendingCloseup } from './verifyLabel.js';
 
 /**
  * 사진 분석 작업(job)
  *
- *  접수 → 이미지를 작업별 키로 암호화해 서버 임시 디렉터리에 저장 → 워커가 키 풀로 분석
- *  → 끝나면(성공/실패/취소/만료 모두) 이미지를 먼저 파기하고, 분석 결과(JSON)만 DB 에 남긴다.
+ *  접수(사진 1~2장) → 이미지를 작업별 키로 암호화해 서버 임시 디렉터리에 저장 → 워커가 키 풀로 분석
+ *  → 영양성분을 읽은 결과는 검증(verifyLabel) → 끝나면(성공/실패/취소/만료 모두) 이미지를 먼저 파기하고, 분석 결과(JSON)만 DB 에 남긴다.
  *
  *  - DB 에는 이미지가 아니라 SHA-256 지문/크기/형식만 저장한다 (같은 사진 재업로드 시 결과 재사용).
  *  - 모든 키가 바쁘면 이미지를 보관한 채 대기열로 되돌려 다시 시도한다 → 재업로드 없이 버스트를 흡수.
  *  - 보관 시간(TTL)이 지나면 어떤 상태든 이미지를 파기하고 작업을 만료시킨다.
  *  - 끝난 작업은 image_purged_at 이 반드시 있어야 한다 (DB CHECK 제약).
+ *  - needs_closeup: 읽은 숫자가 갈려서 표 영역을 확대한 사진이 필요하다. 원본은 이때 이미 파기했고, 앱이 자기가 가진 원본에서
+ *    그 영역만 잘라 같은 작업에 한 번 올린다(POST …/closeup). 올리지 않으면 1분 뒤 그때까지의 값으로 끝낸다. 하루 한도는 더 쓰지 않는다.
+ *  - 분석 결과는 식사로 저장하는 순간 비운다 (저장하지 않은 결과는 일일 정리에서 24시간 뒤).
  */
 
-export type JobStatus = 'queued' | 'processing' | 'succeeded' | 'failed' | 'canceled' | 'expired';
+export type JobStatus = 'queued' | 'processing' | 'needs_closeup' | 'succeeded' | 'failed' | 'canceled' | 'expired';
 const FINAL: ReadonlySet<JobStatus> = new Set(['succeeded', 'failed', 'canceled', 'expired']);
+/** 기다리던 쪽을 깨우는 상태: 끝났거나, 앱이 확대한 사진을 올릴 차례 */
+const SETTLED: ReadonlySet<JobStatus> = new Set([...FINAL, 'needs_closeup']);
+/** 확대한 사진을 기다리는 시간. 지나면 그때까지의 값으로 끝낸다 */
+const CLOSEUP_WAIT_MS = 60_000;
+
+type StoredResult = FoodAnalysis & { model: string; pending?: PendingCloseup | null };
 
 interface JobRow {
   id: string;
   user_id: string;
   status: JobStatus;
   image_mime: string;
-  result: (FoodAnalysis & { model: string }) | null;
+  image_count: number;
+  result: StoredResult | null;
   error_code: string | null;
   error_message: string | null;
   attempts: number;
   expires_at: Date;
 }
 
-const COLUMNS = `id, user_id, status, image_mime, result, error_code, error_message, attempts, expires_at`;
+const COLUMNS = `id, user_id, status, image_mime, image_count, result, error_code, error_message, attempts, expires_at`;
+
+/** 클라이언트에 보내는 항목: AI 원본과 검증 기록은 서버에만 둔다 */
+type PublicItem = Omit<AnalyzedItem, 'ai_raw' | 'verify'>;
 
 export interface JobView {
   id: string;
   status: JobStatus;
   /** 대기열 순번 (1 = 다음 차례). 처리 중이거나 다른 서버가 맡은 작업이면 null */
   queue_position: number | null;
-  result: (FoodAnalysis & { model: string }) | null;
+  result: { is_food: boolean; image_types: FoodAnalysis['image_types']; model: string; items: PublicItem[] } | null;
+  /** needs_closeup 일 때: 몇 번째 사진(0 부터)의 어느 영역([왼쪽, 위, 오른쪽, 아래], 0~1)을 잘라 올릴지 */
+  closeup: { image: number; bbox: [number, number, number, number] } | null;
   error: { code: string; message: string; manual_entry_suggested: true } | null;
 }
 
 interface FinishPatch {
-  status: Exclude<JobStatus, 'queued' | 'processing'>;
-  result?: (FoodAnalysis & { model: string }) | null;
+  status: Exclude<JobStatus, 'queued' | 'processing' | 'needs_closeup'>;
+  result?: StoredResult | null;
   errorCode?: string | null;
   attempts?: number;
   model?: string | null;
@@ -58,11 +84,15 @@ interface FinishPatch {
   latencyMs?: number | null;
 }
 
+const verifyOf = (r: StoredResult | null | undefined): string | null => r?.items.find((i) => i.from_label && i.verify)?.verify ?? null;
+
 export class AnalysisJobService {
   readonly store: TempImageStore;
   private readonly queue: string[] = [];
   private readonly running = new Map<string, AbortController>();
   private readonly events = new EventEmitter();
+  /** 작업별 사진 형식 (사진마다 다를 수 있다. DB 에는 첫 장의 형식만 남긴다) */
+  private readonly mimes = new Map<string, string[]>();
   private sweepTimer?: ReturnType<typeof setInterval>;
 
   constructor() {
@@ -83,18 +113,22 @@ export class AnalysisJobService {
   // ---------------------------------------------------------------------------
   // 접수
   // ---------------------------------------------------------------------------
-  async submit(userId: string, image: Buffer, mimeType: string): Promise<JobView> {
-    const sha = crypto.createHash('sha256').update(image).digest('hex');
+  async submit(userId: string, images: AnalysisImage[]): Promise<JobView> {
+    if (images.length < 1 || images.length > config.maxUploadImages) throw new HttpError(400, 'IMAGE_REQUIRED', '분석할 사진을 첨부해 주세요.');
+    const shas = images.map((img) => crypto.createHash('sha256').update(img.data).digest('hex'));
+    // 1장이면 그 사진의 지문 그대로, 2장이면 두 지문을 이어 붙인 것의 지문
+    const sha = shas.length === 1 ? shas[0]! : crypto.createHash('sha256').update(shas.join(':')).digest('hex');
     const now = clock.now();
 
-    // 같은 사진을 최근에 올렸으면 기존 작업을 그대로 돌려준다 (AI 호출/쿼터 절약)
+    // 같은 사진을 최근에 올렸으면 기존 작업을 그대로 돌려준다 (AI 호출/쿼터 절약).
+    // 식사로 저장해 결과를 비운 작업, 프롬프트·후처리가 바뀌기 전의 작업은 건너뛴다.
     const dup = await queryOne<JobRow>(
       pool,
       `SELECT ${COLUMNS} FROM food_analysis_jobs
-        WHERE user_id = $1 AND image_sha256 = $2 AND created_at > $3
-          AND status IN ('queued', 'processing', 'succeeded')
+        WHERE user_id = $1 AND image_sha256 = $2 AND created_at > $3 AND prompt_version = $4
+          AND (status IN ('queued', 'processing', 'needs_closeup') OR (status = 'succeeded' AND result IS NOT NULL))
         ORDER BY created_at DESC LIMIT 1`,
-      [userId, sha, new Date(now.getTime() - config.analysis.dedupWindowSec * 1000)],
+      [userId, sha, new Date(now.getTime() - config.analysis.dedupWindowSec * 1000), ANALYSIS_VERSION],
     );
     if (dup) return this.view(dup);
 
@@ -104,7 +138,7 @@ export class AnalysisJobService {
 
     const counts = await queryOne<{ pending: number; today: number }>(
       pool,
-      `SELECT count(*) FILTER (WHERE status IN ('queued', 'processing')) AS pending,
+      `SELECT count(*) FILTER (WHERE status IN ('queued', 'processing', 'needs_closeup')) AS pending,
               count(*) FILTER (WHERE local_date = $2 AND (status IN ('queued', 'processing') OR attempts > 0)) AS today
          FROM food_analysis_jobs WHERE user_id = $1 AND created_at > $3`,
       [userId, todayKst(now), new Date(now.getTime() - 2 * 86_400_000)],
@@ -122,20 +156,37 @@ export class AnalysisJobService {
     if (this.queue.length >= config.gemini.maxQueue) throw aiFailure('all_keys_busy');
 
     const id = crypto.randomUUID();
-    await this.store.put(id, image); // 암호화 임시 저장
     try {
+      for (const [i, img] of images.entries()) await this.store.put(id, img.data, i); // 암호화 임시 저장
+      this.mimes.set(id, images.map((img) => img.mimeType));
       const row = await queryOne<JobRow>(
         pool,
-        `INSERT INTO food_analysis_jobs (id, user_id, local_date, status, image_sha256, image_bytes, image_mime, expires_at, created_at)
-         VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8) RETURNING ${COLUMNS}`,
-        [id, userId, todayKst(now), sha, image.length, mimeType, new Date(now.getTime() + this.ttlMs), now],
+        `INSERT INTO food_analysis_jobs (id, user_id, local_date, status, image_sha256, image_bytes, image_mime, image_count, prompt_version, expires_at, created_at)
+         VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8, $9, $10) RETURNING ${COLUMNS}`,
+        [
+          id,
+          userId,
+          todayKst(now),
+          sha,
+          images.reduce((s, img) => s + img.data.length, 0),
+          images[0]!.mimeType,
+          images.length,
+          ANALYSIS_VERSION,
+          new Date(now.getTime() + this.ttlMs),
+          now,
+        ],
       );
       this.enqueue(id);
       return this.view(row!);
     } catch (err) {
-      await this.store.purge(id);
+      await this.purgeImages(id);
       throw err;
     }
+  }
+
+  private async purgeImages(id: string) {
+    this.mimes.delete(id);
+    await this.store.purge(id);
   }
 
   // ---------------------------------------------------------------------------
@@ -144,11 +195,21 @@ export class AnalysisJobService {
   private view(r: JobRow): JobView {
     const pos = this.queue.indexOf(r.id);
     const failure = r.status === 'failed' || r.status === 'expired' ? aiFailureInfo(r.error_code) : null;
+    const pending = r.status === 'needs_closeup' ? (r.result?.pending ?? null) : null;
     return {
       id: r.id,
       status: r.status,
       queue_position: r.status === 'queued' && pos >= 0 ? pos + 1 : null,
-      result: r.status === 'succeeded' ? r.result : null,
+      result:
+        r.status === 'succeeded' && r.result
+          ? {
+              is_food: r.result.is_food,
+              image_types: r.result.image_types,
+              model: r.result.model,
+              items: r.result.items.map(({ ai_raw: _raw, verify: _verify, ...rest }) => rest),
+            }
+          : null,
+      closeup: pending ? { image: pending.image, bbox: pending.bbox } : null,
       error: failure
         ? { code: failure.code, message: r.error_message ?? failure.message, manual_entry_suggested: true }
         : null,
@@ -168,10 +229,10 @@ export class AnalysisJobService {
     return this.view(await this.load(userId, jobId));
   }
 
-  /** long-poll: 작업이 끝나거나 waitMs 가 지날 때까지 기다렸다가 상태를 돌려준다 */
+  /** long-poll: 작업이 끝나거나(또는 확대한 사진을 올릴 차례가 되거나) waitMs 가 지날 때까지 기다렸다가 상태를 돌려준다 */
   async waitFor(userId: string, jobId: string, waitMs: number): Promise<JobView> {
     const first = await this.get(userId, jobId);
-    if (FINAL.has(first.status) || waitMs <= 0) return first;
+    if (SETTLED.has(first.status) || waitMs <= 0) return first;
     await new Promise<void>((resolve) => {
       const onDone = () => {
         clearTimeout(timer);
@@ -233,7 +294,7 @@ export class AnalysisJobService {
       [id, now],
     );
     if (!job) {
-      await this.store.purge(id); // 취소/만료된 작업
+      await this.purgeImages(id); // 취소/만료된 작업
       return;
     }
     if (job.expires_at.getTime() <= now.getTime()) {
@@ -241,18 +302,19 @@ export class AnalysisJobService {
       return;
     }
 
-    let image: Buffer | null = null;
+    const images: AnalysisImage[] = [];
     try {
-      image = await this.store.read(id);
-      if (!image) {
+      const mimes = this.mimes.get(id) ?? [];
+      for (let i = 0; i < job.image_count; i++) {
+        const data = await this.store.read(id, i);
+        if (data) images.push({ data, mimeType: mimes[i] ?? job.image_mime });
+      }
+      if (images.length !== job.image_count) {
         await this.finish(id, { status: 'failed', errorCode: 'image_missing' });
         return;
       }
-      const remaining = job.expires_at.getTime() - Date.now();
-      const run = await runFoodAnalysis(image, job.image_mime, {
-        signal: ctrl.signal,
-        deadlineMs: Math.min(config.gemini.timeoutMs, remaining),
-      });
+      const deadlineAt = Date.now() + Math.min(config.gemini.timeoutMs, job.expires_at.getTime() - Date.now());
+      const run = await runFoodAnalysis(images, { signal: ctrl.signal, deadlineMs: deadlineAt - Date.now() });
 
       if (ctrl.signal.aborted) {
         await this.finish(id, { status: 'canceled', errorCode: 'canceled', attempts: run.attempts });
@@ -270,43 +332,137 @@ export class AnalysisJobService {
         return;
       }
 
-      await this.finish(id, {
-        status: run.result ? 'succeeded' : 'failed',
-        result: run.result,
-        errorCode: run.errorCode,
+      const usage = {
         attempts: run.attempts,
         model: run.model,
         keyId: run.keyId,
         tokensIn: run.tokensIn,
         tokensOut: run.tokensOut,
-        latencyMs: run.latencyMs,
-      });
+      };
+      if (!run.result) {
+        await this.finish(id, { status: 'failed', errorCode: run.errorCode, ...usage, latencyMs: run.latencyMs });
+        return;
+      }
+
+      // 영양성분을 읽은 결과는 값이 정해진 뒤에 화면에 내보낸다 (먼저 보여 주고 나중에 바꾸지 않는다)
+      const checked = await verifyFirstPass(run.result, images, { signal: ctrl.signal, remainingMs: deadlineAt - Date.now() });
+      if (ctrl.signal.aborted) {
+        await this.finish(id, { status: 'canceled', errorCode: 'canceled', attempts: run.attempts });
+        return;
+      }
+      const items = await applyPersonalHistory(pool, job.user_id, checked.items);
+      const result: StoredResult = { ...run.result, items };
+      const latencyMs = Date.now() - now.getTime();
+      if (checked.pending) await this.askCloseup(id, { ...result, pending: checked.pending }, { ...usage, latencyMs });
+      else await this.finish(id, { status: 'succeeded', result, ...usage, latencyMs });
     } catch (err) {
       await this.finish(id, { status: 'failed', errorCode: 'internal' });
       throw err;
     } finally {
-      image?.fill(0); // 복호화한 사본도 즉시 지운다
+      for (const img of images) img.data.fill(0); // 복호화한 사본도 즉시 지운다
     }
   }
 
-  /** 작업 종료: ① 이미지 파기 → ② 결과만 저장 (image_purged_at 기록) → ③ 사용량 기록 / 대기자 깨우기 */
-  private async finish(id: string, p: FinishPatch) {
-    await this.store.purge(id);
+  /** 확대한 사진을 기다린다: 원본은 지금 파기하고, 그때까지의 결과를 작업에 남긴다 */
+  private async askCloseup(id: string, result: StoredResult, u: Omit<FinishPatch, 'status' | 'result'>) {
+    await this.purgeImages(id);
+    const now = clock.now();
+    const row = await queryOne<JobRow>(
+      pool,
+      `UPDATE food_analysis_jobs
+          SET status = 'needs_closeup', result = $2, attempts = attempts + $3, model = coalesce($4, model), api_key_id = coalesce($5, api_key_id),
+              tokens_in = $6, tokens_out = $7, latency_ms = $8, image_purged_at = $9, expires_at = $10
+        WHERE id = $1 AND status = 'processing' RETURNING ${COLUMNS}`,
+      [id, JSON.stringify(result), u.attempts ?? 0, u.model ?? null, u.keyId ?? null, u.tokensIn ?? null, u.tokensOut ?? null, u.latencyMs ?? null, now, new Date(now.getTime() + CLOSEUP_WAIT_MS)],
+    );
+    if (row && row.attempts > 0) await this.logUsage(row.user_id, { status: 'succeeded', ...u, attempts: row.attempts });
+    this.events.emit(id);
+  }
+
+  /**
+   * 확대한 사진을 받아 값을 정하고 작업을 끝낸다. 작업당 한 번만 받는다 (본인 작업이고 needs_closeup 일 때만).
+   * 사진을 디스크에 쓰지 않고 이 요청 안에서 읽은 뒤 버린다. image 가 없으면 그때까지의 값으로 끝낸다.
+   */
+  async closeup(userId: string, jobId: string, image: AnalysisImage | null): Promise<JobView> {
+    const now = clock.now();
+    const job = await queryOne<JobRow>(
+      pool,
+      `UPDATE food_analysis_jobs SET status = 'processing', expires_at = $3
+        WHERE id = $1 AND user_id = $2 AND status = 'needs_closeup' RETURNING ${COLUMNS}`,
+      [jobId, userId, new Date(now.getTime() + config.verify.closeupTimeoutMs + 30_000)],
+    );
+    if (!job) {
+      const current = await this.load(userId, jobId); // 없는 작업·남의 작업이면 404
+      if (FINAL.has(current.status)) return this.view(current);
+      throw new HttpError(409, 'CLOSEUP_NOT_EXPECTED', '지금은 사진을 더 받을 수 없습니다.');
+    }
+    const ctrl = new AbortController();
+    this.running.set(jobId, ctrl);
+    const started = Date.now();
+    try {
+      const { pending, ...result } = job.result!;
+      let items = result.items;
+      let attempts = 0;
+      const target = pending ? items[pending.item] : undefined;
+      if (image && pending && target) {
+        const r = await verifyCloseup(target, pending, image, { signal: ctrl.signal, remainingMs: config.verify.closeupTimeoutMs });
+        items = items.map((it, i) => (i === pending.item ? r.item : it));
+        attempts = r.attempts;
+      }
+      if (ctrl.signal.aborted) await this.finish(jobId, { status: 'canceled', errorCode: 'canceled', attempts });
+      else await this.finish(jobId, { status: 'succeeded', result: { ...result, items }, attempts, latencyMs: Date.now() - started }, 'closeup');
+    } catch (err) {
+      await this.finish(jobId, { status: 'failed', errorCode: 'internal' });
+      throw err;
+    } finally {
+      this.running.delete(jobId);
+    }
+    return this.get(userId, jobId);
+  }
+
+  private async logUsage(userId: string, p: FinishPatch) {
+    const now = clock.now();
+    await query(
+      pool,
+      `INSERT INTO ai_usage_logs (user_id, kind, model, api_key_id, local_date, tokens_in, tokens_out, latency_ms, attempts, success, error_code)
+       VALUES ($1, 'analyze', $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        userId,
+        p.model ?? config.gemini.model,
+        p.keyId ?? null,
+        todayKst(now),
+        p.tokensIn ?? null,
+        p.tokensOut ?? null,
+        p.latencyMs ?? null,
+        Math.min(10, p.attempts ?? 0),
+        p.status === 'succeeded',
+        p.status === 'succeeded' ? null : (p.errorCode ?? null),
+      ],
+    ).catch((err: Error) => console.error('[analysis] usage log 실패:', err.message));
+  }
+
+  /**
+   * 작업 종료: ① 이미지 파기 → ② 결과만 저장 (image_purged_at 기록) → ③ 사용량 기록 / 대기자 깨우기.
+   * phase = closeup 이면 1차 분석의 사용량은 이미 기록했으므로, 다시 읽느라 Gemini 를 더 불렀을 때만 기록한다.
+   */
+  private async finish(id: string, p: FinishPatch, phase: 'first' | 'closeup' = 'first') {
+    await this.purgeImages(id);
     const message = p.status === 'succeeded' || p.status === 'canceled' ? null : aiFailureInfo(p.errorCode ?? null).message;
     const now = clock.now();
+    const result = p.status === 'succeeded' && p.result ? p.result : null;
     const row = await queryOne<JobRow>(
       pool,
       `UPDATE food_analysis_jobs
           SET status = $2, result = $3, error_code = $4, error_message = $5,
               attempts = attempts + $6, model = coalesce($7, model), api_key_id = coalesce($8, api_key_id),
-              tokens_in = $9, tokens_out = $10, latency_ms = $11,
-              finished_at = $12, image_purged_at = $12
-        WHERE id = $1 AND status IN ('queued', 'processing')
+              tokens_in = coalesce($9, tokens_in), tokens_out = coalesce($10, tokens_out), latency_ms = coalesce($11, latency_ms),
+              finished_at = $12, image_purged_at = coalesce(image_purged_at, $12), verify = $13
+        WHERE id = $1 AND status IN ('queued', 'processing', 'needs_closeup')
         RETURNING ${COLUMNS}`,
       [
         id,
         p.status,
-        p.status === 'succeeded' && p.result ? JSON.stringify(p.result) : null,
+        result ? JSON.stringify(result) : null,
         p.status === 'succeeded' ? null : (p.errorCode ?? null),
         message,
         p.attempts ?? 0,
@@ -316,28 +472,40 @@ export class AnalysisJobService {
         p.tokensOut ?? null,
         p.latencyMs ?? null,
         now,
+        verifyOf(result),
       ],
     );
-    if (row && row.attempts > 0) {
-      await query(
-        pool,
-        `INSERT INTO ai_usage_logs (user_id, kind, model, api_key_id, local_date, tokens_in, tokens_out, latency_ms, attempts, success, error_code)
-         VALUES ($1, 'analyze', $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-        [
-          row.user_id,
-          p.model ?? config.gemini.model,
-          p.keyId ?? null,
-          todayKst(now),
-          p.tokensIn ?? null,
-          p.tokensOut ?? null,
-          p.latencyMs ?? null,
-          Math.min(10, row.attempts),
-          p.status === 'succeeded',
-          p.status === 'succeeded' ? null : (p.errorCode ?? null),
-        ],
-      ).catch((err: Error) => console.error('[analysis] usage log 실패:', err.message));
+    if (row && (phase === 'first' ? row.attempts > 0 : (p.attempts ?? 0) > 0)) {
+      await this.logUsage(row.user_id, { ...p, attempts: phase === 'first' ? row.attempts : p.attempts });
     }
     this.events.emit(id);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 식사로 저장할 때
+  // ---------------------------------------------------------------------------
+  /**
+   * 저장하는 식사에 붙일 AI 원본을 작업 결과에서 꺼낸다 (본인 작업이고 성공한 작업만).
+   * 클라이언트가 보낸 값은 쓰지 않는다: 항목이 분석 결과의 몇 번째인지(analysis_index)만 받는다.
+   */
+  async aiRawForSave(userId: string, jobId: string): Promise<(index: number | null | undefined) => Record<string, unknown> | null> {
+    const row = await queryOne<{ result: StoredResult | null }>(
+      pool,
+      `SELECT result FROM food_analysis_jobs WHERE id = $1 AND user_id = $2 AND status = 'succeeded'`,
+      [jobId, userId],
+    );
+    if (!row) throw new HttpError(400, 'INVALID_ANALYSIS_JOB', '분석 결과를 찾을 수 없습니다.');
+    const items = row.result?.items ?? [];
+    return (index) => {
+      const item = typeof index === 'number' ? items[index] : undefined;
+      return item ? slimAiRaw(item) : null;
+    };
+  }
+
+  /** 식사로 저장된 작업: 분석 결과를 비우고, 혹시 남아 있는 임시 사진을 지운다 (사용량 집계에 쓰는 행은 남긴다) */
+  async markSaved(db: Db, userId: string, jobId: string): Promise<void> {
+    await query(db, `UPDATE food_analysis_jobs SET result = NULL WHERE id = $1 AND user_id = $2 AND status = 'succeeded'`, [jobId, userId]);
+    if (this.store.has(jobId) || this.mimes.has(jobId)) await this.purgeImages(jobId);
   }
 
   // ---------------------------------------------------------------------------
@@ -346,10 +514,18 @@ export class AnalysisJobService {
   /** TTL 이 지난 작업 만료 + 로컬 임시 이미지 강제 파기 */
   async sweep(): Promise<void> {
     const now = clock.now();
+    // 확대한 사진이 오지 않은 작업: 그때까지의 값으로 끝낸다
+    const waited = await query<{ id: string }>(
+      pool,
+      `UPDATE food_analysis_jobs SET status = 'succeeded', result = result - 'pending', finished_at = $1
+        WHERE status = 'needs_closeup' AND expires_at < $1 RETURNING id`,
+      [now],
+    );
+    for (const { id } of waited) this.events.emit(id);
     const expired = await query<{ id: string }>(
       pool,
       `UPDATE food_analysis_jobs
-          SET status = 'expired', error_code = 'expired', error_message = $2, finished_at = $1, image_purged_at = $1
+          SET status = 'expired', result = NULL, error_code = 'expired', error_message = $2, finished_at = $1, image_purged_at = coalesce(image_purged_at, $1)
         WHERE status IN ('queued', 'processing') AND expires_at < $1
         RETURNING id`,
       [now, aiFailureInfo('expired').message],
@@ -357,11 +533,11 @@ export class AnalysisJobService {
     for (const { id } of expired) {
       this.running.get(id)?.abort();
       this.removeFromQueue(id);
-      await this.store.purge(id);
+      await this.purgeImages(id);
       this.events.emit(id);
     }
     // DB 상태와 무관하게 TTL(+여유 30초)을 넘긴 로컬 이미지는 무조건 파기
-    await this.store.purgeOlderThan(this.ttlMs + 30_000);
+    for (const id of await this.store.purgeOlderThan(this.ttlMs + 30_000)) this.mimes.delete(id);
   }
 
   async start(): Promise<void> {
@@ -376,7 +552,47 @@ export class AnalysisJobService {
   async stop(): Promise<void> {
     if (this.sweepTimer) clearInterval(this.sweepTimer);
     for (const c of this.running.values()) c.abort();
+    this.mimes.clear();
     await this.store.purgeAll();
+  }
+}
+
+/**
+ * 같은 이름의 음식을 전에 사용자가 먹은 양을 고쳐 저장했다면, 그 g 과 값을 기본값으로 쓴다
+ * (같은 카페 음료, 같은 구내식당 메뉴). 반드시 그 사용자의 기록만 본다 (최근 90일). 영양성분을 읽은 항목은 건드리지 않는다.
+ */
+export async function applyPersonalHistory(db: Db, userId: string, items: AnalyzedItem[]): Promise<AnalyzedItem[]> {
+  const names = [...new Set(items.filter((i) => !i.from_label && i.amount_unit === 'g').map((i) => i.name))];
+  if (names.length === 0) return items;
+  try {
+    const rows = await query<{ name: string; grams: number; carbs: number; protein: number; fat: number; kcal: number | null }>(
+      db,
+      `SELECT DISTINCT ON (mi.name) mi.name, mi.grams, mi.carbs_per_100g AS carbs, mi.protein_per_100g AS protein, mi.fat_per_100g AS fat, mi.kcal_per_100g AS kcal
+         FROM meal_items mi JOIN meals m ON m.id = mi.meal_id
+        WHERE m.user_id = $1 AND mi.grams_source = 'user' AND mi.amount_unit = 'g' AND mi.grams IS NOT NULL
+          AND m.eaten_at > $2 AND mi.name IN (${names.map((_, i) => `$${i + 3}`).join(', ')})
+        ORDER BY mi.name, m.eaten_at DESC`,
+      [userId, new Date(clock.now().getTime() - 90 * 86_400_000), ...names],
+    );
+    const mine = new Map(rows.map((r) => [r.name, r]));
+    return items.map((item) => {
+      const r = !item.from_label && item.amount_unit === 'g' ? mine.get(item.name) : undefined;
+      if (!r) return item;
+      const per100 = normalizePer100({ carbs: Number(r.carbs), protein: Number(r.protein), fat: Number(r.fat), kcal: r.kcal === null ? null : Number(r.kcal) });
+      if (!isValidPer100(per100)) return item;
+      const grams = Number(r.grams);
+      return {
+        ...item,
+        estimated_grams: grams,
+        grams_confidence: 'high' as const,
+        per_100g: per100,
+        nutrition: itemNutrition(grams, per100),
+        ai_raw: { ...item.ai_raw, personal: true },
+      };
+    });
+  } catch (err) {
+    console.error('[analysis] 개인 기록 조회 실패:', (err as Error).message);
+    return items;
   }
 }
 
@@ -384,13 +600,4 @@ let shared: AnalysisJobService | null = null;
 export function getAnalysisJobs(): AnalysisJobService {
   shared ??= new AnalysisJobService();
   return shared;
-}
-
-/** 저장 시 분석 작업 연결: 본인 작업이고 성공한 작업만 */
-export async function assertOwnSucceededJob(userId: string, jobId: string): Promise<void> {
-  const row = await queryOne(pool, `SELECT 1 FROM food_analysis_jobs WHERE id = $1 AND user_id = $2 AND status = 'succeeded'`, [
-    jobId,
-    userId,
-  ]);
-  if (!row) throw new HttpError(400, 'INVALID_ANALYSIS_JOB', '분석 결과를 찾을 수 없습니다.');
 }

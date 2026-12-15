@@ -1,14 +1,38 @@
-import type { AnalyzedItem, Category, Confidence, LabelOption, LabelView, MealItem, MealTotals, Per100g } from '../../api/types';
+import type { AnalyzedItem, Category, Confidence, LabelOption, LabelView, MealItem, MealTotals, Per100g, PerServing } from '../../api/types';
 import { Field, IconButton, IconTrash, SegmentedControl } from '../../design';
 import { CATEGORIES, CONFIDENCE_LABEL } from '../../lib/constants';
 import { n1 } from '../../lib/format';
-import { itemNutrition, MAX_KCAL_PER_100, per100FromTotal, per100Valid, round1 } from '../../lib/nutrition';
+import {
+  itemNutrition,
+  MAX_KCAL_PER_100,
+  MAX_PER_SERVING_G,
+  MAX_PER_SERVING_KCAL,
+  MAX_SERVINGS,
+  per100FromTotal,
+  per100Valid,
+  round1,
+  servingNutrition,
+  type Macros,
+} from '../../lib/nutrition';
 
 /** 화면에서 편집 중인 음식 1개 (입력값은 문자열로 들고 있다가 저장할 때 숫자로 변환) */
 export interface DraftItem {
   key: string;
   name: string;
   category: Category;
+  /**
+   * 먹은 양의 단위. g = 먹은 양(g) × 100g당 값, serving = 제공량 × 개수.
+   * serving 은 g 이 적혀 있지 않은 영양성분(키오스크·앱 화면, "1개당")을 읽었을 때다: g 을 요구하지 않고 적힌 값을 그대로 쓴다.
+   */
+  unit: 'g' | 'serving';
+  /** 제공량의 이름 ("1회 제공량", "1개", "1인분") */
+  servingName: string;
+  /** 먹은 개수 (0.5 단위로 고른다) */
+  servings: string;
+  /** 제공량 1개의 값 */
+  perServing: MacroInputs;
+  /** 탄·단·지가 추정값이다 (열량만 적힌 화면) */
+  macrosEstimated: boolean;
   grams: string;
   /** AI 가 추정한 원래 g (사용자가 바꿨는지 판단용) */
   aiGrams: number | null;
@@ -30,7 +54,8 @@ export interface DraftItem {
    */
   totalBasis: MacroBasis | null;
   note: string;
-  aiRaw: Record<string, unknown> | null;
+  /** 분석 결과의 몇 번째 항목이었는지 (서버가 그 항목의 AI 원본을 붙인다). 직접 추가한 음식은 null */
+  analysisIndex: number | null;
 }
 
 export type MacroBasis = Record<keyof MacroInputs, number | null>;
@@ -52,13 +77,18 @@ let seq = 0;
 const key = () => `d${Date.now().toString(36)}${(seq++).toString(36)}`;
 const s = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v));
 
-const inputsOf = (v: Per100g): MacroInputs => ({ carbs: s(v.carbs), protein: s(v.protein), fat: s(v.fat), kcal: s(v.kcal) });
+const inputsOf = (v: Per100g | PerServing): MacroInputs => ({ carbs: s(v.carbs), protein: s(v.protein), fat: s(v.fat), kcal: s(v.kcal) });
 
 export function emptyDraft(): DraftItem {
   return {
     key: key(),
     name: '',
     category: '한식',
+    unit: 'g',
+    servingName: '',
+    servings: '1',
+    perServing: { ...NO_INPUT },
+    macrosEstimated: false,
     grams: '',
     aiGrams: null,
     confidence: null,
@@ -70,19 +100,26 @@ export function emptyDraft(): DraftItem {
     total: { ...NO_INPUT },
     totalBasis: null,
     note: '',
-    aiRaw: null,
+    analysisIndex: null,
   };
 }
 
-export function draftFromAnalysis(it: AnalyzedItem): DraftItem {
-  // 봉지·총 내용량으로 고르는 것은 영양성분표를 읽었을 때만이다. 음식 사진은 먹은 양(g)을 바로 고친다.
+/** index: 분석 결과에서 이 항목의 자리 */
+export function draftFromAnalysis(it: AnalyzedItem, index: number | null = null): DraftItem {
+  // 봉지·총 내용량으로 고르는 것은 영양성분을 읽었을 때만이다. 음식 사진은 먹은 양(g)을 바로 고친다.
   const label = it.from_label === true && it.label && it.label.options.length > 0 ? it.label : null;
-  // 영양성분표: 서버가 정한 기본 분량(1봉지, 없으면 총 내용량)이 골라진 상태로 시작한다
-  const first = label?.options.find((o) => o.grams === it.estimated_grams) ?? null;
+  const serving = it.amount_unit === 'serving' ? it.serving : null;
+  // 서버가 정한 기본 분량(1봉지, 없으면 총 내용량 / g 이 없으면 제공량 1개)이 골라진 상태로 시작한다
+  const first = serving ? (label?.options[0] ?? null) : (label?.options.find((o) => o.grams !== null && o.grams === it.estimated_grams) ?? null);
   return {
     key: key(),
     name: it.name,
     category: it.category,
+    unit: serving ? 'serving' : 'g',
+    servingName: serving?.name ?? '',
+    servings: serving ? s(serving.count) : '1',
+    perServing: serving ? inputsOf(serving.per) : { ...NO_INPUT },
+    macrosEstimated: it.macros_estimated === true,
     grams: s(it.estimated_grams),
     aiGrams: it.estimated_grams,
     confidence: it.grams_confidence,
@@ -94,7 +131,7 @@ export function draftFromAnalysis(it: AnalyzedItem): DraftItem {
     total: { ...NO_INPUT },
     totalBasis: null,
     note: it.note ?? '',
-    aiRaw: it.ai_raw,
+    analysisIndex: index,
   };
 }
 
@@ -103,6 +140,11 @@ export function draftFromMealItem(it: MealItem): DraftItem {
     key: it.id,
     name: it.name,
     category: it.category,
+    unit: it.amount_unit === 'serving' ? 'serving' : 'g',
+    servingName: it.serving_name ?? '',
+    servings: it.amount_unit === 'serving' ? s(it.servings) : '1',
+    perServing: it.per_serving ? inputsOf(it.per_serving) : { ...NO_INPUT },
+    macrosEstimated: false,
     grams: s(it.grams),
     aiGrams: it.grams_source === 'ai' ? it.grams : null,
     confidence: it.grams_confidence,
@@ -114,17 +156,28 @@ export function draftFromMealItem(it: MealItem): DraftItem {
     total: { ...NO_INPUT },
     totalBasis: null,
     note: it.note ?? '',
-    aiRaw: null,
+    analysisIndex: null,
   };
 }
 
-/** 표의 분량을 고른다: 먹은 양 = 그 분량 × count, 영양값 = 표의 그 열 (그래서 합계가 표에 적힌 숫자와 같다) */
+const PICK_STEP = 0.5;
+const MAX_PICK_COUNT = 20;
+const stepCount = (count: number) => Math.min(MAX_PICK_COUNT, Math.max(PICK_STEP, Math.round(count / PICK_STEP) * PICK_STEP));
+
+/**
+ * 표의 분량을 고른다: 먹은 양 = 그 분량 × count, 영양값 = 표의 그 열 (그래서 합계가 표에 적힌 숫자와 같다).
+ * g 이 적혀 있지 않은 분량이면 제공량 단위로 둔다 (g 을 지어내지 않는다).
+ */
 export function applyLabelPick(d: DraftItem, kind: LabelOption['kind'], count: number): DraftItem {
   const opt = d.label?.options.find((o) => o.kind === kind);
   if (!opt) return d;
-  const n = kind === 'total' ? 1 : Math.min(MAX_PICK_COUNT, Math.max(PICK_STEP, Math.round(count / PICK_STEP) * PICK_STEP));
+  const n = kind === 'total' && opt.grams !== null ? 1 : stepCount(count);
+  if (opt.grams === null || !opt.per_100g) {
+    return { ...d, unit: 'serving', pick: { kind, count: n }, servings: s(n), servingName: opt.name, perServing: inputsOf(opt.per) };
+  }
   return {
     ...d,
+    unit: 'g',
     pick: { kind, count: n },
     grams: s(round1(opt.grams * n)),
     mode: 'per100',
@@ -132,14 +185,32 @@ export function applyLabelPick(d: DraftItem, kind: LabelOption['kind'], count: n
   };
 }
 
-const PICK_STEP = 0.5;
-const MAX_PICK_COUNT = 20;
+/** 제공량 단위: 먹은 개수를 고친다 (0.5 단위, 0.5 ~ 20) */
+export function changeServings(d: DraftItem, count: number): DraftItem {
+  return { ...d, servings: s(stepCount(count)) };
+}
+
+/**
+ * 먹은 양의 단위를 바꾼다.
+ *  - g 으로: 지금의 합계(제공량 × 개수)를 "먹은 양 기준" 값으로 옮기고 g 칸을 비워 둔다 → g 을 적으면 100g당 값이 계산된다.
+ *  - 제공량으로: 적어 둔 제공량의 값으로 돌아간다.
+ */
+export function switchUnit(d: DraftItem, unit: 'g' | 'serving'): DraftItem {
+  if (unit === d.unit) return d;
+  if (unit === 'serving') return { ...d, unit, pick: null };
+  const n = evaluateDraft(d).nutrition;
+  const kcal = num(d.perServing.kcal) === null ? '' : s(n?.kcal);
+  return { ...d, unit, pick: null, grams: '', mode: 'total', total: { carbs: s(n?.carbs_g), protein: s(n?.protein_g), fat: s(n?.fat_g), kcal }, totalBasis: null };
+}
 
 /** "1봉지" × 2 → "2봉지", "1회 제공량" × 1.5 → "1.5회 제공량" */
 export function servingCountText(name: string, count: number): string {
   const unit = /^1\s*\S/.test(name) ? name.replace(/^1\s*/, '') : null;
   return unit ? `${n1(count)}${unit}` : `${name} × ${n1(count)}`;
 }
+
+/** 제공량 단위의 먹은 양: "1회 제공량 × 1", "1개 × 2", "1인분 × 0.5" */
+export const servingAmountText = (name: string | null | undefined, count: number | null | undefined): string => `${name?.trim() || '1인분'} × ${n1(count ?? 1)}`;
 
 const num = (v: string): number | null => {
   if (v.trim() === '') return null;
@@ -198,11 +269,43 @@ export function settleGrams(d: DraftItem): DraftItem {
 export interface DraftEval {
   grams: number | null;
   per100: Per100g | null;
+  /** 제공량 단위일 때: 먹은 개수와 제공량 1개의 값 */
+  serving: { servings: number; per: PerServing } | null;
+  /** 먹은 양 기준 합계 (서버·DB 와 같은 식). 먹은 양을 모르거나 입력이 맞지 않으면 null */
+  nutrition: Macros | null;
   error: string | null;
+}
+
+const NONE = { grams: null, per100: null, serving: null, nutrition: null };
+
+/** 제공량 단위의 입력값 해석 + 검증 */
+function evaluateServing(d: DraftItem): DraftEval {
+  if (!d.name.trim()) return { ...NONE, error: '음식 이름을 입력해 주세요.' };
+  const count = num(d.servings);
+  if (count === null || Number.isNaN(count) || count <= 0 || count > MAX_SERVINGS) {
+    return { ...NONE, error: `먹은 개수는 0보다 크고 ${MAX_SERVINGS} 이하로 입력해 주세요.` };
+  }
+  const [c, p, f] = [num(d.perServing.carbs) ?? 0, num(d.perServing.protein) ?? 0, num(d.perServing.fat) ?? 0];
+  const kcal = num(d.perServing.kcal);
+  if ([c, p, f].some((v) => Number.isNaN(v) || v < 0) || (kcal !== null && (Number.isNaN(kcal) || kcal < 0))) {
+    return { ...NONE, error: '영양값은 0 이상의 숫자로 입력해 주세요.' };
+  }
+  if ([c, p, f].some((v) => v > MAX_PER_SERVING_G) || (kcal !== null && kcal > MAX_PER_SERVING_KCAL)) {
+    return { ...NONE, error: '영양값이 너무 커요. 다시 확인해 주세요.' };
+  }
+  const per: PerServing = { carbs: round1(c), protein: round1(p), fat: round1(f), ...(kcal === null ? {} : { kcal: round1(kcal) }) };
+  const servings = round1(count);
+  return { grams: null, per100: null, serving: { servings, per }, nutrition: servingNutrition(servings, per), error: null };
 }
 
 /** 입력값 해석 + 검증 */
 export function evaluateDraft(d: DraftItem): DraftEval {
+  if (d.unit === 'serving') return evaluateServing(d);
+  const r = evaluateGrams(d);
+  return { ...r, serving: null, nutrition: r.per100 ? itemNutrition(r.grams, r.per100) : null };
+}
+
+function evaluateGrams(d: DraftItem): Pick<DraftEval, 'grams' | 'per100' | 'error'> {
   const grams = num(d.grams);
   if (!d.name.trim()) return { grams, per100: null, error: '음식 이름을 입력해 주세요.' };
   if (grams !== null && (Number.isNaN(grams) || grams <= 0 || grams > 5000)) {
@@ -246,8 +349,7 @@ export function evaluateDraft(d: DraftItem): DraftEval {
 export function draftTotals(drafts: DraftItem[]): MealTotals {
   const t = { carbs: 0, protein: 0, fat: 0, kcal: 0 };
   for (const d of drafts) {
-    const e = evaluateDraft(d);
-    const n = e.per100 ? itemNutrition(e.grams, e.per100) : null;
+    const n = evaluateDraft(d).nutrition;
     if (!n) continue;
     // 값이 0.1 단위라 10배 한 정수로 더한다
     t.carbs += Math.round(n.carbs_g * 10);
@@ -260,18 +362,27 @@ export function draftTotals(drafts: DraftItem[]): MealTotals {
 
 export function draftToPayload(d: DraftItem, source: 'ai' | 'manual') {
   const e = evaluateDraft(d);
+  const common = { name: d.name.trim(), category: d.category, note: d.note.trim() || null, analysis_index: source === 'ai' ? d.analysisIndex : null };
+  if (e.serving && !e.error) {
+    return { ...common, amount_unit: 'serving' as const, servings: e.serving.servings, serving_name: d.servingName.trim() || '1인분', per_serving: e.serving.per };
+  }
   if (e.error || !e.per100) throw new Error(e.error ?? '입력값을 확인해 주세요.');
   const userChangedGrams = e.grams !== d.aiGrams;
   return {
-    name: d.name.trim(),
-    category: d.category,
+    ...common,
+    amount_unit: 'g' as const,
     grams: e.grams,
     grams_source: e.grams === null ? null : source === 'ai' && !userChangedGrams ? 'ai' : 'user',
     grams_confidence: source === 'ai' ? d.confidence : null,
     per_100g: e.per100,
-    note: d.note.trim() || null,
-    ai_raw: d.aiRaw,
   };
+}
+
+/** 저장한 음식을 고칠 때 보내는 값 (먹은 양과 영양값은 단위에 맞는 칸만) */
+export function draftToPatch(d: DraftItem) {
+  const p = draftToPayload(d, 'manual');
+  const head = { name: p.name, category: p.category, note: p.note, amount_unit: p.amount_unit };
+  return p.amount_unit === 'serving' ? { ...head, servings: p.servings, serving_name: p.serving_name, per_serving: p.per_serving } : { ...head, grams: p.grams, per_100g: p.per_100g };
 }
 
 const MACROS = [
@@ -296,7 +407,8 @@ export function ItemEditor({
   showError?: boolean;
 }) {
   const e = evaluateDraft(draft);
-  const nutrition = e.per100 ? itemNutrition(e.grams, e.per100) : null;
+  const nutrition = e.nutrition;
+  const byServing = draft.unit === 'serving';
   /** 100g 을 먹었을 때의 값 = 100g당 영양값과 열량 */
   const per100g = e.per100 ? itemNutrition(100, e.per100) : null;
   const set = (patch: Partial<DraftItem>) => onChange({ ...draft, ...patch });
@@ -320,12 +432,24 @@ export function ItemEditor({
     } else set({ mode, totalBasis: mode === 'total' ? null : draft.totalBasis });
   };
 
-  const serving = draft.label?.options.find((o) => o.kind === 'serving') ?? null;
-  const total = draft.label?.options.find((o) => o.kind === 'total') ?? null;
-  const servingCount = draft.pick?.kind === 'serving' ? draft.pick.count : 1;
+  // g 이 적힌 표에서 고르는 분량 (1봉지 × n / 전부). g 이 없는 분량은 아래의 제공량 단위로 다룬다
+  const serving = draft.label?.options.find((o) => o.kind === 'serving' && o.grams !== null) ?? null;
+  const total = draft.label?.options.find((o) => o.kind === 'total' && o.grams !== null) ?? null;
+  // "전부"를 고른 상태에서 줄이면 전부에서 반 개를 뺀 만큼이 된다 (1개로 돌아가지 않는다)
+  const servingCount =
+    draft.pick?.kind === 'serving' ? draft.pick.count : draft.pick?.kind === 'total' && serving?.grams && total?.grams ? total.grams / serving.grams : 1;
+  const count = num(draft.servings);
+  const servings = count !== null && Number.isFinite(count) && count > 0 ? count : 1;
+  /** 제공량으로 적어 둔 값이 있으면 g 으로 바꿨다가도 돌아갈 수 있다 */
+  const canUseServing = !byServing && draft.servingName !== '' && MACROS.some(([k]) => draft.perServing[k] !== '');
 
-  const macroInputs = draft.mode === 'per100' ? draft.per100 : draft.total;
-  const setMacro = (k: keyof MacroInputs, v: string) => (draft.mode === 'per100' ? set({ per100: { ...draft.per100, [k]: v } }) : onChange(changeTotal(draft, k, v)));
+  const macroInputs = byServing ? draft.perServing : draft.mode === 'per100' ? draft.per100 : draft.total;
+  const setMacro = (k: keyof MacroInputs, v: string) =>
+    byServing
+      ? set({ perServing: { ...draft.perServing, [k]: v } })
+      : draft.mode === 'per100'
+        ? set({ per100: { ...draft.per100, [k]: v } })
+        : onChange(changeTotal(draft, k, v));
 
   return (
     <section className="editor" aria-label={label}>
@@ -341,7 +465,26 @@ export function ItemEditor({
           </IconButton>
         )}
       </div>
-      {draft.label && (
+      {byServing && (
+        // g 이 적혀 있지 않은 영양성분: 먹은 양은 제공량의 개수다 (g 을 묻지 않는다)
+        <div className="labelpick__choices" role="group" aria-label="먹은 양 고르기">
+          <div className="stepper stepper--on">
+            <button type="button" aria-label="먹은 개수 줄이기" disabled={servings <= PICK_STEP} onClick={() => onChange(changeServings(draft, servings - PICK_STEP))}>
+              −
+            </button>
+            <span className="stepper__value" aria-live="polite">
+              {servingAmountText(draft.servingName, servings)}
+            </span>
+            <button type="button" aria-label="먹은 개수 늘리기" disabled={servings >= MAX_PICK_COUNT} onClick={() => onChange(changeServings(draft, servings + PICK_STEP))}>
+              +
+            </button>
+          </div>
+          <button type="button" className="labelpick__all" onClick={() => onChange(switchUnit(draft, 'g'))}>
+            g으로 적기
+          </button>
+        </div>
+      )}
+      {!byServing && (serving || total) && (
         // 영양성분표(과자 등): 먹은 양을 봉지 수로 고른다. 설명 없이 버튼만 둔다 (g 으로 고치려면 아래 먹은 양 칸)
         <div className="labelpick__choices" role="group" aria-label="먹은 양 고르기">
           {serving && (
@@ -374,8 +517,14 @@ export function ItemEditor({
           )}
         </div>
       )}
-      {draft.label && !draft.label.consistent && <p className="notice notice--warn">표의 숫자가 서로 맞지 않아요. 아래 값을 표와 비교해 주세요.</p>}
-      <div className="grid-2">
+      {canUseServing && (
+        <div className="labelpick__choices">
+          <button type="button" className="labelpick__all" onClick={() => onChange(switchUnit(draft, 'serving'))}>
+            {draft.servingName} 기준으로 적기
+          </button>
+        </div>
+      )}
+      {byServing ? (
         <Field label="카테고리">
           <select className="input" value={draft.category} onChange={(ev) => set({ category: ev.target.value as Category })}>
             {CATEGORIES.map((c) => (
@@ -383,37 +532,53 @@ export function ItemEditor({
             ))}
           </select>
         </Field>
-        <Field
-          label="먹은 양"
-          unit="g"
-          hint={draft.aiGrams !== null && !draft.fromLabel && draft.confidence ? `AI 추정, ${CONFIDENCE_LABEL[draft.confidence]}` : undefined}
-        >
-          <input
-            className="input"
-            inputMode="decimal"
-            value={draft.grams}
-            onChange={(ev) => onChange(changeGrams(draft, ev.target.value))}
-            onBlur={() => {
-              const settled = settleGrams(draft);
-              if (settled !== draft) onChange(settled);
-            }}
-          />
-        </Field>
-      </div>
-      {e.grams === null && !e.error && (
+      ) : (
+        <div className="grid-2">
+          <Field label="카테고리">
+            <select className="input" value={draft.category} onChange={(ev) => set({ category: ev.target.value as Category })}>
+              {CATEGORIES.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </Field>
+          <Field
+            label="먹은 양"
+            unit="g"
+            hint={draft.aiGrams !== null && !draft.fromLabel && draft.confidence ? `AI 추정, ${CONFIDENCE_LABEL[draft.confidence]}` : undefined}
+          >
+            <input
+              className="input"
+              inputMode="decimal"
+              value={draft.grams}
+              onChange={(ev) => onChange(changeGrams(draft, ev.target.value))}
+              onBlur={() => {
+                const settled = settleGrams(draft);
+                if (settled !== draft) onChange(settled);
+              }}
+            />
+          </Field>
+        </div>
+      )}
+      {!byServing && e.grams === null && !e.error && (
         <p className="notice notice--warn">먹은 양(g)을 모르면 비워 둬도 돼요. 대신 하루 합계에서는 빠지고, 나중에 채울 수 있어요.</p>
       )}
 
-      <SegmentedControl
-        label="영양값 입력 방식"
-        block
-        value={draft.mode}
-        onChange={switchMode}
-        options={[
-          { value: 'per100', label: '100g당 값' },
-          { value: 'total', label: '먹은 양 기준' },
-        ]}
-      />
+      {byServing ? (
+        <p className="computed__title">
+          {draft.servingName.trim() || '1인분'} 기준 {draft.macrosEstimated && <span className="tag">탄단지 추정</span>}
+        </p>
+      ) : (
+        <SegmentedControl
+          label="영양값 입력 방식"
+          block
+          value={draft.mode}
+          onChange={switchMode}
+          options={[
+            { value: 'per100', label: '100g당 값' },
+            { value: 'total', label: '먹은 양 기준' },
+          ]}
+        />
+      )}
       <div className="grid-3">
         {MACROS.map(([k, name]) => (
           <Field key={k} label={name} unit="g">
@@ -422,24 +587,32 @@ export function ItemEditor({
         ))}
       </div>
 
-      <Field
-        label={draft.mode === 'per100' ? '100g당 열량 (선택)' : '먹은 양의 열량 (선택)'}
-        unit="kcal"
-        hint="비워 두면 탄수화물·단백질·지방으로 계산해요. 표에 적힌 열량이나 술의 열량은 여기에 적어 주세요."
-      >
-        <input className="input" inputMode="decimal" value={macroInputs.kcal} onChange={(ev) => setMacro('kcal', ev.target.value)} />
-      </Field>
+      {byServing ? (
+        <Field label="열량" unit="kcal">
+          <input className="input" inputMode="decimal" value={macroInputs.kcal} onChange={(ev) => setMacro('kcal', ev.target.value)} />
+        </Field>
+      ) : (
+        <>
+          <Field
+            label={draft.mode === 'per100' ? '100g당 열량 (선택)' : '먹은 양의 열량 (선택)'}
+            unit="kcal"
+            hint="비워 두면 탄수화물·단백질·지방으로 계산해요. 표에 적힌 열량이나 술의 열량은 여기에 적어 주세요."
+          >
+            <input className="input" inputMode="decimal" value={macroInputs.kcal} onChange={(ev) => setMacro('kcal', ev.target.value)} />
+          </Field>
 
-      <p className="per100" aria-live="polite">
-        <span>
-          100g당 <b>{n1(per100g?.kcal)}</b> kcal
-        </span>
-        {draft.mode === 'total' && per100g && (
-          <span>
-            탄 {n1(per100g.carbs_g)} · 단 {n1(per100g.protein_g)} · 지 {n1(per100g.fat_g)}
-          </span>
-        )}
-      </p>
+          <p className="per100" aria-live="polite">
+            <span>
+              100g당 <b>{n1(per100g?.kcal)}</b> kcal
+            </span>
+            {draft.mode === 'total' && per100g && (
+              <span>
+                탄 {n1(per100g.carbs_g)} · 단 {n1(per100g.protein_g)} · 지 {n1(per100g.fat_g)}
+              </span>
+            )}
+          </p>
+        </>
+      )}
 
       <p className="computed__title">먹은 양 기준 합계</p>
       <div className="computed" aria-live="polite">

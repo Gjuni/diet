@@ -440,7 +440,8 @@ export function mealChecks(
     carbs_high: share.carbs_of_day_target_pct >= 45 || share.carbs_of_meal_kcal_pct >= 65,
     fat_high: share.fat_of_day_target_pct >= 50,
     kcal_high: share.kcal_of_day_target_pct >= 50 || day.kcal > targets.kcal,
-    protein_under_15g: slot !== 'snack' && meal.protein_g < 15,
+    // 간식이나 아주 가벼운 끼니(200kcal 미만: 음료 한 잔, 과자 한 개)에 단백질이 적다고 하는 것은 어색하다
+    protein_under_15g: slot !== 'snack' && meal.kcal >= 200 && meal.protein_g < 15,
   };
 }
 
@@ -573,7 +574,7 @@ export class MealCoachService {
 
         const meals = await loadMealsForDate(pool, userId, meal.local_date);
         const mine = meals.find((m) => m.id === mealId);
-        const counted = mine?.items.filter((it) => it.grams !== null) ?? [];
+        const counted = mine?.items.filter((it) => !it.needs_grams) ?? [];
         // 먹은 양을 아는 음식이 하나도 없으면 살펴볼 것이 없다
         if (!mine || counted.length === 0) return await this.finish(userId, mealId, n, null, null);
         if ((await usedToday(userId, 'coach_meal')) >= config.gemini.coach.mealFeedbackDailyLimit) {
@@ -598,6 +599,8 @@ export class MealCoachService {
                 name: it.name,
                 category: it.category,
                 grams: it.grams,
+                // g 이 적혀 있지 않은 영양성분으로 기록한 음식: "1회 제공량 × 1" 처럼 개수로 먹은 양을 안다
+                ...(it.amount_unit === 'serving' ? { servings: it.servings, serving_name: it.serving_name } : {}),
                 carbs_g: it.carbs_g,
                 protein_g: it.protein_g,
                 fat_g: it.fat_g,

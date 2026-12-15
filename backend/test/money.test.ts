@@ -331,7 +331,7 @@ describe('회원 탈퇴', () => {
     expect(await owned('workout_summaries')).toBe(1);
 
     expect((await c.del('/me', { password: 'wrong-password1' })).status).toBe(400);
-    expect((await c.del('/me', { password: 'password1234' })).status).toBe(204);
+    expect((await c.del('/me', { password: 'maple-river-4821' })).status).toBe(204);
 
     for (const table of ['money.records', 'money.categories', 'workout_sessions', 'workout_timers', 'workout_summaries', 'exercises', 'workout_categories', 'daily_logs', 'legacy_imports']) {
       const row = await queryOne<{ n: number }>(db, `SELECT count(*) AS n FROM ${table} WHERE user_id = $1`, [carol.id]);

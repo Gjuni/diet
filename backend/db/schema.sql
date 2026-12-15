@@ -190,10 +190,33 @@ CREATE OR REPLACE TRIGGER trg_password_resets_updated_at
   BEFORE UPDATE ON password_resets FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- -----------------------------------------------------------------------------
+-- login_failures: 로그인 실패 횟수 (계정 + 접속 IP 별)
+--   잠금은 틀린 쪽의 IP 에만 걸린다 → 남이 틀린 비밀번호를 계속 넣어도 계정 주인은 자기 자리에서 로그인할 수 있다.
+--   마지막 실패에서 잠금 시간(15분)이 지나면 처음부터 다시 센다. 하루 지난 행은 일일 정리에서 지운다.
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS login_failures (
+  user_id      uuid        NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ip           text        NOT NULL,
+  count        integer     NOT NULL DEFAULT 0,
+  window_start timestamptz NOT NULL,
+  locked_until timestamptz,
+  PRIMARY KEY (user_id, ip),
+  CONSTRAINT login_failures_count CHECK (count >= 0),
+  CONSTRAINT login_failures_ip    CHECK (char_length(ip) <= 64)
+);
+
+CREATE INDEX IF NOT EXISTS login_failures_window_idx ON login_failures (window_start);
+
+-- -----------------------------------------------------------------------------
 -- food_analysis_jobs: 사진 분석 작업
 --   이미지는 분석하는 동안에만 서버 임시 디렉터리에 (작업별 키로) 암호화 저장하고,
 --   분석이 끝나면 즉시 파기한 뒤 "분석 결과(result)"만 여기에 남긴다.
 --   이미지 자체는 DB 에 절대 저장하지 않는다 (지문/크기/형식만).
+--   사진은 작업당 1~2장 (image_count). 지문은 1장이면 그 사진의 것, 2장이면 두 지문을 이어 붙인 것의 지문이다.
+--   needs_closeup : 읽은 숫자가 갈려서 표 영역을 확대한 사진을 기다리는 중 (원본은 이미 파기했다)
+--   result        : 식사로 저장하면 그 순간 비운다. 저장하지 않은 결과는 일일 정리에서 24시간 뒤 비운다.
+--   verify        : 영양성분을 읽은 값이 어떻게 확정됐는지 (관리자 화면의 비율 집계용)
+--   prompt_version: 프롬프트·후처리의 판. 판이 다른 이전 결과는 같은 사진이어도 다시 쓰지 않는다.
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS food_analysis_jobs (
   id               uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -203,7 +226,10 @@ CREATE TABLE IF NOT EXISTS food_analysis_jobs (
   image_sha256     text        NOT NULL,
   image_bytes      integer     NOT NULL,
   image_mime       text        NOT NULL,
+  image_count      smallint    NOT NULL DEFAULT 1,
   image_purged_at  timestamptz,
+  prompt_version   smallint,
+  verify           text,
   result           jsonb,
   error_code       text,
   error_message    text,
@@ -218,18 +244,37 @@ CREATE TABLE IF NOT EXISTS food_analysis_jobs (
   expires_at       timestamptz NOT NULL,
   created_at       timestamptz NOT NULL DEFAULT now(),
   updated_at       timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT food_analysis_jobs_status      CHECK (status IN ('queued', 'processing', 'succeeded', 'failed', 'canceled', 'expired')),
+  CONSTRAINT food_analysis_jobs_status      CHECK (status IN ('queued', 'processing', 'needs_closeup', 'succeeded', 'failed', 'canceled', 'expired')),
   CONSTRAINT food_analysis_jobs_sha256      CHECK (image_sha256 ~ '^[0-9a-f]{64}$'),
   CONSTRAINT food_analysis_jobs_bytes       CHECK (image_bytes > 0 AND image_bytes <= 10485760),
   CONSTRAINT food_analysis_jobs_mime        CHECK (image_mime IN ('image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif')),
-  CONSTRAINT food_analysis_jobs_result      CHECK ((status = 'succeeded') = (result IS NOT NULL)),
+  CONSTRAINT food_analysis_jobs_result      CHECK (result IS NULL OR status IN ('processing', 'needs_closeup', 'succeeded')),
   CONSTRAINT food_analysis_jobs_result_obj  CHECK (result IS NULL OR jsonb_typeof(result) = 'object'),
   -- 끝난 작업은 반드시 이미지가 파기되어 있어야 한다
   CONSTRAINT food_analysis_jobs_purged      CHECK (status IN ('queued', 'processing') OR image_purged_at IS NOT NULL),
-  CONSTRAINT food_analysis_jobs_finished    CHECK (status IN ('queued', 'processing') OR finished_at IS NOT NULL),
+  CONSTRAINT food_analysis_jobs_finished    CHECK (status IN ('queued', 'processing', 'needs_closeup') OR finished_at IS NOT NULL),
   CONSTRAINT food_analysis_jobs_attempts    CHECK (attempts >= 0),
   CONSTRAINT food_analysis_jobs_expiry      CHECK (expires_at > created_at)
 );
+
+-- 이미 만들어진 DB: 컬럼을 더하고, 바뀐 제약을 다시 건다
+ALTER TABLE food_analysis_jobs ADD COLUMN IF NOT EXISTS image_count    smallint NOT NULL DEFAULT 1;
+ALTER TABLE food_analysis_jobs ADD COLUMN IF NOT EXISTS prompt_version smallint;
+ALTER TABLE food_analysis_jobs ADD COLUMN IF NOT EXISTS verify         text;
+ALTER TABLE food_analysis_jobs DROP CONSTRAINT IF EXISTS food_analysis_jobs_status;
+ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_status
+  CHECK (status IN ('queued', 'processing', 'needs_closeup', 'succeeded', 'failed', 'canceled', 'expired'));
+ALTER TABLE food_analysis_jobs DROP CONSTRAINT IF EXISTS food_analysis_jobs_result;
+ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_result
+  CHECK (result IS NULL OR status IN ('processing', 'needs_closeup', 'succeeded'));
+ALTER TABLE food_analysis_jobs DROP CONSTRAINT IF EXISTS food_analysis_jobs_finished;
+ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_finished
+  CHECK (status IN ('queued', 'processing', 'needs_closeup') OR finished_at IS NOT NULL);
+ALTER TABLE food_analysis_jobs DROP CONSTRAINT IF EXISTS food_analysis_jobs_image_count;
+ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_image_count CHECK (image_count BETWEEN 1 AND 2);
+ALTER TABLE food_analysis_jobs DROP CONSTRAINT IF EXISTS food_analysis_jobs_verify;
+ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_verify
+  CHECK (verify IS NULL OR verify IN ('ok', 'resolved_by_evidence', 'resolved_by_closeup', 'resolved_by_gemini', 'unresolved'));
 
 CREATE INDEX IF NOT EXISTS food_analysis_jobs_user_date_idx ON food_analysis_jobs (user_id, local_date);
 CREATE INDEX IF NOT EXISTS food_analysis_jobs_user_sha_idx  ON food_analysis_jobs (user_id, image_sha256, created_at DESC);
@@ -278,6 +323,10 @@ ALTER TABLE meals ADD CONSTRAINT meals_coach_level CHECK (coach_level IS NULL OR
 
 -- -----------------------------------------------------------------------------
 -- meal_items: 음식 1개. 100g당 매크로 + 섭취 g 저장, 실제 섭취량은 GENERATED 컬럼.
+--   먹은 양의 단위(amount_unit)는 둘이다.
+--     g       : grams × 100g당 값 (음식 사진, g 이 적힌 영양성분표, 직접 입력)
+--     serving : servings × 제공량 1개의 값 (g 이 적혀 있지 않은 영양성분표·키오스크·앱 화면. "1회 제공량 × 1", "1개 × 2")
+--               표에 적힌 숫자를 그대로 담는다. grams 는 비운다 — g 을 지어내지 않는다.
 --   섭취 매크로 = round(g / 100 × 100g당 값, 1)
 --   kcal        = 탄수화물 g × 4 + 단백질 g × 4 + 지방 g × 9 (반올림된 매크로 기준)
 --   grams 가 NULL 이면 섭취량/kcal 도 NULL → 일일 합계(SUM)에서 자동 제외.
@@ -297,14 +346,31 @@ CREATE TABLE IF NOT EXISTS meal_items (
   -- 100g당 열량을 따로 아는 경우(영양성분표의 표기 열량, 술). NULL 이면 탄×4 + 단×4 + 지×9 로 계산한다.
   kcal_per_100g     numeric(5,1),
   note              text,
-  carbs_g           numeric(7,1) GENERATED ALWAYS AS (round(grams * carbs_per_100g / 100, 1)) STORED,
-  protein_g         numeric(7,1) GENERATED ALWAYS AS (round(grams * protein_per_100g / 100, 1)) STORED,
-  fat_g             numeric(7,1) GENERATED ALWAYS AS (round(grams * fat_per_100g / 100, 1)) STORED,
+  amount_unit         text         NOT NULL DEFAULT 'g',
+  servings            numeric(4,1),
+  serving_name        text,
+  carbs_per_serving   numeric(6,1),
+  protein_per_serving numeric(6,1),
+  fat_per_serving     numeric(6,1),
+  kcal_per_serving    numeric(6,1),
+  carbs_g           numeric(7,1) GENERATED ALWAYS AS (
+                      CASE WHEN amount_unit = 'serving' THEN round(servings * carbs_per_serving, 1)
+                           ELSE round(grams * carbs_per_100g / 100, 1) END) STORED,
+  protein_g         numeric(7,1) GENERATED ALWAYS AS (
+                      CASE WHEN amount_unit = 'serving' THEN round(servings * protein_per_serving, 1)
+                           ELSE round(grams * protein_per_100g / 100, 1) END) STORED,
+  fat_g             numeric(7,1) GENERATED ALWAYS AS (
+                      CASE WHEN amount_unit = 'serving' THEN round(servings * fat_per_serving, 1)
+                           ELSE round(grams * fat_per_100g / 100, 1) END) STORED,
   kcal              numeric(8,1) GENERATED ALWAYS AS (
-                      CASE WHEN kcal_per_100g IS NOT NULL THEN round(grams * kcal_per_100g / 100, 1)
-                         ELSE round(grams * carbs_per_100g   / 100, 1) * 4
-                            + round(grams * protein_per_100g / 100, 1) * 4
-                            + round(grams * fat_per_100g     / 100, 1) * 9 END) STORED,
+                      CASE WHEN amount_unit = 'serving' AND kcal_per_serving IS NOT NULL THEN round(servings * kcal_per_serving, 1)
+                           WHEN amount_unit = 'serving' THEN round(servings * carbs_per_serving, 1) * 4
+                                                           + round(servings * protein_per_serving, 1) * 4
+                                                           + round(servings * fat_per_serving, 1) * 9
+                           WHEN kcal_per_100g IS NOT NULL THEN round(grams * kcal_per_100g / 100, 1)
+                           ELSE round(grams * carbs_per_100g   / 100, 1) * 4
+                              + round(grams * protein_per_100g / 100, 1) * 4
+                              + round(grams * fat_per_100g     / 100, 1) * 9 END) STORED,
   ai_raw            jsonb,
   created_at        timestamptz  NOT NULL DEFAULT now(),
   updated_at        timestamptz  NOT NULL DEFAULT now(),
@@ -349,6 +415,59 @@ BEGIN
                             + round(grams * fat_per_100g     / 100, 1) * 9 END) STORED;
   END IF;
 END $$;
+
+-- 먹은 양을 "제공량 × 개수"로 담는 칸 (이미 운영 중인 DB 용).
+-- 실제 섭취량(GENERATED)의 식에 제공량 갈래를 넣어야 하므로 네 컬럼을 지우고 다시 만든다.
+-- 값은 저장된 양과 영양값에서 다시 계산되므로 잃는 것이 없다. (v_daily_nutrition 은 이 파일 아래에서 다시 만든다)
+ALTER TABLE meal_items ADD COLUMN IF NOT EXISTS amount_unit         text NOT NULL DEFAULT 'g';
+ALTER TABLE meal_items ADD COLUMN IF NOT EXISTS servings            numeric(4,1);
+ALTER TABLE meal_items ADD COLUMN IF NOT EXISTS serving_name        text;
+ALTER TABLE meal_items ADD COLUMN IF NOT EXISTS carbs_per_serving   numeric(6,1);
+ALTER TABLE meal_items ADD COLUMN IF NOT EXISTS protein_per_serving numeric(6,1);
+ALTER TABLE meal_items ADD COLUMN IF NOT EXISTS fat_per_serving     numeric(6,1);
+ALTER TABLE meal_items ADD COLUMN IF NOT EXISTS kcal_per_serving    numeric(6,1);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name = 'meal_items' AND column_name = 'carbs_g'
+       AND generation_expression LIKE '%amount_unit%'
+  ) THEN
+    DROP VIEW IF EXISTS v_daily_nutrition;
+    ALTER TABLE meal_items DROP COLUMN IF EXISTS carbs_g, DROP COLUMN IF EXISTS protein_g, DROP COLUMN IF EXISTS fat_g, DROP COLUMN IF EXISTS kcal;
+    ALTER TABLE meal_items ADD COLUMN carbs_g numeric(7,1) GENERATED ALWAYS AS (
+                      CASE WHEN amount_unit = 'serving' THEN round(servings * carbs_per_serving, 1)
+                           ELSE round(grams * carbs_per_100g / 100, 1) END) STORED;
+    ALTER TABLE meal_items ADD COLUMN protein_g numeric(7,1) GENERATED ALWAYS AS (
+                      CASE WHEN amount_unit = 'serving' THEN round(servings * protein_per_serving, 1)
+                           ELSE round(grams * protein_per_100g / 100, 1) END) STORED;
+    ALTER TABLE meal_items ADD COLUMN fat_g numeric(7,1) GENERATED ALWAYS AS (
+                      CASE WHEN amount_unit = 'serving' THEN round(servings * fat_per_serving, 1)
+                           ELSE round(grams * fat_per_100g / 100, 1) END) STORED;
+    ALTER TABLE meal_items ADD COLUMN kcal numeric(8,1) GENERATED ALWAYS AS (
+                      CASE WHEN amount_unit = 'serving' AND kcal_per_serving IS NOT NULL THEN round(servings * kcal_per_serving, 1)
+                           WHEN amount_unit = 'serving' THEN round(servings * carbs_per_serving, 1) * 4
+                                                           + round(servings * protein_per_serving, 1) * 4
+                                                           + round(servings * fat_per_serving, 1) * 9
+                           WHEN kcal_per_100g IS NOT NULL THEN round(grams * kcal_per_100g / 100, 1)
+                           ELSE round(grams * carbs_per_100g   / 100, 1) * 4
+                              + round(grams * protein_per_100g / 100, 1) * 4
+                              + round(grams * fat_per_100g     / 100, 1) * 9 END) STORED;
+  END IF;
+END $$;
+ALTER TABLE meal_items DROP CONSTRAINT IF EXISTS meal_items_amount_unit;
+ALTER TABLE meal_items ADD CONSTRAINT meal_items_amount_unit CHECK (amount_unit IN ('g', 'serving'));
+-- 제공량 단위: g 은 비우고, 개수와 제공량 1개의 값이 있어야 한다. g 단위: 제공량 칸은 비운다.
+ALTER TABLE meal_items DROP CONSTRAINT IF EXISTS meal_items_serving;
+ALTER TABLE meal_items ADD CONSTRAINT meal_items_serving CHECK (
+  (amount_unit = 'g' AND servings IS NULL)
+  OR (amount_unit = 'serving' AND grams IS NULL AND servings > 0 AND servings <= 99
+      AND carbs_per_serving >= 0 AND carbs_per_serving <= 2000
+      AND protein_per_serving >= 0 AND protein_per_serving <= 2000
+      AND fat_per_serving >= 0 AND fat_per_serving <= 2000
+      AND (kcal_per_serving IS NULL OR (kcal_per_serving >= 0 AND kcal_per_serving <= 9999))));
+ALTER TABLE meal_items DROP CONSTRAINT IF EXISTS meal_items_serving_name;
+ALTER TABLE meal_items ADD CONSTRAINT meal_items_serving_name CHECK (serving_name IS NULL OR char_length(btrim(serving_name)) BETWEEN 1 AND 12);
 
 CREATE INDEX IF NOT EXISTS meal_items_meal_idx ON meal_items (meal_id, position);
 
@@ -630,14 +749,15 @@ CREATE TABLE IF NOT EXISTS legacy_imports (
 -- 집계 뷰
 -- -----------------------------------------------------------------------------
 
--- 일별 매크로/kcal 합계. g 미입력(grams IS NULL) 항목은 합계에서 빠지고 개수만 센다.
+-- 일별 매크로/kcal 합계. g 미입력(g 단위인데 grams IS NULL) 항목은 합계에서 빠지고 개수만 센다.
+-- 제공량 단위(amount_unit = 'serving')는 g 이 없는 것이 정상이므로 세지 않는다.
 CREATE OR REPLACE VIEW v_daily_nutrition AS
 SELECT
   m.user_id,
   m.local_date,
   count(DISTINCT m.id)                                   AS meal_count,
   count(mi.id)                                           AS item_count,
-  count(mi.id) FILTER (WHERE mi.grams IS NULL)           AS items_missing_grams,
+  count(mi.id) FILTER (WHERE mi.grams IS NULL AND mi.amount_unit = 'g') AS items_missing_grams,
   coalesce(sum(mi.carbs_g), 0)::numeric(9,1)             AS carbs_g,
   coalesce(sum(mi.protein_g), 0)::numeric(9,1)           AS protein_g,
   coalesce(sum(mi.fat_g), 0)::numeric(9,1)               AS fat_g,

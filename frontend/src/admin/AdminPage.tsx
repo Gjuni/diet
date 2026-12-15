@@ -32,7 +32,7 @@ interface Overview {
     largest_tables: Array<{ name: string; bytes: number }>;
     counts: { meals: number; meal_items: number; workout_sessions: number; money_records: number; daily_logs: number };
   };
-  users: { total: number; pending: number; new_7d: number; closed: number; signup_requires_approval: boolean };
+  users: { total: number; pending: number; new_7d: number; closed: number; signup_requires_approval: boolean; signup_paused: boolean };
   ai: {
     limits_per_user: { analyze: number; coach_target: number; coach_meal: number; coach_workout: number };
     by_kind_today: Array<{ kind: string; label: string; requests: number; failed: number; tokens_in: number; tokens_out: number; avg_latency_ms: number | null }>;
@@ -40,8 +40,21 @@ interface Overview {
     keys: Array<{ name: string; requests: number; successes: number; rate_limited: number; failures: number; exhausted: boolean }>;
     recent_failures: Array<{ at: string; label: string; error_code: string | null }>;
     top_users_today: Array<{ email: string; requests: number }>;
+    /** 영양성분 검증: 지금 방식, 오늘 검증 모델을 부른 횟수, 오늘 표 사진이 어떻게 확정됐는지 */
+    label_verify: {
+      configured: boolean;
+      mode: 'muse' | 'gemini_only';
+      fixed: boolean;
+      reason: string | null;
+      changed_at: string | null;
+      calls_today: { calls: number; ok: number; failed: number };
+      labels_today: { ok: number; resolved_by_evidence: number; resolved_by_closeup: number; resolved_by_gemini: number; unresolved: number };
+    };
   };
 }
+
+/** 검증 모델을 쓰지 않게 된 이유 */
+const VERIFY_OFF: Record<string, string> = { model_missing: '모델이 없어짐', paid: '유료로 바뀜', unstable: '응답 불안정', key_invalid: '키가 맞지 않음' };
 
 interface AdminUser {
   id: string;
@@ -112,6 +125,7 @@ function Usage({ label, usedBytes, totalBytes }: { label: string; usedBytes: num
 function LoginForm({ onLogin }: { onLogin: (token: string) => void }) {
   const [email, setEmail] = useState('');
   const [pw, setPw] = useState('');
+  const [code, setCode] = useState('');
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
@@ -119,10 +133,11 @@ function LoginForm({ onLogin }: { onLogin: (token: string) => void }) {
     setErr(null);
     setBusy(true);
     try {
-      const r = await adminFetch<{ token: string }>('/login', null, { method: 'POST', body: { email, password: pw } });
+      const r = await adminFetch<{ token: string }>('/login', null, { method: 'POST', body: { email, password: pw, ...(code.trim() ? { code: code.trim() } : {}) } });
       onLogin(r.token);
     } catch (x) {
-      setErr(x instanceof ApiError && x.status === 404 ? '이 서버에는 관리자 계정이 설정돼 있지 않아요.' : x instanceof Error ? x.message : '로그인하지 못했어요.');
+      // 서버는 틀린 값·잠김·관리자 없음을 구별해 주지 않는다 (없는 주소와 같은 답)
+      setErr(x instanceof ApiError && x.status === 404 ? '로그인하지 못했어요. 입력한 값을 확인해 주세요. 여러 번 틀리면 15분 동안 받지 않아요.' : x instanceof Error ? x.message : '로그인하지 못했어요.');
     } finally {
       setBusy(false);
     }
@@ -139,6 +154,9 @@ function LoginForm({ onLogin }: { onLogin: (token: string) => void }) {
         </Field>
         <Field label="비밀번호">
           <input className="input" type="password" autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} required />
+        </Field>
+        <Field label="인증 코드 (2단계 인증을 켰을 때)">
+          <input className="input" inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={code} onChange={(e) => setCode(e.target.value)} />
         </Field>
         {err && (
           <p className="notice notice--error" role="alert">
@@ -215,7 +233,8 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
       setUsers(u.users);
       setError(null);
     } catch (x) {
-      if (x instanceof ApiError && x.status === 401) return onLogout();
+      // 로그인이 끝났다: 만료는 401, 쓸 수 없게 된 토큰은 없는 주소와 같은 404 로 온다
+      if (x instanceof ApiError && (x.status === 401 || x.status === 404)) return onLogout();
       setError(x instanceof Error ? x.message : '불러오지 못했어요.');
     }
   }, [token, onLogout]);
@@ -224,10 +243,11 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
     void load();
   }, [load]);
 
-  const act = async (path: string, method: string, done: string) => {
+  /** body: 지우는 요청에는 대상 계정의 이메일을 함께 보낸다 (서버가 대상이 맞는지 다시 본다) */
+  const act = async (path: string, method: string, done: string, body?: unknown) => {
     setBusy(true);
     try {
-      await adminFetch(path, token, { method });
+      await adminFetch(path, token, { method, body });
       toast(done);
       await load();
     } catch (x) {
@@ -269,7 +289,8 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
           {overview.users.signup_requires_approval
             ? '새로 가입한 사람은 승인 대기로 들어와요. 활성을 눌러야 로그인할 수 있어요.'
             : '지금은 가입하면 바로 쓸 수 있어요 (가입 승인이 꺼져 있어요).'}
-          {pending.length > 0 ? ` 승인 대기 ${n0(pending.length)}명.` : ''} 최근 7일 가입 {n0(overview.users.new_7d)}명 · 삭제된 계정 {n0(overview.users.closed)}개
+          {pending.length > 0 ? ` 승인 대기 ${n0(pending.length)}명.` : ''}
+          {overview.users.signup_paused ? ' 승인 대기가 너무 많아 지금은 가입을 받지 않고 있어요.' : ''} 최근 7일 가입 {n0(overview.users.new_7d)}명 · 삭제된 계정 {n0(overview.users.closed)}개
         </p>
         {users.length === 0 ? (
           <p className="sub">아직 가입한 계정이 없어요.</p>
@@ -281,8 +302,8 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
                 user={u}
                 busy={busy}
                 onApprove={() => act(`/users/${u.id}/approve`, 'POST', `${u.nickname} 님을 활성으로 바꿨어요.`)}
-                onReset={() => act(`/users/${u.id}/reset-records`, 'POST', `${u.nickname} 님의 기록을 모두 지웠어요.`)}
-                onDelete={() => act(`/users/${u.id}`, 'DELETE', `${u.nickname} 님의 계정과 기록을 지웠어요.`)}
+                onReset={() => act(`/users/${u.id}/reset-records`, 'POST', `${u.nickname} 님의 기록을 모두 지웠어요.`, { email: u.email })}
+                onDelete={() => act(`/users/${u.id}`, 'DELETE', `${u.nickname} 님의 계정과 기록을 지웠어요.`, { email: u.email })}
               />
             ))}
           </ul>
@@ -345,6 +366,28 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
               text
             />
           ))}
+        </Rows>
+        <p className="admin-section">영양성분 검증 (오늘)</p>
+        <Rows>
+          <Row
+            label="방식"
+            value={
+              !ai.label_verify.configured
+                ? 'Gemini 만으로 (검증 모델 없음)'
+                : ai.label_verify.mode === 'muse'
+                  ? `다른 모델로 대조${ai.label_verify.fixed ? ' (고정)' : ''}`
+                  : `Gemini 만으로${ai.label_verify.reason ? ` · ${VERIFY_OFF[ai.label_verify.reason] ?? ai.label_verify.reason}` : ''}${ai.label_verify.changed_at ? ` · ${dateTime(ai.label_verify.changed_at)}부터` : ''}`
+            }
+            text
+          />
+          <Row label="검증 모델 호출" value={`${n0(ai.label_verify.calls_today.calls)}회 · 실패 ${n0(ai.label_verify.calls_today.failed)}`} text />
+          <Row
+            label="표 사진"
+            value={`통과 ${n0(ai.label_verify.labels_today.ok)} · 근거로 확정 ${n0(ai.label_verify.labels_today.resolved_by_evidence)} · 확대해 확정 ${n0(
+              ai.label_verify.labels_today.resolved_by_closeup + ai.label_verify.labels_today.resolved_by_gemini,
+            )} · 미확정 ${n0(ai.label_verify.labels_today.unresolved)}`}
+            text
+          />
         </Rows>
         <p className="small sub">
           한 사람이 하루에 쓸 수 있는 횟수: 사진 분석 {ai.limits_per_user.analyze} · 목표 추천 {ai.limits_per_user.coach_target} · 끼니 피드백 {ai.limits_per_user.coach_meal} · 운동 정리 {ai.limits_per_user.coach_workout}

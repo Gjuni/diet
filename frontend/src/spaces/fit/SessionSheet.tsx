@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
 import type { Measure, WorkoutSession } from '../../api/types';
 import { BottomSheet, Button, ConfirmButton, Field, IconButton, IconClose, IconPlus, useToast } from '../../design';
@@ -6,7 +6,7 @@ import { isValidTime } from '../../lib/date';
 import { fmtDuration, n0 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
-import { toInt } from './workoutUtil';
+import { LEAVE_HINT, leaveSaving, toInt } from './workoutUtil';
 
 interface Draft {
   weight: string;
@@ -54,7 +54,7 @@ function toPayload(measure: Measure, drafts: Draft[]): { sets: Array<Record<stri
   return { sets, error: null };
 }
 
-/** 운동 세션 입력 시트 (추가 / 수정). 수정은 세트 전체를 새로 보낸다. */
+/** 운동 세션 입력 시트 (추가 / 수정). 수정은 세트 전체를 새로 보낸다. 저장을 누르지 않고 닫아도 적은 것은 저장된다. */
 export function SessionSheet({
   exercise,
   date,
@@ -80,6 +80,12 @@ export function SessionSheet({
   const [kcal, setKcal] = useState(session?.kcal_input == null ? '' : String(session.kcal_input));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // 닫을 때 저장할지: 열었을 때와 달라졌는지로 본다 (새 기록은 아무것도 적지 않았으면 그냥 닫는다)
+  const typed = JSON.stringify([drafts, time, memo, kcal]);
+  const opened = useRef(typed).current;
+  const dirty = typed !== opened && !(session === null && drafts.every(isBlank));
+  const [warnedAt, setWarnedAt] = useState<string | null>(null);
+  const warned = warnedAt === typed;
 
   const update = (i: number, patch: Partial<Draft>) => setDrafts((prev) => prev.map((d, j) => (j === i ? { ...d, ...patch } : d)));
   // 새 세트는 빈칸으로 만든다 (앞 세트의 값을 가져오지 않는다 — 한 것만 적는다)
@@ -92,12 +98,16 @@ export function SessionSheet({
   const typedKcal = toInt(kcal);
   const estimate = measure === 'duration' && kcalPerMin != null && totalSec > 0 ? Math.round((kcalPerMin * totalSec) / 60) : null;
 
-  const save = async () => {
+  const save = async (): Promise<boolean> => {
+    const fail = (message: string) => {
+      setError(message);
+      return false;
+    };
     setError(null);
     const { sets, error: bad } = toPayload(measure, drafts);
-    if (bad) return setError(bad);
-    if (!isValidTime(time)) return setError('시각을 다시 입력해 주세요.');
-    if (typedKcal !== null && !(typedKcal >= 1 && typedKcal <= 5000)) return setError('칼로리는 1~5000 사이로 적어 주세요.');
+    if (bad) return fail(bad);
+    if (!isValidTime(time)) return fail('시각을 다시 입력해 주세요.');
+    if (typedKcal !== null && !(typedKcal >= 1 && typedKcal <= 5000)) return fail('칼로리는 1~5000 사이로 적어 주세요.');
     setBusy(true);
     try {
       const memoValue = memo.trim() || null;
@@ -108,8 +118,9 @@ export function SessionSheet({
       changed();
       toast('운동을 저장했어요');
       onClose();
+      return true;
     } catch (e) {
-      setError(errorMessage(e));
+      return fail(errorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -118,9 +129,9 @@ export function SessionSheet({
   return (
     <BottomSheet
       title={exercise.name}
-      onClose={onClose}
+      onClose={() => leaveSaving({ dirty, busy, warned, save, close: onClose, warn: () => setWarnedAt(typed) })}
       footer={
-        <Button variant="primary" block disabled={busy} onClick={save}>
+        <Button variant="primary" block disabled={busy} onClick={() => void save()}>
           {busy ? '저장하는 중' : '저장'}
         </Button>
       }
@@ -191,6 +202,7 @@ export function SessionSheet({
       {error && (
         <p className="notice notice--error" role="alert">
           {error}
+          {warned && ` ${LEAVE_HINT}`}
         </p>
       )}
       {session && (

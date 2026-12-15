@@ -173,7 +173,7 @@ sudo ln -s /etc/nginx/sites-available/jjanfit.conf /etc/nginx/sites-enabled/ && 
 sudo certbot --nginx -d 실제.도메인            # 인증서 발급 + 자동 갱신 등록. ssl_certificate 줄을 채운다.
 sudo nginx -t && sudo systemctl reload nginx
 ```
-- `client_max_body_size 11m`(사진 10MB), `proxy_read_timeout 40s`(분석 long-poll 25초).
+- `client_max_body_size 5m`(사진 2장 × 2MB), `proxy_read_timeout 40s`(분석 long-poll 25초).
 - 정적 응답에는 CSP 등 보안 헤더가 붙는다. 스크립트·글꼴·연결은 같은 출처만 허용한다.
 - 인증서 발급 전에는 `listen 443 ssl` 때문에 `nginx -t` 가 실패한다. certbot 이 먼저 80 으로 검증하도록,
   처음에는 `server { listen 80; server_name 실제.도메인; root /srv/jjanfit/frontend/dist; }` 만 두고 certbot 을 돌린 뒤 이 파일로 바꿔도 된다.
@@ -452,3 +452,19 @@ PostgreSQL 16 에 붙여 브라우저로 확인했다: CSP 위반 없음, 새로
 백엔드 테스트 173개는 PGlite 와 실제 PostgreSQL 16 양쪽에서 통과했다(`TEST_DATABASE_URL=... npm test`).
 
 이 저장소의 첫 배포 설계는 Oracle Cloud 서버 두 대(원본 + 논리 복제본)였다. 그 설정과 스크립트(`deploy/replica/` 등)는 Git 이력에 있다.
+
+## 2026-12-15 변경 뒤에 서버에서 할 일
+
+코드를 받은 뒤(`cd ~/diet && git pull --ff-only origin main && bash deploy/update.sh`) 아래는 서버에서 직접 한다. 하지 않아도 앱은 동작한다(그만큼 덜 안전하거나 검증 없이 돈다).
+
+| 할 일 | 방법 |
+|---|---|
+| 영양성분 이중 검증 켜기 | `~/diet/backend/.env` 에 `OPENROUTER_API_KEYS=<키>` (여러 개면 쉼표) 를 적고 `pm2 restart jjanfit-api`. 비워 두면 Gemini 만으로 확인한다. 관리자 화면 "영양성분 검증"에 방식이 보인다. |
+| OpenRouter 계정 | 자동 충전을 끄고, 키에 사용 한도를 건다. 무료 모델만 부르지만(코드가 `:free` 가 아니면 부르지 않는다) 키가 새면 남이 쓸 수 있다. |
+| 관리자 API 접근 제한 | `/etc/nginx/snippets/jjanfit-admin-allow.conf` 에 `allow <내 IP>; deny all;` 을 적고 `sudo nginx -t && sudo systemctl reload nginx`. 고정 IP 가 없으면 `deny all;` 만 적고 쓸 때만 `ssh -L 8443:127.0.0.1:4000 <서버>` 로 접속한다. |
+| 관리자 2단계 인증 (선택) | `cd ~/diet/backend && npm run admin:totp:prod` → 나온 키를 인증 앱에 넣고 `.env` 에 `ADMIN_TOTP_SECRET=<키>` → `pm2 restart jjanfit-api`. |
+| 테스트 계정 | 관리자 화면에서 지우거나 비밀번호를 바꾼다. 새 비밀번호는 10자 이상이어야 한다. |
+| HTTPS | 도메인을 연결하고 `bash deploy/https.sh <도메인>`, `.env` 의 `COOKIE_SECURE=true`. 그 뒤 비밀번호·`JWT_SECRET` 을 바꾼다. |
+| 확인 | `curl -sI http://<서버>/api/time` 의 보안 헤더가 하나씩인지, `curl -s -o /dev/null -w "%{http_code}" http://<서버>/api/admin/overview` 가 404 인지. |
+
+DB 는 `update.sh` 의 `db:init:prod` 가 바꾼다: `meal_items` 에 제공량 단위 컬럼을 더하고 합계 컬럼을 다시 만든다(자료는 그대로), `food_analysis_jobs` 에 `image_count` · `prompt_version` · `verify`, 새 표 `login_failures`. 이전에 잠겨 있던 계정은 풀린다(잠금을 IP 별로 다시 센다).

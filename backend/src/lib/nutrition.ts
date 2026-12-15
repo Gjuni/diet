@@ -5,6 +5,9 @@
  *  - 100g당 열량을 따로 아는 음식(영양성분표의 표기 열량, 술)은 그 값으로 계산한다: kcal = 섭취 g / 100 × 100g당 kcal
  *    (4·4·9 공식은 알코올(1g = 7kcal)을 세지 못하고, 식이섬유·당알코올이 많으면 표기 열량과 어긋난다)
  *
+ *  - 먹은 양을 g 이 아니라 "제공량 × 개수"로 적은 음식(영양성분표에 g 이 없을 때)은
+ *    섭취 매크로 = 개수 × 제공량 1개의 값, kcal = 개수 × 제공량 1개의 표기 열량 (없으면 4·4·9)
+ *
  * DB 의 GENERATED 컬럼(meal_items.carbs_g/.../kcal)과 "완전히 같은 값"이 나오도록
  * 부동소수점 대신 0.1 단위 정수 연산으로 계산한다.
  *   g(0.1 단위) = G/10, 100g당(0.1 단위) = P/10  →  섭취량 = G×P / 10000
@@ -86,6 +89,48 @@ export function itemNutrition(grams: number | null, per100: Per100g): MacroTotal
 /** 음식 1개의 kcal (0.1 단위 정수). 100g당 열량을 따로 알면 그 값으로, 아니면 4·4·9 */
 function kcalTenths(grams: number, per100: Per100g, c: number, p: number, f: number): number {
   return per100.kcal === null || per100.kcal === undefined ? c * 4 + p * 4 + f * 9 : macroTenths(grams, per100.kcal);
+}
+
+/** 제공량 1개(1회 제공량, 1개, 1인분 …)에 든 값. g 을 모르는 영양성분표의 숫자 그대로 */
+export interface PerServing {
+  carbs: number;
+  protein: number;
+  fat: number;
+  /** 표에 적힌 열량. 없으면(null / 생략) 4·4·9 로 계산한다 */
+  kcal?: number | null;
+}
+
+export const MAX_SERVINGS = 99;
+/** 제공량 1개에 든 영양소 g / 열량 kcal 의 상한 (한 끼 분량을 넉넉히 넘는 값. 잘못 읽은 숫자를 거른다) */
+export const MAX_PER_SERVING_G = 2000;
+export const MAX_PER_SERVING_KCAL = 9999;
+
+/** 개수(0.1 단위) × 제공량 1개의 값(0.1 단위) → 0.1 단위 정수. PostgreSQL round(servings × per, 1) 과 같다 */
+function servingTenths(servings: number, per: number): number {
+  return Math.floor((toTenths(servings) * toTenths(per) + 5) / 10);
+}
+
+/** 제공량 단위로 적은 음식 1개의 실제 섭취량 */
+export function servingNutrition(servings: number, per: PerServing): MacroTotals {
+  const c = servingTenths(servings, per.carbs);
+  const p = servingTenths(servings, per.protein);
+  const f = servingTenths(servings, per.fat);
+  const k = per.kcal === null || per.kcal === undefined ? c * 4 + p * 4 + f * 9 : servingTenths(servings, per.kcal);
+  return { carbs_g: c / 10, protein_g: p / 10, fat_g: f / 10, kcal: k / 10 };
+}
+
+export function normalizePerServing(v: PerServing): PerServing {
+  return {
+    carbs: Math.max(0, toTenths(v.carbs)) / 10,
+    protein: Math.max(0, toTenths(v.protein)) / 10,
+    fat: Math.max(0, toTenths(v.fat)) / 10,
+    ...(v.kcal === null || v.kcal === undefined ? {} : { kcal: Math.max(0, toTenths(v.kcal)) / 10 }),
+  };
+}
+
+export function isValidPerServing(v: PerServing): boolean {
+  if ([v.carbs, v.protein, v.fat].some((x) => !Number.isFinite(x) || x < 0 || x > MAX_PER_SERVING_G)) return false;
+  return v.kcal === null || v.kcal === undefined || (Number.isFinite(v.kcal) && v.kcal >= 0 && v.kcal <= MAX_PER_SERVING_KCAL);
 }
 
 /**

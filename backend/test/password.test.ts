@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   generateTempPassword,
   hashPassword,
+  isCommonPassword,
   needsRehash,
   passwordPolicyError,
   verifyPassword,
@@ -45,11 +46,37 @@ describe('PBKDF2-HMAC-SHA256 비밀번호 해시', () => {
 });
 
 describe('비밀번호 정책 / 임시 비밀번호', () => {
-  it('8자 이상, 영문과 숫자 포함', () => {
-    expect(passwordPolicyError('abc1234')).not.toBeNull();
-    expect(passwordPolicyError('abcdefgh')).not.toBeNull();
-    expect(passwordPolicyError('12345678')).not.toBeNull();
-    expect(passwordPolicyError('abcd1234')).toBeNull();
+  it('10자 이상. 길면 글자 종류는 따지지 않는다 (긴 문장형 비밀번호를 받는다)', () => {
+    expect(passwordPolicyError('abcd1234')).toContain('10자');
+    expect(passwordPolicyError('Ab1!xyz9w')).toContain('10자');
+    expect(passwordPolicyError('correct horse battery')).toBeNull();
+    expect(passwordPolicyError('maple-river-4821')).toBeNull();
+    expect(passwordPolicyError('겨울바다에서먹은붕어빵')).toBeNull();
+    expect(passwordPolicyError('a'.repeat(129))).toContain('128자');
+  });
+
+  it('흔한 비밀번호는 받지 않는다: 목록, 같은 글자, 이어지는 글자, 짧은 조각의 반복, 흔한 낱말 + 숫자', () => {
+    for (const weak of ['1q2w3e4r5t', 'Password1234', 'password2026!', 'qwerty123456', 'QWERTYUIOP', '1234567890', '0987654321', 'abcdefghijkl', 'aaaaaaaaaaaa', 'abababababab', 'abcabcabcabc', '1212121212', 'iloveyou123', 'admin!@#2026', '짠핏12345678']) {
+      expect(passwordPolicyError(weak), weak).toContain('흔한');
+    }
+    // 흔한 낱말이 들어 있어도 다른 말과 섞였으면 괜찮다
+    expect(passwordPolicyError('test-drive-99-otters')).toBeNull();
+    expect(isCommonPassword('x7Kp2mQ9vL4w')).toBe(false);
+  });
+
+  it('이메일이나 닉네임이 들어간 비밀번호는 받지 않는다', () => {
+    expect(passwordPolicyError('minsu-kim-2026!', { email: 'minsu@example.com' })).toContain('이메일이나 닉네임');
+    expect(passwordPolicyError('나는짠돌이대장이다99', { nickname: '짠돌이대장' })).toContain('이메일이나 닉네임');
+    // 아주 짧은 이메일 앞부분·닉네임은 보지 않는다 (어떤 비밀번호에나 들어 있을 수 있다)
+    expect(passwordPolicyError('maple-river-4821', { email: 'ma@example.com', nickname: 'r' })).toBeNull();
+    expect(passwordPolicyError('maple-river-4821', { email: 'other@example.com', nickname: '다른사람' })).toBeNull();
+  });
+
+  it('해시 계산은 동시에 3개까지만 돈다 (몰려도 모두 끝난다)', async () => {
+    const all = await Promise.all(Array.from({ length: 8 }, (_, i) => hashPassword(`pw-${i}`, 1000)));
+    expect(all).toHaveLength(8);
+    expect(await verifyPassword('pw-7', all[7]!)).toBe(true);
+    expect(await verifyPassword('pw-6', all[7]!)).toBe(false);
   });
 
   it('임시 비밀번호는 12자 이상, 영문+숫자, 매번 다름', () => {

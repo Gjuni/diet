@@ -110,6 +110,8 @@ export interface SessionResponse {
 export interface LoginResponse extends Partial<SessionResponse> {
   password_change_required?: boolean;
   password_change_token?: string;
+  /** 로그인은 됐지만 비밀번호가 지금의 기준에 맞지 않는다 */
+  password_change_recommended?: boolean;
 }
 
 /** 가입 응답: 바로 로그인되거나(access_token), 승인 대기로 만들어진다(approval_required) */
@@ -155,6 +157,11 @@ export interface MealItem {
   grams_confidence: Confidence | null;
   needs_grams: boolean;
   per_100g: Per100g;
+  /** 먹은 양의 단위. serving = 제공량 × 개수 (g 이 적혀 있지 않은 영양성분으로 기록한 음식) */
+  amount_unit: 'g' | 'serving';
+  servings: number | null;
+  serving_name: string | null;
+  per_serving: PerServing | null;
   carbs_g: number | null;
   protein_g: number | null;
   fat_g: number | null;
@@ -203,55 +210,60 @@ export interface DayResponse {
   targets: { kcal: number; macro_ratio: MacroRatio; carbs_g: number; protein_g: number; fat_g: number } | null;
 }
 
-/** 영양성분표의 한 열에 적힌 값 */
-export interface LabelColumn {
-  carbs_g: number;
-  protein_g: number;
-  fat_g: number;
-  kcal: number | null;
+/** 영양성분표에서 고를 수 있는 분량 하나 (1봉지 / 총 내용량) */
+/** 제공량 1개의 값 (g 이 적혀 있지 않은 영양성분: "1회 제공량", "1개"). kcal 이 없으면 탄·단·지로 계산한다 */
+export interface PerServing {
+  carbs: number;
+  protein: number;
+  fat: number;
+  kcal?: number | null;
 }
 
-/** 영양성분표에서 고를 수 있는 분량 하나 (1봉지 / 총 내용량) */
 export interface LabelOption {
-  kind: 'serving' | 'total';
-  /** "1봉지", "1회 제공량", "총 내용량" */
+  kind: 'serving' | 'total' | 'hundred';
+  /** "1봉지", "1회 제공량", "총 내용량", "100g", "1인분" */
   name: string;
-  grams: number;
-  /** 이 분량을 고르면 쓸 100g당 값 (표의 그 열에서 서버가 계산) */
-  per_100g: Per100g;
-  /** 표에 이 분량 기준으로 적혀 있던 값 그대로. 없으면 null (다른 열에서 환산) */
-  printed: LabelColumn | null;
+  /** 이 분량의 g. 표에 g 이 없으면 null → 제공량 × 개수로 기록한다 */
+  grams: number | null;
+  /** 이 분량 1개에 든 값 (표에 적힌 숫자) */
+  per: PerServing;
+  /** g 을 아는 분량: g 으로 저장할 때 쓰는 100g당 값 */
+  per_100g: Per100g | null;
 }
 
 export interface LabelView {
   options: LabelOption[];
-  per_100: LabelColumn | null;
-  /** 표의 숫자끼리 맞는지. false 면 잘못 읽었을 수 있다 */
-  consistent: boolean;
+  /** 표에 열량만 있어서 탄·단·지는 추정값이다 */
+  macros_estimated: boolean;
 }
 
 export interface AnalyzedItem {
   name: string;
   category: Category;
+  amount_unit: 'g' | 'serving';
   estimated_grams: number | null;
   grams_confidence: Confidence;
   per_100g: Per100g;
+  /** 제공량 단위일 때: 제공량의 이름, 먹은 개수(기본 1), 제공량 1개의 값 */
+  serving: { name: string; count: number; per: PerServing } | null;
+  macros_estimated: boolean;
   note: string | null;
-  /** 영양성분표의 숫자를 읽은 항목 (false 면 음식 사진을 보고 추정한 값) */
-  from_label?: boolean;
-  /** 영양성분표에서 읽은 분량들 (표가 아니면 null) */
-  label?: LabelView | null;
+  /** 영양성분의 숫자를 읽은 항목 (false 면 음식 사진을 보고 추정한 값) */
+  from_label: boolean;
+  /** 영양성분에서 읽은, 고를 수 있는 분량들 (아니면 null) */
+  label: LabelView | null;
   nutrition: { carbs_g: number; protein_g: number; fat_g: number; kcal: number } | null;
-  ai_raw: Record<string, unknown>;
 }
 
-export type JobStatus = 'queued' | 'processing' | 'succeeded' | 'failed' | 'canceled' | 'expired';
+export type JobStatus = 'queued' | 'processing' | 'needs_closeup' | 'succeeded' | 'failed' | 'canceled' | 'expired';
 
 export interface AnalysisJob {
   id: string;
   status: JobStatus;
   queue_position: number | null;
   result: { is_food: boolean; items: AnalyzedItem[]; model: string } | null;
+  /** needs_closeup 일 때: 몇 번째 사진(0 부터)의 어느 영역([왼쪽, 위, 오른쪽, 아래], 0~1)을 잘라 올릴지 */
+  closeup: { image: number; bbox: [number, number, number, number] } | null;
   error: { code: string; message: string; manual_entry_suggested: true } | null;
 }
 

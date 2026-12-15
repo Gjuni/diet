@@ -38,7 +38,7 @@ export async function startTestApp() {
   async function signup(nickname = '테스터'): Promise<TestUser> {
     seq += 1;
     const email = `user${seq}-${Date.now().toString(36)}@example.com`;
-    const r = await call('POST', '/auth/signup', { body: { email, password: 'password1234', nickname } });
+    const r = await call('POST', '/auth/signup', { body: { email, password: 'maple-river-4821', nickname } });
     if (r.status !== 201) throw new Error(`signup failed: ${r.status} ${JSON.stringify(r.body)}`);
     return { id: r.body.user.id, email, token: r.body.access_token };
   }

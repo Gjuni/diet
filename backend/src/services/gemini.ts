@@ -679,7 +679,7 @@ export function __resetGeminiStateForTests() {
 
 const promptCache = new Map<string, string>();
 
-export type PromptName = 'food_analysis' | 'food_match' | 'weekly_adjustment' | 'coach_persona' | 'coach_target' | 'coach_meal' | 'coach_workout';
+export type PromptName = 'food_analysis' | 'food_match' | 'label_verify' | 'label_recheck' | 'weekly_adjustment' | 'coach_persona' | 'coach_target' | 'coach_meal' | 'coach_workout';
 
 /** 코치의 시스템 프롬프트 = 전담 코치의 성격·원칙(coach_persona) + 그때 할 일 */
 export function coachSystemPrompt(task: 'coach_target' | 'coach_meal' | 'coach_workout' | 'weekly_adjustment'): string {

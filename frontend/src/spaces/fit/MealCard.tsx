@@ -6,7 +6,7 @@ import { SLOT_LABEL, SLOTS } from '../../lib/constants';
 import { isValidTime, kstIso } from '../../lib/date';
 import { n0, n1 } from '../../lib/format';
 import { useFit } from './FitLayout';
-import { draftFromMealItem, draftToPayload, evaluateDraft, ItemEditor, type DraftItem } from './ItemEditor';
+import { draftFromMealItem, draftToPatch, evaluateDraft, ItemEditor, servingAmountText, type DraftItem } from './ItemEditor';
 
 /**
  * 끼니 합계 한 줄. 음식 줄과 같은 짜임이라 위의 음식 값과 세로로 맞는다: 왼쪽에 탄·단·지, 오른쪽에 kcal.
@@ -109,7 +109,9 @@ export function MealCard({ meal, date, onEditItem }: { meal: Meal; date: string;
                 <span className="list-item__main">
                   <span className="list-item__title">{it.name}</span>
                   <span className="list-item__meta">
-                    {it.needs_grams ? '먹은 양을 적으면 합계에 들어가요' : `${n1(it.grams)}g, 탄 ${n1(it.carbs_g)} 단 ${n1(it.protein_g)} 지 ${n1(it.fat_g)}`}
+                    {it.needs_grams
+                      ? '먹은 양을 적으면 합계에 들어가요'
+                      : `${it.amount_unit === 'serving' ? servingAmountText(it.serving_name, it.servings) : `${n1(it.grams)}g`}, 탄 ${n1(it.carbs_g)} 단 ${n1(it.protein_g)} 지 ${n1(it.fat_g)}`}
                   </span>
                 </span>
                 {it.needs_grams ? (
@@ -174,8 +176,7 @@ export function EditItemSheet({ item, onClose }: { item: MealItem; onClose: () =
     if (evaluateDraft(draft).error) return;
     setBusy(true);
     try {
-      const p = draftToPayload(draft, 'manual');
-      await api(`/meal-items/${item.id}`, { method: 'PATCH', body: { name: p.name, category: p.category, grams: p.grams, per_100g: p.per_100g, note: p.note } });
+      await api(`/meal-items/${item.id}`, { method: 'PATCH', body: draftToPatch(draft) });
       changed();
       toast('음식을 저장했어요');
       onClose();

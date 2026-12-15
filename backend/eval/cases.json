@@ -1,0 +1,60 @@
+[
+  {
+    "name": "키오스크 영양정보 (1회 제공량 기준, g 없음)",
+    "images": ["kiosk.png"],
+    "items": [{ "name": "미숫가루라떼", "servings": 1, "serving_name": "1회 제공량", "kcal": 255, "carbs": 43.4, "protein": 12.2, "fat": 10.3 }]
+  },
+  {
+    "name": "앱 영양소 상세 (기준 표시 없음)",
+    "images": ["app-detail.png"],
+    "items": [{ "servings": 1, "serving_name": "1인분", "kcal": 977, "carbs": 121, "protein": 34, "fat": 39 }]
+  },
+  {
+    "name": "메뉴별 칼로리 목록 (열량만)",
+    "images": ["menu-list.png"],
+    "items": [
+      { "name": "꽃게백짬뽕", "servings": 1, "kcal": 595 },
+      { "name": "동파육만두튀김", "servings": 1, "kcal": 133 },
+      { "name": "콘샐러드", "servings": 1, "kcal": 173 },
+      { "name": "중국식오이무침", "servings": 1, "kcal": 72 },
+      { "name": "단무지", "servings": 1, "kcal": 4 }
+    ]
+  },
+  {
+    "name": "메뉴 목록 + 영양소 상세 2장 (음식 사진 없음)",
+    "images": ["menu-list.png", "app-detail.png"],
+    "items": [
+      { "name": "꽃게백짬뽕", "servings": 1, "kcal": 595 },
+      { "name": "동파육만두튀김", "servings": 1, "kcal": 133 },
+      { "name": "콘샐러드", "servings": 1, "kcal": 173 },
+      { "name": "중국식오이무침", "servings": 1, "kcal": 72 },
+      { "name": "단무지", "servings": 1, "kcal": 4 }
+    ]
+  },
+  {
+    "name": "1개당 70kcal (g 없음)",
+    "images": ["per-piece.png"],
+    "items": [{ "servings": 1, "serving_name": "1개", "kcal": 70, "carbs": 9, "protein": 1, "fat": 3.5 }]
+  },
+  {
+    "name": "제로 음료 (에리스리톨: 표기 열량이 공식보다 낮다)",
+    "images": ["zero-drink.png"],
+    "items": [{ "grams": 350, "kcal": 15, "protein": 0, "fat": 0 }]
+  },
+  {
+    "name": "총 내용량 450g / 1회 제공량 150g당 135kcal",
+    "images": ["serving-150g.png"],
+    "items": [{ "grams": 150, "kcal": 135, "carbs": 6, "protein": 9, "fat": 8 }]
+  },
+  {
+    "name": "2열 표 (1봉지당 / 총 내용량당)",
+    "images": ["two-column.png"],
+    "items": [{ "grams": 55, "kcal": 263, "carbs": 31.6, "protein": 5.8, "fat": 12.7 }]
+  },
+  {
+    "name": "표가 사진의 아주 작은 부분 (확대해서 다시 읽기)",
+    "images": ["tiny-label.png"],
+    "closeup": "two-column.png",
+    "items": [{ "grams": 55, "kcal": 263, "carbs": 31.6, "protein": 5.8, "fat": 12.7 }]
+  }
+]

@@ -613,6 +613,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 제공량 단위: 가운데는 누르는 것이 아니라 지금 먹은 양을 보여 주는 칸이다 */
+.stepper span.stepper__value {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
 .stepper--on,
 .labelpick__all[aria-pressed='true'] {
   border-color: var(--color-accent-line);
@@ -880,6 +889,18 @@
   object-fit: contain;
   border-radius: var(--radius-md);
   background: var(--color-sunken);
+}
+
+/* 사진 2장: 나란히 */
+.preview-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+
+.preview-row .preview {
+  height: 32dvh;
+  max-height: 32dvh;
 }
 
 /* 종목 이름 옆의 카테고리 */

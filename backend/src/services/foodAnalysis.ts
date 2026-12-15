@@ -7,50 +7,115 @@ import {
   KCAL_PER_G_ALCOHOL,
   MAX_GRAMS,
   MAX_KCAL_PER_100,
+  MAX_MACRO_SUM_PER_100,
   itemNutrition,
   isValidPer100,
   normalizePer100,
   round1,
+  servingNutrition,
   type Category,
   type MacroTotals,
   type Per100g,
+  type PerServing,
 } from '../lib/nutrition.js';
 import { getFoodDb, type FoodDb, type FoodDbEntry } from './foodDb.js';
-import { GeminiError, generateJson, loadPrompt, type GeminiDeps } from './gemini.js';
+import { GeminiError, generateJson, getKeyPool, loadPrompt, type GeminiDeps } from './gemini.js';
+import { cleanBbox, labelRisks, resolveLabel, type LabelView, type RawLabel } from './labelMath.js';
+
+export { resolveLabel } from './labelMath.js';
+export type { LabelOption, LabelView } from './labelMath.js';
 
 // -----------------------------------------------------------------------------
 // Gemini responseSchema (구조화 출력)
+//   숫자가 강제되는 칸을 두지 않는다: 표에 없거나 읽을 수 없는 값은 null 로 답할 수 있어야 지어내지 않는다.
 // -----------------------------------------------------------------------------
-/** 영양성분표의 한 열(1봉지당 / 총 내용량당 / 100g당)에 적힌 값 */
+const num = (description: string) => ({ type: 'NUMBER', nullable: true, description }) as const;
+
+/** 영양성분의 한 열(1회 제공량당 / 총 내용량당 / 100g당)에 적힌 값. 표에 없는 칸은 null */
 const LABEL_COLUMN = {
   type: 'OBJECT',
   nullable: true,
   properties: {
-    carbs_g: { type: 'NUMBER', description: '탄수화물 g' },
-    protein_g: { type: 'NUMBER', description: '단백질 g' },
-    fat_g: { type: 'NUMBER', description: '지방 g' },
-    kcal: { type: 'NUMBER', nullable: true, description: '열량 kcal (이 열 기준으로 적혀 있으면)' },
+    kcal: num('열량 kcal (이 열 기준). 없으면 null'),
+    carbs_g: num('탄수화물 g. 없으면 null'),
+    protein_g: num('단백질 g. 없으면 null'),
+    fat_g: num('지방 g. 없으면 null'),
   },
-  required: ['carbs_g', 'protein_g', 'fat_g', 'kcal'],
+  required: ['kcal', 'carbs_g', 'protein_g', 'fat_g'],
   propertyOrdering: ['kcal', 'carbs_g', 'protein_g', 'fat_g'],
 } as const;
+
+const CHECK_KEYS = ['sugar_g', 'fiber_g', 'sugar_alcohol_g', 'sat_fat_g', 'trans_fat_g', 'sodium_mg', 'carbs_pct', 'protein_pct', 'fat_pct'] as const;
+
+export const LABEL_SCHEMA = {
+  type: 'OBJECT',
+  nullable: true,
+  description: '영양성분에 적힌 숫자 그대로 (계산하지 않는다). 영양성분을 읽은 항목이 아니면 null',
+  properties: {
+    serving_name: { type: 'STRING', nullable: true, description: '기준 분량의 이름. 예: 1봉지, 1회 제공량, 1개, 1컵. 적혀 있지 않으면 null' },
+    serving_grams: num('기준 분량의 g(또는 ml). 적혀 있지 않으면 null (짐작하지 않는다)'),
+    total_grams: num('총 내용량 g(또는 ml). 적혀 있지 않으면 null'),
+    per_serving: { ...LABEL_COLUMN, description: '"1봉지당 / 1회 제공량당" 열, 또는 기준 없이 적힌 값. 없으면 null' },
+    per_total: { ...LABEL_COLUMN, description: '"총 내용량당" 열. 없으면 null' },
+    per_100: { ...LABEL_COLUMN, description: '"100g당 / 100ml당" 열. 없으면 null' },
+    check: {
+      type: 'OBJECT',
+      nullable: true,
+      description: '검산용으로 함께 읽는 값 (basis 열 기준). 표에 없으면 각 칸 null',
+      properties: {
+        basis: { type: 'STRING', enum: ['serving', 'total', '100'], description: '아래 값들이 어느 열의 것인지' },
+        sugar_g: num('당류 g'),
+        fiber_g: num('식이섬유 g'),
+        sugar_alcohol_g: num('당알코올·에리스리톨·알룰로스 g'),
+        sat_fat_g: num('포화지방 g'),
+        trans_fat_g: num('트랜스지방 g'),
+        sodium_mg: num('나트륨 mg'),
+        carbs_pct: num('탄수화물 옆의 % (1일 영양성분 기준치)'),
+        protein_pct: num('단백질 옆의 %'),
+        fat_pct: num('지방 옆의 %'),
+      },
+      required: ['basis', ...CHECK_KEYS],
+      propertyOrdering: ['basis', ...CHECK_KEYS],
+    },
+    legible: { type: 'BOOLEAN', description: '숫자를 모두 또렷이 읽었으면 true. 하나라도 확신이 없으면 false' },
+    bbox: { type: 'ARRAY', nullable: true, items: { type: 'NUMBER' }, description: '영양성분 영역 [왼쪽, 위, 오른쪽, 아래], 사진 대비 0~1' },
+    image: { type: 'INTEGER', nullable: true, description: '사진이 2장일 때 영양성분이 있는 사진의 번호 (1 또는 2)' },
+  },
+  required: ['serving_name', 'serving_grams', 'total_grams', 'per_serving', 'per_total', 'per_100', 'check', 'legible', 'bbox'],
+  propertyOrdering: ['serving_name', 'serving_grams', 'total_grams', 'per_serving', 'per_total', 'per_100', 'check', 'legible', 'bbox', 'image'],
+} as const;
+
+const IMAGE_TYPES = ['food', 'label', 'nutrition_screen', 'menu_kcal', 'mixed', 'none'] as const;
+export type ImageType = (typeof IMAGE_TYPES)[number];
 
 export const FOOD_RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    is_food: { type: 'BOOLEAN', description: '사진에 음식(또는 음료)이 있으면 true' },
+    image_type: { type: 'STRING', enum: [...IMAGE_TYPES], description: '사진의 종류 (2장이면 첫 번째 사진)' },
+    image_types: { type: 'ARRAY', nullable: true, items: { type: 'STRING', enum: [...IMAGE_TYPES] }, description: '사진이 2장일 때만: 두 사진의 종류' },
+    is_food: { type: 'BOOLEAN', description: '음식이나 영양성분이 있으면 true' },
+    list_total_kcal: num('메뉴별 칼로리 목록의 "총 칼로리" 줄. 없으면 null'),
+    list_total: { ...LABEL_COLUMN, description: '사진이 2장이고 영양소 상세(세트 합계) 화면이 있을 때만: 그 합계. 없으면 null' },
     items: {
       type: 'ARRAY',
-      description: '사진 속 음식별 항목. 음식이 아니면 빈 배열',
+      description: '음식별 항목. 음식이 아니면 빈 배열',
       items: {
         type: 'OBJECT',
         properties: {
-          name: { type: 'STRING', description: '한국어 짧은 일반 명칭, 15자 이내' },
+          from_label: { type: 'BOOLEAN', description: '영양성분에 적힌 숫자를 읽은 항목이면 true, 음식을 보고 추정했으면 false' },
+          label: LABEL_SCHEMA,
+          name: { type: 'STRING', description: '한국어 이름, 15자 이내. 재료·조리법을 나타내는 말은 남긴다' },
+          generic_name: { type: 'STRING', nullable: true, description: '음식 자료에서 찾을 때 쓰는 흔한 이름. 영양성분만 읽은 항목이면 null' },
           category: { type: 'STRING', enum: [...CATEGORIES] },
-          estimated_grams: { type: 'NUMBER', nullable: true, description: '추정 섭취 중량(g). 추정 불가면 null' },
+          count: num('개수로 셀 수 있는 음식의 개수. 아니면 null'),
+          grams_each: num('1개의 무게 g. 아니면 null'),
+          estimated_grams: num('먹은 양 g (음식 사진). 영양성분만 읽은 항목이면 null'),
           grams_confidence: { type: 'STRING', enum: ['high', 'medium', 'low'] },
+          reference: { type: 'STRING', nullable: true, description: '크기의 기준으로 삼은 물체. 없으면 null' },
           per_100g: {
             type: 'OBJECT',
+            nullable: true,
+            description: '음식을 보고 추정한 100g당 값. 영양성분에 탄·단·지가 적혀 있는 항목이면 null',
             properties: {
               carbs: { type: 'NUMBER', description: '100g당 탄수화물 g' },
               protein: { type: 'NUMBER', description: '100g당 단백질 g' },
@@ -59,72 +124,84 @@ export const FOOD_RESPONSE_SCHEMA = {
             required: ['carbs', 'protein', 'fat'],
             propertyOrdering: ['carbs', 'protein', 'fat'],
           },
-          alcohol_abv: { type: 'NUMBER', nullable: true, description: '술이면 알코올 도수(%). 예: 맥주 4.5, 소주 16.5, 와인 13. 술이 아니면 null' },
+          alcohol_abv: num('술이면 알코올 도수(%). 술이 아니거나 영양성분표를 읽었으면 null'),
           note: { type: 'STRING', nullable: true, description: '짧은 메모 (예: 밥 별도)' },
-          from_label: { type: 'BOOLEAN', description: '영양성분표에 인쇄된 숫자를 읽은 항목이면 true, 음식을 보고 추정했으면 false' },
-          label: {
-            type: 'OBJECT',
-            nullable: true,
-            description: '영양성분표에 적힌 숫자 그대로 (계산하지 않는다). 영양성분표가 아니면 null',
-            properties: {
-              serving_name: { type: 'STRING', nullable: true, description: '1회 분량의 이름. 예: 1봉지, 1회 제공량, 1개, 1컵' },
-              serving_grams: { type: 'NUMBER', nullable: true, description: '1회 분량의 g(또는 ml). 예: 18.5' },
-              total_grams: { type: 'NUMBER', nullable: true, description: '총 내용량 g(또는 ml). 예: 74' },
-              per_serving: { ...LABEL_COLUMN, description: '"1봉지당 / 1회 제공량당" 열에 적힌 값. 그런 열이 없으면 null' },
-              per_total: { ...LABEL_COLUMN, description: '"총 내용량당" 열에 적힌 값. 그런 열이 없으면 null' },
-              per_100: { ...LABEL_COLUMN, description: '"100g당 / 100ml당" 열에 적힌 값. 그런 열이 없으면 null' },
-            },
-            required: ['serving_name', 'serving_grams', 'total_grams', 'per_serving', 'per_total', 'per_100'],
-            propertyOrdering: ['serving_name', 'serving_grams', 'total_grams', 'per_serving', 'per_total', 'per_100'],
-          },
+          source_image: { type: 'INTEGER', nullable: true, description: '사진이 2장일 때 이 항목을 정한 사진의 번호' },
         },
-        required: ['name', 'category', 'estimated_grams', 'grams_confidence', 'per_100g', 'from_label', 'label'],
-        // label 을 먼저 쓰게 한다: 표의 숫자를 읽어 적은 다음에 나머지(100g당 값 등)를 채우는 순서가 된다
-        propertyOrdering: ['from_label', 'label', 'name', 'category', 'estimated_grams', 'grams_confidence', 'per_100g', 'alcohol_abv', 'note'],
+        required: ['from_label', 'label', 'name', 'generic_name', 'category', 'count', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference', 'per_100g'],
+        // label 을 먼저 쓰게 한다: 숫자를 읽어 적은 다음에 나머지를 채우는 순서가 된다
+        propertyOrdering: [
+          'from_label', 'label', 'name', 'generic_name', 'category', 'count', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference',
+          'per_100g', 'alcohol_abv', 'note', 'source_image',
+        ],
       },
     },
   },
-  required: ['is_food', 'items'],
-  propertyOrdering: ['is_food', 'items'],
+  required: ['image_type', 'is_food', 'list_total_kcal', 'items'],
+  // 사진의 종류를 먼저 쓰게 한다 → 그 뒤의 칸을 그 종류의 규칙으로 채운다
+  propertyOrdering: ['image_type', 'image_types', 'is_food', 'list_total_kcal', 'list_total', 'items'],
 } as const;
 
-const USER_INSTRUCTION = '첨부한 사진 속 음식(또는 영양성분표)을 분석해, 지정된 JSON 형식으로만 답하세요.';
+const USER_INSTRUCTION = '첨부한 사진 속 음식(또는 영양성분)을 분석해, 지정된 JSON 형식으로만 답하세요.';
+const USER_INSTRUCTION_TWO =
+  '사진이 2장입니다. 같은 끼니의 사진입니다. 첫 번째 사진과 두 번째 사진을 10번 규칙에 따라 함께 분석해, 지정된 JSON 형식으로만 답하세요.';
 export const MAX_ITEMS = 10;
 const NAME_MAX = 15;
+/** 저장소에 남는 프롬프트·후처리의 판. 같은 사진의 이전 결과를 돌려줄 때, 판이 다르면 새로 분석한다 */
+export const ANALYSIS_VERSION = 2;
 
 // -----------------------------------------------------------------------------
 // 응답 검증 / 정규화
 // -----------------------------------------------------------------------------
-const rawLabelColumn = z.object({
-  carbs_g: z.number(),
-  protein_g: z.number(),
-  fat_g: z.number(),
-  kcal: z.number().nullable().optional(),
-});
-type RawLabel = NonNullable<z.infer<typeof rawItemSchema>['label']>;
+const n = z.number().nullable().optional();
+const rawColumnSchema = z.object({ kcal: n, carbs_g: n, protein_g: n, fat_g: n }).nullable().optional();
+export const rawLabelSchema = z
+  .object({
+    serving_name: z.string().nullable().optional(),
+    serving_grams: n,
+    total_grams: n,
+    per_serving: rawColumnSchema,
+    per_total: rawColumnSchema,
+    per_100: rawColumnSchema,
+    check: z
+      .object({
+        basis: z.enum(['serving', 'total', '100']).nullable().optional(),
+        sugar_g: n, fiber_g: n, sugar_alcohol_g: n, sat_fat_g: n, trans_fat_g: n, sodium_mg: n, carbs_pct: n, protein_pct: n, fat_pct: n,
+      })
+      .nullable()
+      .optional(),
+    legible: z.boolean().nullable().optional(),
+    bbox: z.array(z.number()).nullable().optional(),
+    image: n,
+  })
+  .nullable()
+  .optional();
 
 const rawItemSchema = z.object({
   name: z.string(),
+  generic_name: z.string().nullable().optional(),
   category: z.string(),
-  estimated_grams: z.number().nullable(),
-  grams_confidence: z.enum(['high', 'medium', 'low']),
-  per_100g: z.object({ carbs: z.number(), protein: z.number(), fat: z.number() }),
-  alcohol_abv: z.number().nullable().optional(),
+  count: n,
+  grams_each: n,
+  estimated_grams: n,
+  grams_confidence: z.enum(['high', 'medium', 'low']).nullable().optional(),
+  reference: z.string().nullable().optional(),
+  per_100g: z.object({ carbs: z.number(), protein: z.number(), fat: z.number() }).nullable().optional(),
+  alcohol_abv: n,
   note: z.string().nullable().optional(),
   from_label: z.boolean().nullable().optional(),
-  label: z
-    .object({
-      serving_name: z.string().nullable().optional(),
-      serving_grams: z.number().nullable().optional(),
-      total_grams: z.number().nullable().optional(),
-      per_serving: rawLabelColumn.nullable().optional(),
-      per_total: rawLabelColumn.nullable().optional(),
-      per_100: rawLabelColumn.nullable().optional(),
-    })
-    .nullable()
-    .optional(),
+  label: rawLabelSchema,
+  source_image: n,
 });
-const rawResponseSchema = z.object({ is_food: z.boolean(), items: z.array(rawItemSchema) });
+type RawItem = z.infer<typeof rawItemSchema>;
+const rawResponseSchema = z.object({
+  image_type: z.string().nullable().optional(),
+  image_types: z.array(z.string()).nullable().optional(),
+  is_food: z.boolean(),
+  list_total_kcal: n,
+  list_total: rawColumnSchema,
+  items: z.array(rawItemSchema),
+});
 
 /** 100g당 값을 가져온 자료 (식품의약품안전처 식품영양성분 자료) */
 export interface FoodDbRef {
@@ -138,77 +215,53 @@ export interface FoodDbRef {
   matched: 'name' | 'similar';
 }
 
+/** 영양성분을 읽은 항목이 어떻게 확정됐는지 (관리자 화면용. 사용자에게는 보여 주지 않는다) */
+export type VerifyStatus = 'ok' | 'resolved_by_evidence' | 'resolved_by_closeup' | 'resolved_by_gemini' | 'unresolved';
+/** 서버 검산만으로 본 처음 상태: 잘못 읽었을 신호가 없으면 ok */
+const firstVerify = (label: unknown): VerifyStatus => (label && labelRisks(label as RawLabel).length > 0 ? 'unresolved' : 'ok');
+
 export interface AnalyzedItem {
   name: string;
   category: Category;
+  /** 먹은 양의 단위. g = estimated_grams × per_100g, serving = serving.count × serving.per (g 이 없는 영양성분) */
+  amount_unit: 'g' | 'serving';
   estimated_grams: number | null;
   grams_confidence: 'high' | 'medium' | 'low';
   per_100g: Per100g;
+  /** 제공량 단위일 때: 제공량의 이름("1회 제공량", "1개", "1인분"), 먹은 개수(기본 1), 제공량 1개의 값 */
+  serving: { name: string; count: number; per: PerServing } | null;
+  /** 탄·단·지가 추정값이다 (열량만 적힌 화면: 표기 열량을 그 음식의 일반적인 비율로 나눴다) */
+  macros_estimated: boolean;
   note: string | null;
-  /** 영양성분표(제품 뒷면 표)의 숫자를 읽은 항목. false 면 음식 사진을 보고 추정한 값 */
+  /** 영양성분에 적힌 숫자를 읽은 항목. false 면 음식 사진을 보고 추정한 값 */
   from_label: boolean;
-  /** 표에 적힌 값 그대로 (화면에서 "1봉지 / 총 내용량"을 고르면 이 숫자를 그대로 보여 준다). 표가 아니면 null */
+  /** 고를 수 있는 분량 (1봉지 / 총 내용량 / 1회 제공량 …). 영양성분을 읽은 항목이 아니면 null */
   label: LabelView | null;
-  /** 100g당 값을 식약처 자료에서 찾아 넣었으면 그 자료. null 이면 AI 가 추정한 값이다 */
+  /** 100g당 값(또는 탄·단·지의 비율)을 식약처 자료에서 찾아 넣었으면 그 자료. null 이면 AI 가 추정한 값이다 */
   db: FoodDbRef | null;
-  /** estimated_grams 기준 섭취량 (g 이 null 이면 null) */
+  /** 기본 먹은 양 기준 섭취량 */
   nutrition: MacroTotals | null;
-  /** 저장 시 meal_items.ai_raw 로 보관할 AI 원본 항목 */
+  verify: VerifyStatus | null;
+  /** AI 가 답한 원본 항목 (서버가 다시 계산하거나 저장할 때 쓴다. 클라이언트로는 보내지 않는다) */
   ai_raw: Record<string, unknown>;
 }
 
-/** 영양성분표의 한 열에 적힌 값 */
-export interface LabelColumn {
-  carbs_g: number;
-  protein_g: number;
-  fat_g: number;
-  kcal: number | null;
+export interface FoodAnalysis {
+  is_food: boolean;
+  /** 사진의 종류 (2장이면 사진마다) */
+  image_types: ImageType[];
+  items: AnalyzedItem[];
 }
 
-/** 화면에서 고를 수 있는 분량 하나 (1봉지 / 총 내용량) */
-export interface LabelOption {
-  kind: 'serving' | 'total';
-  /** "1봉지", "1회 제공량", "총 내용량" */
-  name: string;
-  grams: number;
-  /** 이 분량을 고르면 쓸 100g당 값. 표의 그 열에서 계산하므로, 고른 분량의 합계가 표에 적힌 숫자와 같아진다 */
-  per_100g: Per100g;
-  /** 표에 이 분량 기준으로 적혀 있던 값 그대로. 그런 열이 없으면 null (다른 열에서 환산한 값) */
-  printed: LabelColumn | null;
-}
+export type ValidationResult = { ok: true; value: FoodAnalysis } | { ok: false; reason: string };
 
-export interface LabelView {
-  options: LabelOption[];
-  /** 표에 "100g당" 열이 따로 있으면 그 값 */
-  per_100: LabelColumn | null;
-  /** 표의 숫자끼리 맞는지 (열량 ≈ 탄×4 + 단×4 + 지×9, 1회 분량 × 개수 ≈ 총 내용량). false 면 확인이 필요하다 */
-  consistent: boolean;
-}
+const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const okGrams = (g: unknown): g is number => fin(g) && g > 0 && g <= MAX_GRAMS;
+const categoryOf = (c: string): Category => ((CATEGORIES as readonly string[]).includes(c) ? (c as Category) : '기타');
 
-type RawColumn = NonNullable<RawLabel['per_serving']>;
-const okColumn = (c: RawLabel['per_serving']): c is RawColumn =>
-  !!c && [c.carbs_g, c.protein_g, c.fat_g].every((v) => Number.isFinite(v) && v >= 0) && c.carbs_g + c.protein_g + c.fat_g > 0;
-const okGrams = (g: number | null | undefined): g is number => typeof g === 'number' && Number.isFinite(g) && g > 0 && g <= MAX_GRAMS;
-const viewColumn = (c: RawColumn): LabelColumn => ({
-  carbs_g: round1(c.carbs_g),
-  protein_g: round1(c.protein_g),
-  fat_g: round1(c.fat_g),
-  kcal: typeof c.kcal === 'number' && Number.isFinite(c.kcal) && c.kcal >= 0 ? round1(c.kcal) : null,
-});
-
-/**
- * 표의 한 열 → 100g당 값. 기준량보다 영양소가 뚜렷이 많으면(표의 반올림 여유를 넘으면) 잘못 읽은 열이다 → null.
- * 표기 열량이 있고 탄단지와 어긋나지 않으면 100g당 열량도 함께 낸다 → 그 분량의 kcal 이 표에 적힌 값과 같아진다.
- */
-function columnPer100(c: LabelColumn, basisGrams: number): Per100g | null {
-  const kcal = c.kcal !== null && kcalMatches(c) ? (c.kcal / basisGrams) * 100 : null;
-  const p = normalizePer100({
-    carbs: (c.carbs_g / basisGrams) * 100,
-    protein: (c.protein_g / basisGrams) * 100,
-    fat: (c.fat_g / basisGrams) * 100,
-    kcal: kcal !== null && kcal <= MAX_KCAL_PER_100 ? kcal : null,
-  });
-  return isValidPer100(p) ? p : null;
+function shortName(name: string): string {
+  const chars = Array.from(name.replace(/\s+/g, ' ').trim());
+  return chars.slice(0, NAME_MAX).join('').trim();
 }
 
 /**
@@ -224,137 +277,225 @@ export function alcoholKcalPer100(per100: Per100g, abv: number | null | undefine
   return kcal <= MAX_KCAL_PER_100 ? Math.round(kcal * 10) / 10 : null;
 }
 
-/** 표기 열량과 탄단지로 계산한 열량이 맞는가 (표의 반올림, 식이섬유·당알코올 때문에 조금은 다르다) */
-function kcalMatches(c: LabelColumn): boolean {
-  if (c.kcal === null) return true;
-  const computed = c.carbs_g * 4 + c.protein_g * 4 + c.fat_g * 9;
-  return Math.abs(computed - c.kcal) <= Math.max(15, c.kcal * 0.2);
+/** 그 값을 g 단위로 담으려면 적어도 몇 g 이어야 하는가 (100g당 탄+단+지 ≤ 105, 열량 ≤ 950) */
+function minGramsFor(per: PerServing): number {
+  const byMacros = ((per.carbs + per.protein + per.fat) / MAX_MACRO_SUM_PER_100) * 100;
+  const byKcal = (((per.kcal ?? 0) as number) / MAX_KCAL_PER_100) * 100;
+  return Math.ceil(Math.max(byMacros, byKcal, 1) * 10) / 10 + 0.1;
 }
 
+const rawLabelOf = (item: AnalyzedItem): RawLabel | null => ((item.ai_raw.label ?? null) as RawLabel | null);
+const hasFoodPhoto = (item: AnalyzedItem): boolean => item.ai_raw.food_photo === true;
+const rawPer100Of = (it: RawItem): Per100g | null => {
+  const p = it.per_100g;
+  if (!p || [p.carbs, p.protein, p.fat].some((v) => !fin(v) || v < 0) || p.carbs + p.protein + p.fat > 100 + 1e-9) return null;
+  return normalizePer100(p);
+};
+
 /**
- * 영양성분표에서 읽은 숫자로 100g당 값과 고를 수 있는 분량을 "서버가" 계산한다 (AI 의 계산을 믿지 않는다).
- *  - 분량마다 표의 그 열로 100g당 값을 만든다 → "1봉지"를 고르면 표의 1봉지당 숫자가, "총 내용량"을 고르면
- *    총 내용량당 숫자가 그대로 나온다. 그 열이 없으면 100g당 열 → 다른 열 순으로 환산한다.
- *  - 기본 분량은 1회 분량(1봉지), 없으면 총 내용량.
- *  - 읽은 숫자를 서로 대조한다: 열량 ≈ 탄×4 + 단×4 + 지×9, 1회 분량 × 개수 ≈ 총 내용량.
- *    맞지 않으면 잘못 읽었을 수 있으므로 consistent = false (화면에서 확인을 부탁한다).
- *  쓸 수 있는 숫자가 없으면 null.
+ * 영양성분을 읽은 항목 → 화면에 보일 항목.
+ *  - 적힌 숫자로 서버가 계산한다. AI 가 적은 100g당 값·먹은 양은 쓰지 않는다
+ *    (예외: 열량만 적힌 줄은 AI 가 적은 그 음식의 100g당 값을 "비율"로만 쓴다. 음식 자료에서 찾으면 그 비율로 바꾼다).
+ *  - 표에 g 이 있으면 g 단위, 없으면 제공량 단위("1회 제공량 × 1").
+ *  - 음식 사진이 함께 있어(foodPhoto) 먹은 양(g)을 추정할 수 있으면 그 g 로 기록하고, 값은 적힌 숫자를 그 g 에 맞춰 환산한다.
+ *    영양성분만 찍은 사진에서는 AI 가 적은 먹은 양을 쓰지 않는다 (무게를 짐작한 값이다).
+ * ratio: 탄·단·지를 나눌 비율. null 이면 AI 가 적은 값.
  */
-export function resolveLabel(raw: RawLabel | null | undefined): { per100: Per100g; grams: number | null; view: LabelView } | null {
-  if (!raw) return null;
-  const servingG = okGrams(raw.serving_grams) ? raw.serving_grams : null;
-  const totalG = okGrams(raw.total_grams) ? raw.total_grams : null;
-  const serving = okColumn(raw.per_serving) && servingG ? viewColumn(raw.per_serving) : null;
-  const total = okColumn(raw.per_total) && totalG ? viewColumn(raw.per_total) : null;
-  const hundred = okColumn(raw.per_100) ? viewColumn(raw.per_100) : null;
+function labelItem(it: RawItem, ratio: Per100g | null, base: Pick<AnalyzedItem, 'db' | 'verify'>, foodPhoto: boolean): AnalyzedItem | null {
+  const resolved = resolveLabel(it.label, ratio ?? rawPer100Of(it));
+  if (!resolved) return null;
+  const first = resolved.view.options[0]!;
+  const common = {
+    name: shortName(it.name) || '영양성분표 식품',
+    category: categoryOf(it.category),
+    note: it.note?.trim().slice(0, 200) || null,
+    from_label: true,
+    macros_estimated: resolved.view.macros_estimated,
+    ...base,
+    ai_raw: { ...(it as unknown as Record<string, unknown>), ...(foodPhoto ? { food_photo: true } : {}) },
+  };
+  const foodGrams = !foodPhoto ? null : okGrams(it.count) && okGrams(it.grams_each) ? it.count * it.grams_each : okGrams(it.estimated_grams) ? it.estimated_grams : null;
 
-  const servingP = serving ? columnPer100(serving, servingG!) : null;
-  const totalP = total ? columnPer100(total, totalG!) : null;
-  const hundredP = hundred ? columnPer100(hundred, 100) : null;
-  // 그 분량의 열이 없을 때 쓸 값: 100g당 열(환산이 필요 없다) → 기준량이 큰 열(반올림 오차가 작다)
-  const fallback = hundredP ?? totalP ?? servingP;
-  if (!fallback) return null;
-
-  const options: LabelOption[] = [];
-  if (servingG) {
-    const name = raw.serving_name?.replace(/\s+/g, ' ').trim().slice(0, 12) || '1회 제공량';
-    options.push({ kind: 'serving', name, grams: round1(servingG), per_100g: servingP ?? fallback, printed: servingP ? serving : null });
+  // 표에 g 이 없는데 음식 사진으로 먹은 양을 알 수 있다 → g 로 기록 (값은 적힌 숫자와 같게)
+  if (first.grams === null && foodGrams !== null && foodGrams <= MAX_GRAMS) {
+    const grams = round1(Math.max(foodGrams, minGramsFor(first.per)));
+    const per100 = normalizePer100({
+      carbs: (first.per.carbs / grams) * 100,
+      protein: (first.per.protein / grams) * 100,
+      fat: (first.per.fat / grams) * 100,
+      kcal: first.per.kcal === null || first.per.kcal === undefined ? null : (first.per.kcal / grams) * 100,
+    });
+    if (isValidPer100(per100)) {
+      return {
+        ...common,
+        amount_unit: 'g',
+        estimated_grams: grams,
+        grams_confidence: grams > foodGrams + 0.05 ? 'low' : (it.grams_confidence ?? 'medium'),
+        per_100g: per100,
+        serving: null,
+        label: null,
+        nutrition: itemNutrition(grams, per100),
+      };
+    }
   }
-  if (totalG && (!servingG || Math.abs(totalG - servingG) > 0.05)) {
-    options.push({ kind: 'total', name: '총 내용량', grams: round1(totalG), per_100g: totalP ?? fallback, printed: totalP ? total : null });
+  if (first.grams !== null && first.per_100g) {
+    return {
+      ...common,
+      amount_unit: 'g',
+      estimated_grams: first.grams,
+      grams_confidence: 'high',
+      per_100g: first.per_100g,
+      serving: null,
+      label: resolved.view,
+      nutrition: itemNutrition(first.grams, first.per_100g),
+    };
   }
-
-  // 읽은 숫자끼리 대조
-  let consistent = [serving, total, hundred].every((c) => !c || kcalMatches(c));
-  if ((serving && !servingP) || (total && !totalP) || (hundred && !hundredP)) consistent = false;
-  if (serving && total) {
-    const n = totalG! / servingG!;
-    const tol = 0.6 * n + 1; // 1회 분량의 반올림(±0.5g)이 개수만큼 쌓인다
-    for (const k of ['carbs_g', 'protein_g', 'fat_g'] as const) if (Math.abs(serving[k] * n - total[k]) > tol) consistent = false;
-  }
-
   return {
-    per100: options[0]?.per_100g ?? fallback,
-    grams: options[0]?.grams ?? null,
-    view: { options, per_100: hundredP ? hundred : null, consistent },
+    ...common,
+    amount_unit: 'serving',
+    estimated_grams: null,
+    grams_confidence: 'high',
+    per_100g: { carbs: 0, protein: 0, fat: 0 },
+    serving: { name: first.name, count: 1, per: first.per },
+    label: resolved.view,
+    nutrition: servingNutrition(1, first.per),
   };
 }
 
-export interface FoodAnalysis {
-  is_food: boolean;
-  items: AnalyzedItem[];
-}
-
-export type ValidationResult = { ok: true; value: FoodAnalysis } | { ok: false; reason: string };
-
-function shortName(name: string): string {
-  const chars = Array.from(name.replace(/\s+/g, ' ').trim());
-  return chars.slice(0, NAME_MAX).join('').trim();
-}
+/** 먹은 양을 전혀 알 수 없을 때 쓰는 1인분 (음식 자료에도 없고 AI 도 적지 않았을 때) */
+const DEFAULT_SERVING_G: Record<Category, number> = {
+  한식: 300, 중식: 350, 일식: 300, 양식: 300, 분식: 300, 아시안: 350, 패스트푸드: 200, '샐러드/건강식': 200, '디저트/간식': 80, 음료: 250, 기타: 150,
+};
 
 /**
  * 스키마 + 값 범위 검증.
- *  - 실패(=재시도 대상): 구조 불일치, 음수, 100g당 탄+단+지 > 100, 빈 이름
- *  - 정규화: 이름 15자 자르기, 모르는 카테고리 → 기타, g 이 0/비현실적이면 null + low, 0.1 단위 반올림
+ *  - 실패(= 다시 시킨다): 구조 불일치, 음식 항목의 100g당 값이 음수이거나 탄+단+지 > 100, 빈 이름
+ *  - 정규화: 이름 15자, 모르는 카테고리 → 기타, 0.1 단위 반올림, 개수 × 1개 무게, 영양성분은 적힌 숫자로 서버가 계산
  */
 export function validateFoodAnalysis(raw: unknown): ValidationResult {
   const parsed = rawResponseSchema.safeParse(raw);
   if (!parsed.success) return { ok: false, reason: 'schema' };
   const data = parsed.data;
-  if (!data.is_food) return { ok: true, value: { is_food: false, items: [] } };
+  const asType = (t: string | null | undefined): ImageType =>
+    (IMAGE_TYPES as readonly string[]).includes(t ?? '') ? (t as ImageType) : data.is_food ? 'food' : 'none';
+  const imageTypes = data.image_types?.length ? data.image_types.slice(0, 2).map(asType) : [asType(data.image_type)];
+  if (!data.is_food) return { ok: true, value: { is_food: false, image_types: imageTypes, items: [] } };
+  // 음식이 찍힌 사진이 있는가: 있으면 영양성분을 읽은 항목의 먹은 양을 사진에서 추정할 수 있다
+  const foodPhoto = imageTypes.some((t) => t === 'food' || t === 'mixed');
 
   const items: AnalyzedItem[] = [];
   for (const it of data.items.slice(0, MAX_ITEMS)) {
-    // 영양성분표: 표에 적힌 숫자로 서버가 100g당 값과 기본 먹은 양을 계산한다
-    const label = it.from_label === true ? resolveLabel(it.label) : null;
-    if (label) {
-      const name = shortName(it.name) || '영양성분표 식품';
-      const grams = label.grams === null ? null : Math.round(label.grams * 10) / 10;
-      items.push({
-        name,
-        category: (CATEGORIES as readonly string[]).includes(it.category) ? (it.category as Category) : '기타',
-        estimated_grams: grams,
-        grams_confidence: grams === null || !label.view.consistent ? 'low' : 'high',
-        per_100g: label.per100,
-        note: (label.view.consistent ? it.note?.trim().slice(0, 200) : '표의 숫자가 서로 맞지 않아요. 표와 비교해 확인해 주세요.') || null,
-        from_label: true,
-        label: label.view,
-        db: null,
-        nutrition: itemNutrition(grams, label.per100),
-        ai_raw: it as unknown as Record<string, unknown>,
-      });
-      continue;
+    if (it.from_label === true) {
+      const item = labelItem(it, null, { db: null, verify: firstVerify(it.label) }, foodPhoto);
+      if (item) {
+        items.push(item);
+        continue;
+      }
+      // 쓸 숫자가 없는 표: AI 가 적은 추정값이 있으면 음식으로 다루고, 없으면 그 항목은 버린다
+      if (!it.per_100g) continue;
     }
+    if (!it.per_100g) return { ok: false, reason: 'missing_per_100g' };
     const { carbs, protein, fat } = it.per_100g;
     if ([carbs, protein, fat].some((v) => !Number.isFinite(v) || v < 0)) return { ok: false, reason: 'negative_macro' };
     if (carbs + protein + fat > 100 + 1e-9) return { ok: false, reason: 'macro_sum_over_100' };
-    if (it.estimated_grams !== null && (!Number.isFinite(it.estimated_grams) || it.estimated_grams < 0)) {
-      return { ok: false, reason: 'negative_grams' };
-    }
+    if (fin(it.estimated_grams) && it.estimated_grams < 0) return { ok: false, reason: 'negative_grams' };
     const name = shortName(it.name);
     if (!name) return { ok: false, reason: 'empty_name' };
 
-    let grams = it.estimated_grams === null ? null : Math.round(it.estimated_grams * 10) / 10;
-    if (grams !== null && (grams <= 0 || grams > MAX_GRAMS)) grams = null;
+    // 개수로 센 음식은 개수 × 1개의 무게가 덩어리 추정보다 정확하다
+    const counted = okGrams(it.count) && okGrams(it.grams_each) ? it.count * it.grams_each : null;
+    let grams: number | null = counted ?? (fin(it.estimated_grams) ? it.estimated_grams : null);
+    grams = grams !== null && grams > 0 && grams <= MAX_GRAMS ? Math.round(grams * 10) / 10 : null;
     const macros = normalizePer100(it.per_100g);
     const alcoholKcal = alcoholKcalPer100(macros, it.alcohol_abv);
     const per100: Per100g = alcoholKcal === null ? macros : { ...macros, kcal: alcoholKcal };
     const noteText = [it.note?.trim(), alcoholKcal === null ? null : `알코올 ${Math.round(it.alcohol_abv! * 10) / 10}% 의 열량 포함`].filter(Boolean).join(' · ');
+    // 크기의 기준이 없었으면 모델의 자기 평가와 상관없이 낮게 본다
+    const confidence = grams === null || !it.reference?.trim() ? 'low' : (it.grams_confidence ?? 'low');
     items.push({
       name,
-      category: (CATEGORIES as readonly string[]).includes(it.category) ? (it.category as Category) : '기타',
+      category: categoryOf(it.category),
+      amount_unit: 'g',
       estimated_grams: grams,
-      grams_confidence: grams === null ? 'low' : it.grams_confidence,
+      grams_confidence: confidence,
       per_100g: per100,
+      serving: null,
+      macros_estimated: false,
       note: noteText.slice(0, 200) || null,
-      from_label: it.from_label === true,
+      from_label: false,
       label: null,
       db: null,
       nutrition: itemNutrition(grams, per100),
+      verify: null,
       ai_raw: it as unknown as Record<string, unknown>,
     });
   }
-  return { ok: true, value: { is_food: true, items } };
+  const value: FoodAnalysis = { is_food: items.length > 0, image_types: imageTypes, items };
+  applyListTotal(value, data.list_total ?? null);
+  // 메뉴 목록의 "총 칼로리" 줄은 검산용이다: 줄마다 읽은 열량의 합과 같아야 한다.
+  // 음식 사진과 함께 올렸으면 사진에 있는 줄만 골랐으므로 합계와 다른 것이 정상이다.
+  const listed = items.filter((i) => i.from_label);
+  if (!foodPhoto && fin(data.list_total_kcal) && listed.length > 1 && listed.length === items.length) {
+    const sum = listed.reduce((s, i) => s + (i.nutrition?.kcal ?? 0), 0);
+    const ok = Math.abs(sum - data.list_total_kcal) <= Math.max(1, listed.length * 0.5);
+    for (const i of listed) i.verify = ok ? 'ok' : 'unresolved';
+  }
+  return { ok: true, value };
+}
+
+/**
+ * 메뉴 목록(줄마다 열량만) + 영양소 상세(세트의 탄·단·지 합계) 2장: 합계를 항목들에 나눠 담는다.
+ * 항목마다 추정한 탄·단·지의 몫대로 나누므로, 항목을 모두 더하면 화면에 적힌 합계가 된다.
+ * 항목의 열량 합이 상세 화면의 열량과 맞을 때만 한다 (다른 세트의 화면이면 섞지 않는다).
+ */
+function applyListTotal(a: FoodAnalysis, total: z.infer<typeof rawColumnSchema>): void {
+  // 목록에는 줄마다 열량만 있다. 모델이 합계를 줄마다 나눠 적어 왔더라도(계산한 값이다) 여기서 다시 나눈다 → 더하면 적힌 합계와 같다
+  const targets = a.items.filter((i) => i.from_label && i.amount_unit === 'serving' && i.serving);
+  if (!total || targets.length < 2 || targets.length !== a.items.length) return;
+  if (![total.carbs_g, total.protein_g, total.fat_g].every((v) => fin(v) && v >= 0)) return;
+  const kcalSum = targets.reduce((s, i) => s + (i.serving!.per.kcal ?? 0), 0);
+  if (fin(total.kcal) && Math.abs(kcalSum - total.kcal) > Math.max(3, total.kcal * 0.02)) return;
+  for (const k of ['carbs', 'protein', 'fat'] as const) {
+    const want = total[`${k}_g`] as number;
+    const est = targets.map((i) => i.serving!.per[k]);
+    const estSum = est.reduce((s, v) => s + v, 0);
+    // 추정한 몫이 없으면 열량의 몫대로 나눈다
+    const shares = estSum > 0 ? est.map((v) => v / estSum) : targets.map((i) => (kcalSum > 0 ? (i.serving!.per.kcal ?? 0) / kcalSum : 1 / targets.length));
+    let left = Math.round(want * 10);
+    targets.forEach((i, idx) => {
+      const v = idx === targets.length - 1 ? left : Math.round(want * shares[idx]! * 10);
+      left -= v;
+      i.serving!.per = { ...i.serving!.per, [k]: Math.max(0, v) / 10 };
+    });
+  }
+  for (const i of targets) {
+    i.nutrition = servingNutrition(i.serving!.count, i.serving!.per);
+    // 음식마다의 몫은 추정이다 (적힌 것은 합계뿐)
+    i.macros_estimated = true;
+    if (i.label) i.label = { macros_estimated: true, options: i.label.options.map((o, idx) => (idx === 0 ? { ...o, per: i.serving!.per } : o)) };
+    i.ai_raw = { ...i.ai_raw, list_total: total };
+  }
+}
+
+/**
+ * 음식 자료를 찾은 뒤에 합계를 한 번 더 맞춘다: 자료에서 찾은 음식은 탄·단·지의 비율이 바뀌었으므로,
+ * 그 비율을 몫으로 삼아 다시 나눈다 (자료의 비율이 반영되면서도 더하면 적힌 합계와 같다).
+ */
+function reapplyListTotal(items: AnalyzedItem[]): void {
+  const total = items[0]?.ai_raw.list_total as z.infer<typeof rawColumnSchema> | undefined;
+  if (total) applyListTotal({ is_food: true, image_types: [], items }, total);
+}
+
+/** 저장할 때 음식에 붙여 두는 AI 원본: 이름·먹은 양·읽은 숫자·자료·검증 상태만 (그 밖의 것은 남기지 않는다) */
+export function slimAiRaw(item: AnalyzedItem): Record<string, unknown> {
+  const raw = item.ai_raw as { name?: unknown; estimated_grams?: unknown; label?: unknown; food_db?: unknown };
+  return {
+    name: typeof raw.name === 'string' ? raw.name.slice(0, 40) : item.name,
+    estimated_grams: fin(raw.estimated_grams) ? raw.estimated_grams : null,
+    label: raw.label ?? null,
+    food_db: raw.food_db ?? null,
+    verify: item.verify,
+  };
 }
 
 // -----------------------------------------------------------------------------
@@ -414,7 +555,7 @@ export interface FoodAnalysisRun {
 }
 
 // -----------------------------------------------------------------------------
-// 음식 사진: 100g당 값을 식약처 자료에서 찾아 넣는다
+// 음식 자료(식약처)에서 찾아 넣는다: 음식 사진의 100g당 값, 열량만 적힌 줄의 탄·단·지 비율
 // -----------------------------------------------------------------------------
 const MATCH_RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -437,28 +578,68 @@ const MATCH_RESPONSE_SCHEMA = {
 
 const matchSchema = z.object({ picks: z.array(z.object({ i: z.number().int(), k: z.number().int().nullable() })) });
 
-/** 자료의 값을 항목에 넣는다. 먹은 양(g)은 그대로 둔다 — 사진을 보고 추정한 값이다 */
+/** AI 가 본 먹은 양이 자료의 1인분에서 이만큼 벗어나면 1인분 쪽으로 당긴다 (사진만으로는 무게가 크게 틀릴 수 있다) */
+const SERVING_RANGE = { min: 0.4, max: 2.0 } as const;
+
+/**
+ * 자료의 값을 항목에 넣는다.
+ *  - 음식 사진: 100g당 값을 자료의 값으로 바꾼다. 먹은 양은 사진을 보고 추정한 값을 쓰되,
+ *    자료의 1인분에서 크게 벗어나면 1인분 쪽으로 당기고(정확도 낮음), 추정하지 못했으면 1인분을 쓴다.
+ *  - 열량만 적힌 줄: 탄·단·지를 자료의 비율로 다시 나눈다 (열량은 적힌 값 그대로).
+ */
 export function withFoodDb(item: AnalyzedItem, entry: FoodDbEntry, matched: FoodDbRef['matched']): AnalyzedItem {
   const per100 = normalizePer100({ carbs: entry.carbs, protein: entry.protein, fat: entry.fat, kcal: entry.kcal });
   if (!isValidPer100(per100)) return item;
+  const db: FoodDbRef = { name: entry.name, origin: entry.origin, serving_g: entry.serving_g, matched };
+  // 저장할 때 함께 남긴다: 어느 자료의 값을 썼는지
+  const ai_raw = { ...item.ai_raw, food_db: { name: entry.name, origin: entry.origin, matched } };
+  if (item.from_label) {
+    const again = labelItem(item.ai_raw as unknown as RawItem, per100, { db, verify: item.verify }, hasFoodPhoto(item));
+    return again ? { ...again, ai_raw } : item;
+  }
+  let grams = item.estimated_grams;
+  let confidence = item.grams_confidence;
+  if (okGrams(entry.serving_g)) {
+    if (grams === null) {
+      grams = round1(entry.serving_g);
+      confidence = 'low';
+    } else if (grams < entry.serving_g * SERVING_RANGE.min || grams > entry.serving_g * SERVING_RANGE.max) {
+      grams = round1(Math.min(entry.serving_g * SERVING_RANGE.max, Math.max(entry.serving_g * SERVING_RANGE.min, grams)));
+      confidence = 'low';
+    }
+  }
   return {
     ...item,
+    estimated_grams: grams,
+    grams_confidence: confidence,
     per_100g: per100,
     // 술의 열량을 따로 더했다는 메모는 자료의 열량을 쓰면 맞지 않는다
     note: item.note?.replace(/(?:^| · )알코올 [\d.]+% 의 열량 포함$/, '') || null,
-    db: { name: entry.name, origin: entry.origin, serving_g: entry.serving_g, matched },
-    nutrition: itemNutrition(item.estimated_grams, per100),
-    // 저장할 때 함께 남긴다: AI 가 추정한 원래 값(ai_raw)과, 어느 자료의 값을 썼는지
-    ai_raw: { ...item.ai_raw, food_db: { name: entry.name, origin: entry.origin, matched } },
+    db,
+    nutrition: itemNutrition(grams, per100),
+    ai_raw,
   };
 }
 
+/** 먹은 양을 끝내 알 수 없는 음식 항목: 그 종류의 일반적인 1인분으로 채운다 (빈칸으로 두지 않는다) */
+function fillMissingGrams(item: AnalyzedItem): AnalyzedItem {
+  if (item.amount_unit !== 'g' || item.estimated_grams !== null) return item;
+  const grams = DEFAULT_SERVING_G[item.category];
+  return { ...item, estimated_grams: grams, grams_confidence: 'low', nutrition: itemNutrition(grams, item.per_100g) };
+}
+
+const needsDb = (item: AnalyzedItem) => !item.from_label || item.macros_estimated;
+const genericOf = (item: AnalyzedItem): string | null => {
+  const g = (item.ai_raw as { generic_name?: unknown }).generic_name;
+  return typeof g === 'string' && g.trim() && g.trim() !== item.name ? shortName(g) : null;
+};
+
 /**
  * 음식 항목마다 자료에서 같은 음식을 찾는다.
- *  ① 이름이 같으면(띄어쓰기·낱말 순서·표기 차이는 무시) 바로 쓴다.
+ *  ① 이름이 같으면(띄어쓰기·낱말 순서·표기 차이는 무시) 바로 쓴다. 보이는 이름("꽃게백짬뽕")을 먼저, 없으면 흔한 이름("짬뽕")으로.
  *  ② 같은 이름이 없으면 비슷한 이름의 후보를 뽑아, 같은 음식이 있는지 AI 에게 고르게 한다 (글자만 보내는 가벼운 요청 한 번).
  *     AI 는 후보 번호만 답한다 — 영양값은 자료에서 오므로 지어낼 수 없다. 고르지 못하면 AI 추정값을 그대로 둔다.
- * 영양성분표에서 읽은 항목은 건드리지 않는다.
+ * 영양성분에 탄·단·지까지 적혀 있던 항목은 건드리지 않는다.
  */
 export async function fillFromFoodDb(
   items: AnalyzedItem[],
@@ -470,16 +651,18 @@ export async function fillFromFoodDb(
   const out = [...items];
   const pending: Array<{ i: number; candidates: FoodDbEntry[] }> = [];
   out.forEach((item, i) => {
-    if (item.from_label) return;
-    const exact = db.findExact(item.name);
+    if (!needsDb(item)) return;
+    const generic = genericOf(item);
+    const exact = db.findExact(item.name) ?? (generic ? db.findExact(generic) : null);
     if (exact) {
       out[i] = withFoodDb(item, exact, 'name');
       return;
     }
-    const candidates = db.candidates(item.name, 6);
+    const seen = new Set<string>();
+    const candidates = [...db.candidates(item.name, 6), ...(generic ? db.candidates(generic, 6) : [])].filter((c) => !seen.has(c.name) && seen.add(c.name)).slice(0, 8);
     if (candidates.length > 0) pending.push({ i, candidates });
   });
-  if (pending.length === 0 || remainingMs < 3_500) return out;
+  if (pending.length === 0 || remainingMs < 3_500) return out.map(fillMissingGrams);
 
   try {
     const r = await generateJson(
@@ -495,6 +678,7 @@ export async function fillFromFoodDb(
               items: pending.map((p) => ({
                 i: p.i,
                 name: out[p.i]!.name,
+                generic_name: genericOf(out[p.i]!),
                 category: out[p.i]!.category,
                 note: out[p.i]!.note,
                 candidates: p.candidates.map((c, k) => ({ k, name: c.name, group: c.group })),
@@ -510,28 +694,70 @@ export async function fillFromFoodDb(
     run.tokensIn = (run.tokensIn ?? 0) + (r.tokensIn ?? 0);
     run.tokensOut = (run.tokensOut ?? 0) + (r.tokensOut ?? 0);
     const parsed = matchSchema.safeParse(JSON.parse(r.text));
-    if (!parsed.success) return out;
-    for (const pick of parsed.data.picks) {
-      const p = pending.find((x) => x.i === pick.i);
-      const entry = p && pick.k !== null ? p.candidates[pick.k] : undefined;
-      if (p && entry) out[p.i] = withFoodDb(out[p.i]!, entry, 'similar');
+    if (parsed.success) {
+      for (const pick of parsed.data.picks) {
+        const p = pending.find((x) => x.i === pick.i);
+        const entry = p && pick.k !== null ? p.candidates[pick.k] : undefined;
+        if (p && entry) out[p.i] = withFoodDb(out[p.i]!, entry, 'similar');
+      }
     }
   } catch (err) {
     // 맞추기에 실패해도 분석 결과는 그대로 쓴다 (AI 추정값)
     if (err instanceof GeminiError) run.attempts += err.attempts;
     else if (!(err instanceof SyntaxError)) throw err;
   }
+  return out.map(fillMissingGrams);
+}
+
+// -----------------------------------------------------------------------------
+// 영양성분을 읽은 항목: 잘못 읽었을 수 있다는 신호
+// -----------------------------------------------------------------------------
+/** 사진이 여러 장일 때 그 항목의 영양성분이 있는 사진 (0 부터). 모르면 0 */
+export function labelImageIndex(item: AnalyzedItem, imageCount: number): number {
+  const raw = rawLabelOf(item);
+  const idx = fin(raw?.image) ? raw.image - 1 : 0;
+  return idx >= 0 && idx < imageCount ? idx : 0;
+}
+
+/** 다시 확인해야 하는 항목과 그 이유 (서버 계산만으로 판단한다) */
+export function riskyLabels(items: AnalyzedItem[]): Array<{ index: number; risks: string[]; bbox: [number, number, number, number] | null }> {
+  const out: Array<{ index: number; risks: string[]; bbox: [number, number, number, number] | null }> = [];
+  items.forEach((item, index) => {
+    const raw = rawLabelOf(item);
+    if (!item.from_label || !raw) return;
+    const risks = labelRisks(raw);
+    if (risks.length > 0) out.push({ index, risks, bbox: cleanBbox(raw.bbox) });
+  });
   return out;
 }
 
+/** 다시 읽은 숫자(label)로 그 항목을 다시 계산한다. 이름·자료는 그대로 둔다 */
+export function withLabel(item: AnalyzedItem, label: RawLabel, verify: VerifyStatus): AnalyzedItem {
+  const raw = { ...(item.ai_raw as unknown as RawItem), label } as RawItem;
+  // 열량만 적힌 줄이면 지금의 탄·단·지 비율(자료 또는 AI 추정)을 그대로 쓴다
+  const now = item.serving?.per ?? item.per_100g;
+  const ratio: Per100g | null = item.macros_estimated && now.carbs + now.protein + now.fat > 0 ? { carbs: now.carbs, protein: now.protein, fat: now.fat } : null;
+  const again = labelItem(raw, ratio, { db: item.db, verify }, hasFoodPhoto(item));
+  if (!again) return { ...item, verify };
+  return { ...again, ai_raw: { ...item.ai_raw, label } };
+}
+
+/** 다시 볼 때 쓰는 추론 수준 (지금보다 한 단계 위. 이미 가장 높으면 다시 보지 않는다) */
+const DEEPER_THINKING: Record<string, string | undefined> = { minimal: 'low', low: 'medium', medium: 'high' };
+
+export interface AnalysisImage {
+  data: Buffer;
+  mimeType: string;
+}
+
 /**
- * 음식 사진(또는 영양성분표 사진) 1장 분석 (DB 와 무관한 순수 실행부).
+ * 사진 1~2장 분석 (DB 와 무관한 순수 실행부).
  *  - 키 풀 / 스트리밍 / failover / hedging 은 generateJson 이 담당
  *  - 응답 JSON 이 스키마·값 범위 검증에 실패하면 1회 더 요청 (그래도 실패하면 수동 입력 안내)
+ *  - 1장일 때의 요청은 2장 지원과 상관없이 같다 (2장 안내는 2장일 때만 붙는다)
  */
 export async function runFoodAnalysis(
-  image: Buffer,
-  mimeType: string,
+  images: AnalysisImage[],
   deps: GeminiDeps & { deadlineMs?: number; /** 음식 자료. null 이면 찾지 않는다 (기본: 설정에 따라 data/foods.json) */ foodDb?: FoodDb | null } = {},
 ): Promise<FoodAnalysisRun> {
   const { model } = config.gemini;
@@ -547,9 +773,15 @@ export async function runFoodAnalysis(
   };
 
   const systemPrompt = loadPrompt('food_analysis');
-  const data = image.toString('base64');
+  const parts = [
+    { text: images.length > 1 ? USER_INSTRUCTION_TWO : USER_INSTRUCTION },
+    ...images.slice(0, 2).map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.data.toString('base64') } })),
+  ];
   const started = Date.now();
   const deadlineAt = started + (deps.deadlineMs ?? config.gemini.timeoutMs);
+  /** 아무것도 찾지 못한 사진을 한 번 더 살펴봤는지 (한 단계 더 깊이 추론하게 해서 한 번만) */
+  let lookedAgain = false;
+  const deeper = DEEPER_THINKING[config.gemini.thinkingLevel.toLowerCase()];
 
   for (let i = 0; i < 2 && !run.result; i++) {
     const remaining = deadlineAt - Date.now();
@@ -564,8 +796,10 @@ export async function runFoodAnalysis(
           priority: 'interactive',
           deadlineMs: remaining,
           temperature: config.gemini.temperature,
+          // 같은 사진을 같은 설정으로 다시 보내면 같은 답이 나온다 → 다시 볼 때는 한 단계 더 깊이 추론하게 한다
+          ...(lookedAgain && deeper ? { thinkingLevel: deeper } : {}),
           systemPrompt,
-          parts: [{ text: USER_INSTRUCTION }, { inlineData: { mimeType, data } }],
+          parts,
           responseSchema: FOOD_RESPONSE_SCHEMA as unknown as Record<string, unknown>,
         },
         deps,
@@ -576,10 +810,16 @@ export async function runFoodAnalysis(
       run.keyId = r.keyId;
 
       const v = validateFoodAnalysis(JSON.parse(r.text));
+      // 아무것도 찾지 못했다(항목 0개): 어려운 사진일 수 있다 → 시간과 하루 예산이 남아 있으면 한 번만 더 본다
+      if (v.ok && v.value.items.length === 0 && deeper && !lookedAgain && i === 0 && deadlineAt - Date.now() > 10_000 && (deps.pool ?? getKeyPool()).hasBudget(config.verify.minBudgetRatio)) {
+        lookedAgain = true;
+        continue;
+      }
       if (v.ok) {
         // 음식 사진이면 100g당 값을 AI 의 기억 대신 식약처 자료에서 찾아 넣는다 (못 찾은 음식은 AI 추정값 그대로)
         const foodDb = deps.foodDb === undefined ? (config.gemini.foodDbLookup ? getFoodDb() : null) : deps.foodDb;
-        const items = foodDb ? await fillFromFoodDb(v.value.items, foodDb, deps, deadlineAt - Date.now(), run) : v.value.items;
+        const items = foodDb ? await fillFromFoodDb(v.value.items, foodDb, deps, deadlineAt - Date.now(), run) : v.value.items.map(fillMissingGrams);
+        reapplyListTotal(items);
         run.result = { ...v.value, items, model: r.model };
         run.errorCode = null;
       } else {

@@ -113,7 +113,13 @@ export const config = {
     passwordHash: str('ADMIN_PASSWORD_HASH').trim(),
     /** 관리자 로그인 유지 시간. 화면을 새로 고치면 다시 로그인한다(토큰을 저장하지 않는다) */
     sessionTtlSec: int('ADMIN_SESSION_TTL_SEC', 60 * 60),
+    /** 2단계 인증(TOTP)의 비밀 키 (base32). 넣으면 관리자 로그인에 인증 앱의 6자리 코드도 있어야 한다. `npm run admin:totp` 로 만든다 */
+    totpSecret: str('ADMIN_TOTP_SECRET').replace(/\s+/g, ''),
   },
+  /** 승인 대기 계정이 이만큼 쌓이면 가입을 잠시 받지 않는다 (아무 주소로나 계정을 계속 만드는 것을 막는다) */
+  signupPendingLimit: int('SIGNUP_PENDING_LIMIT', 200),
+  /** 이 날 수가 지나도록 승인되지 않은 계정은 일일 정리에서 지운다 */
+  pendingAccountDays: int('SIGNUP_PENDING_DAYS', 7),
   refreshTokenTtlDays: int('REFRESH_TOKEN_TTL_DAYS', 30),
   /** 한 번 로그인한 세션(기기)을 갱신으로 이어 갈 수 있는 최대 기간. 지나면 다시 로그인해야 한다 */
   refreshSessionMaxDays: int('REFRESH_SESSION_MAX_DAYS', 90),
@@ -215,7 +221,34 @@ export const config = {
     },
   },
   analyzeDailyLimit: int('ANALYZE_DAILY_LIMIT', 50),
-  maxUploadBytes: 10 * 1024 * 1024,
+  /**
+   * 사진 1장의 최대 크기. 앱이 올리기 전에 줄이므로 보통 300~600KB 다.
+   * 분석 1건이 쓰는 메모리는 사진 크기의 4~5배라서(업로드 버퍼 + 암호화 사본 + 복호화 사본 + base64),
+   * 앱을 거치지 않은 큰 요청이 겹쳐도 서버 메모리(1GB)를 넘지 않게 낮게 잡는다.
+   */
+  maxUploadBytes: 2 * 1024 * 1024,
+  /** 분석 1건에 올릴 수 있는 사진 수 (앨범에서 고를 때. 촬영은 1장) */
+  maxUploadImages: 2,
+
+  /**
+   * 영양성분을 읽은 결과의 이중 검증 (다른 회사의 모델이 같은 사진에서 숫자만 다시 읽어 대조한다).
+   * 키는 서버 환경변수에만 둔다. 요청·오류 로그에 키와 요청 헤더를 남기지 않는다.
+   */
+  verify: {
+    /** OpenRouter 키 (쉼표 구분. 하루 한도를 다 쓴 키는 다음 날까지 건너뛴다) */
+    apiKeys: splitKeys([str('OPENROUTER_API_KEYS'), str('OPENROUTER_API_KEY')].join(',')),
+    /** auto = 쓸 수 있으면 검증 모델로 대조하고 못 쓰게 되면 Gemini 만으로 / muse = 항상 검증 모델 / gemini_only = 검증 모델을 부르지 않는다 */
+    mode: str('VERIFY_MODE', 'auto') as 'auto' | 'muse' | 'gemini_only',
+    /** 검증 모델. 요금이 붙지 않게 ":free" 로 끝나는 모델만 받는다 (아니면 검증 모델을 쓰지 않는다) */
+    model: str('VERIFY_MODEL', 'meta/muse-ember-1.1:free'),
+    /** 검증 요청 1건의 제한 시간 */
+    timeoutMs: int('VERIFY_TIMEOUT_MS', 8_000),
+    /** Gemini 의 남은 하루 예산이 이 비율 이상일 때만 다시 읽기(추가 호출)를 한다. 새 사진의 1차 분석이 항상 먼저다 */
+    minBudgetRatio: float('VERIFY_MIN_BUDGET_RATIO', 0.3),
+    apiBase: str('OPENROUTER_API_BASE', 'https://openrouter.ai/api/v1'),
+    /** 확대한 사진을 받아 다시 읽는 단계 전체의 제한 시간 */
+    closeupTimeoutMs: int('VERIFY_CLOSEUP_TIMEOUT_MS', 20_000),
+  },
 
   /** 사진 분석 작업 (이미지는 분석하는 동안만 서버에 암호화해 임시 저장하고, 끝나면 즉시 파기) */
   analysis: {
@@ -229,6 +262,10 @@ export const config = {
     maxPendingPerUser: int('ANALYSIS_MAX_PENDING_PER_USER', 3),
     /** 같은 사진을 다시 올리면 이 시간 안의 기존 결과를 재사용 (AI 호출 절약) */
     dedupWindowSec: int('ANALYSIS_DEDUP_WINDOW_SEC', 600),
+    /** 저장하지 않은 분석 결과를 지우기까지의 시간 (식사로 저장하면 그 순간 지운다) */
+    resultTtlHours: int('ANALYSIS_RESULT_TTL_HOURS', 24),
+    /** 음식에 붙여 둔 AI 원본(이름·먹은 양·읽은 숫자)을 지우기까지의 날 수 */
+    aiRawDays: int('ANALYSIS_AI_RAW_DAYS', 30),
   },
 
   mail: {

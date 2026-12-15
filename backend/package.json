@@ -19,7 +19,10 @@
     "job:weekly:prod": "node dist/scripts/runWeekly.js",
     "db:init:prod": "node dist/scripts/initDb.js",
     "admin:hash": "tsx src/scripts/adminHash.ts",
-    "admin:hash:prod": "node dist/scripts/adminHash.js"
+    "admin:hash:prod": "node dist/scripts/adminHash.js",
+    "admin:totp": "tsx src/scripts/adminTotp.ts",
+    "admin:totp:prod": "node dist/scripts/adminTotp.js",
+    "eval": "tsx src/scripts/eval.ts"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",
