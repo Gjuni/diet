@@ -9,7 +9,8 @@ import { photosForReading, type ReadablePhoto } from '../../lib/image';
 import { patient } from '../../lib/patient';
 import { useServerTime } from '../../time/ServerTime';
 import { useMoney } from './MoneyLayout';
-import { categoryColor } from './moneyUtil';
+import { CategoryGrid } from './CategoryGrid';
+import { categoryColor, KIND_LABEL } from './moneyUtil';
 import { batchOf, draftsOf, dropRepeated, inheritDates, OUT_LABEL, problemOf, stripView, sumsOf, typedAmount, withType, type Draft } from './scanUtil';
 
 /** 한 번에 읽는 사진 수 (긴 화면 캡처는 나눠서 센다) */
@@ -354,7 +355,7 @@ function ScanItem({
             ]}
           />
           {!ask && d.box && photo && <PhotoStrip box={d.box} photo={photo} />}
-          <div className="grid-2">
+          <div className={isFixed ? 'grid-2' : undefined}>
             <Field label="금액" unit="원">
               <input
                 className="input num"
@@ -364,24 +365,13 @@ function ScanItem({
                 enterKeyHint="done"
               />
             </Field>
-            {isFixed ? (
+            {isFixed && (
               <Field label="날짜">
                 <select className="input" value={d.day ?? ''} onChange={(e) => set({ day: Number(e.target.value), dateUnsure: false })}>
                   {d.day === null && <option value="">고르기</option>}
                   {DAYS.map((n) => (
                     <option key={n} value={n}>
                       매달 {n}일
-                    </option>
-                  ))}
-                </select>
-              </Field>
-            ) : (
-              <Field label="카테고리">
-                <select className="input" value={d.categoryId ?? ''} onChange={(e) => set({ categoryId: Number(e.target.value) })}>
-                  {d.categoryId === null && <option value="">고르기</option>}
-                  {options.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
                     </option>
                   ))}
                 </select>
@@ -394,17 +384,12 @@ function ScanItem({
             </Field>
           ) : (
             <>
-              <div className="grid-2">
-                <Field label="날짜">
-                  <input className="input" type="date" max={today} value={d.date} onChange={(e) => set({ date: e.target.value, dateUnsure: false })} />
-                </Field>
-                <Field label="시각">
-                  <input className="input" type="time" value={d.time} onChange={(e) => set({ time: e.target.value })} />
-                </Field>
-              </div>
-              <Field label="메모 (선택)">
-                <input className="input" maxLength={100} value={d.memo} onChange={(e) => set({ memo: e.target.value })} enterKeyHint="done" />
-              </Field>
+              {options.length > 0 ? (
+                <CategoryGrid key={d.type} label="카테고리" options={options} value={d.categoryId} onChange={(id) => set({ categoryId: id })} />
+              ) : (
+                <p className="small">{KIND_LABEL[d.type as 'income' | 'expense']} 카테고리가 없어요.</p>
+              )}
+              <WhenAndMemo draft={d} today={today} onSet={set} />
             </>
           )}
           {problem && <p className="field__error">{problem}</p>}
@@ -414,6 +399,34 @@ function ScanItem({
         </div>
       )}
     </li>
+  );
+}
+
+/** 날짜·시각·메모: 손으로 적을 때처럼 접어 둔다. 날짜를 확인해야 하는 내역이면 펼친 채로 나온다 */
+function WhenAndMemo({ draft: d, today, onSet }: { draft: Draft; today: string; onSet: (p: Partial<Draft>) => void }) {
+  const [unfold] = useState(d.dateUnsure || !d.date || d.date > today);
+  return (
+    <details className="more" open={unfold}>
+      <summary>
+        <span>날짜와 메모</span>
+        <span className="sub num">
+          {d.date === today ? '오늘' : formatDateKo(d.date)} {d.time}
+        </span>
+      </summary>
+      <div className="stack" style={{ paddingTop: 'var(--space-3)' }}>
+        <div className="grid-2">
+          <Field label="날짜">
+            <input className="input" type="date" max={today} value={d.date} onChange={(e) => onSet({ date: e.target.value, dateUnsure: false })} />
+          </Field>
+          <Field label="시각">
+            <input className="input" type="time" value={d.time} onChange={(e) => onSet({ time: e.target.value })} />
+          </Field>
+        </div>
+        <Field label="메모 (선택)">
+          <input className="input" maxLength={100} value={d.memo} onChange={(e) => onSet({ memo: e.target.value })} enterKeyHint="done" />
+        </Field>
+      </div>
+    </details>
   );
 }
 
