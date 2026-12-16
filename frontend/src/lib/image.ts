@@ -15,7 +15,7 @@ interface Region {
 /** 잘라 낸 영역이 작을 때 키우는 최대 배율 (글자가 몇 픽셀뿐이면 키워 보내야 읽는다. 없는 화질이 생기지는 않는다) */
 const MAX_CROP_UPSCALE = 4;
 
-function drawToJpeg(src: CanvasImageSource, width: number, height: number, region?: Region, maxEdge = IMAGE_MAX_EDGE, quality = IMAGE_QUALITY, maxUpscale = MAX_CROP_UPSCALE): Promise<Blob> {
+function drawToJpeg(src: CanvasImageSource, width: number, height: number, region?: Region, maxEdge = IMAGE_MAX_EDGE, quality = IMAGE_QUALITY, maxUpscale = MAX_CROP_UPSCALE, onPixels?: (pixels: ImageData) => void): Promise<Blob> {
   const from = region ?? { x: 0, y: 0, width, height };
   // 전체 사진은 줄이기만 한다. 잘라 낸 영역은 긴 변을 1280px 에 맞춘다 (작으면 키운다)
   const scale = Math.min(region ? maxUpscale : 1, maxEdge / Math.max(from.width, from.height));
@@ -28,6 +28,7 @@ function drawToJpeg(src: CanvasImageSource, width: number, height: number, regio
   if (!ctx) return Promise.reject(new Error('canvas 를 사용할 수 없습니다.'));
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(src, from.x, from.y, from.width, from.height, 0, 0, w, h);
+  onPixels?.(ctx.getImageData(0, 0, w, h));
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
@@ -94,11 +95,62 @@ export function tallSlices(width: number, height: number): Array<[number, number
   });
 }
 
+const TILE_W = 64;
+const TILE_H = 32;
+
+/**
+ * 글자가 번진 폭 (px). 또렷한 화면 캡처는 1~1.5, 초점이 맞은 사진은 3 안팎, 흔들리거나 초점이 나간 사진은 5 이상이다.
+ * 사진을 작은 칸으로 나눠, 글자가 있을 만한 칸(밝기 차가 큰 칸)에서 "밝기 차 ÷ 가장 가파른 변화"를 본다. 카메라 잡음은 밋밋한 칸에서 재서 뺀다.
+ * 서버는 이 값과 금액 글자의 높이를 견주어, 흐린 사진에서 읽은 금액은 사용자에게 확인을 받는다.
+ * 글자로 볼 만한 것이 없으면 null.
+ */
+export function blurWidth(data: Uint8ClampedArray, width: number, height: number): number | null {
+  const light = new Uint32Array(256);
+  const steep = new Uint32Array(256);
+  const share = (hist: Uint32Array, total: number, p: number) => {
+    let seen = 0;
+    for (let i = 0; i < 256; i++) if ((seen += hist[i]!) > total * p) return i;
+    return 255;
+  };
+  const tiles: Array<{ range: number; top: number }> = [];
+  for (let y = 0; y + TILE_H <= height; y += TILE_H) {
+    for (let x = 0; x + TILE_W <= width; x += TILE_W) {
+      light.fill(0);
+      steep.fill(0);
+      for (let row = y; row < y + TILE_H; row++) {
+        let prev = -1;
+        for (let i = (row * width + x) * 4, end = i + TILE_W * 4; i < end; i += 4) {
+          const l = (data[i]! * 77 + data[i + 1]! * 150 + data[i + 2]! * 29) >> 8;
+          light[l]!++;
+          if (prev >= 0) steep[Math.abs(l - prev)]!++;
+          prev = l;
+        }
+      }
+      const n = TILE_W * TILE_H;
+      tiles.push({ range: share(light, n, 0.98) - share(light, n, 0.02), top: share(steep, n - TILE_H, 0.985) });
+    }
+  }
+  if (tiles.length < 4) return null;
+  tiles.sort((a, b) => a.range - b.range);
+  const flat = tiles.slice(0, Math.ceil(tiles.length / 4)).map((t) => t.top).sort((a, b) => a - b);
+  const noise = flat[flat.length >> 1]!;
+  const strong = Math.max(12, tiles[Math.floor(tiles.length * 0.97)]!.range * 0.5);
+  const widths = tiles
+    .filter((t) => t.range >= strong)
+    .map((t) => t.range / Math.max(0.5, Math.sqrt(Math.max(0, t.top ** 2 - noise ** 2))))
+    .sort((a, b) => a - b);
+  return widths.length > 0 ? widths[Math.floor(widths.length * 0.3)]! : null;
+}
+
 export interface ReadablePhoto {
   blob: Blob;
   width: number;
   height: number;
+  /** 글자가 번진 폭 (사진의 높이를 1000 으로 본 값) */
+  blur: number;
 }
+/** 글자로 볼 만한 것을 찾지 못한 사진은 흐린 사진으로 다룬다 */
+const NO_TEXT = 999;
 
 /** 작은 숫자를 읽을 사진: 음식 사진보다 크고 또렷하게 (긴 변 2400px). 긴 화면 캡처는 여러 장으로 나눈다 */
 export async function photosForReading(file: Blob): Promise<ReadablePhoto[]> {
@@ -108,13 +160,17 @@ export async function photosForReading(file: Blob): Promise<ReadablePhoto[]> {
       const region = { x: 0, y: top, width, height: bottom - top };
       let blob: Blob | null = null;
       let edge = 2400;
+      let blur = NO_TEXT;
       for (const [maxEdge, quality] of [[2400, 0.9], [2400, 0.8], [2000, 0.8], [1600, 0.75]] as const) {
         edge = maxEdge;
-        blob = await drawToJpeg(src, width, height, region, maxEdge, quality, 1);
+        blob = await drawToJpeg(src, width, height, region, maxEdge, quality, 1, (p) => {
+          const px = blurWidth(p.data, p.width, p.height);
+          blur = px === null ? NO_TEXT : (px / p.height) * 1000;
+        });
         if (blob.size <= READ_MAX_BYTES) break;
       }
       const scale = Math.min(1, edge / Math.max(region.width, region.height));
-      out.push({ blob: blob!, width: region.width * scale, height: region.height * scale });
+      out.push({ blob: blob!, width: region.width * scale, height: region.height * scale, blur });
     }
     return out;
   };

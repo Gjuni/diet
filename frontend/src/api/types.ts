@@ -382,6 +382,8 @@ export interface MoneyScan {
   status: 'reading' | 'checking' | 'done' | 'failed';
   kind: 'receipt' | 'statement' | 'fixed_memo' | 'none' | null;
   rows: ScanRow[];
+  /** 글자가 흐린 사진: 검산으로 확인되지 않은 금액은 모두 사용자가 확인한다 */
+  blurry: boolean;
   error: { code: string; message: string } | null;
 }
 

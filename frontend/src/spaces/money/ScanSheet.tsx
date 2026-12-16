@@ -15,7 +15,7 @@ import { batchOf, draftsOf, dropRepeated, inheritDates, OUT_LABEL, problemOf, st
 /** 한 번에 읽는 사진 수 (긴 화면 캡처는 나눠서 센다) */
 export const MAX_PHOTOS = 5;
 /** 동시에 읽는 사진 수 */
-const AT_ONCE = 2;
+const AT_ONCE = 3;
 const DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 
 /** 나눈 조각이 어느 파일에서 나왔는지 (긴 캡처는 한 파일이 여러 장이 된다) */
@@ -63,7 +63,7 @@ export function ScanSheet({ files, fixed, date, onClose, onManual }: { files: Fi
       const send = () => {
         const form = new FormData();
         form.append('image', photo.blob, 'ledger.jpg');
-        return ask(`/money/scans?wait=10${fixed ? '&fixed=1' : ''}`, { method: 'POST', form });
+        return ask(`/money/scans?wait=10&blur=${photo.blur.toFixed(2)}${fixed ? '&fixed=1' : ''}`, { method: 'POST', form });
       };
       try {
         let { scan } = await send();
@@ -230,6 +230,12 @@ export function ScanSheet({ files, fixed, date, onClose, onManual }: { files: Fi
             {p.error}
           </p>
         ))}
+
+      {drafts && photos?.some((p) => p.scan?.blurry) && drafts.some((d) => !d.out && !d.sure) && (
+        <p className="notice" role="status">
+          글자가 흐려서 금액을 확정하지 못했어요. 금액을 확인하거나 더 또렷한 사진을 올려 주세요.
+        </p>
+      )}
 
       {rows.length > 0 && (
         <section className={`scan-list${drafts ? '' : ' is-checking'}`} aria-label="읽은 내역">

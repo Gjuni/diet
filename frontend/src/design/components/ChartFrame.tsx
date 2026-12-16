@@ -48,7 +48,7 @@ export function ChartFrame({
           {asTable ? <IconChart size={20} /> : <IconTable size={20} />}
         </IconButton>
       </div>
-      {controls}
+      {controls && <div className="chart__controls">{controls}</div>}
       {asTable ? (
         <div className="table-wrap">
           <table className="table-view">

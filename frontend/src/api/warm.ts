@@ -28,7 +28,7 @@ function warmStats(space: Space): void {
     prefetch(paths.moneyStats(FIRST_RANGE.moneyStats));
   } else if (space === 'fit') {
     FitStatsScreen.preload();
-    [paths.weightStats(FIRST_RANGE.weight), paths.weeklyCalories, paths.macroRatio(FIRST_RANGE.macro), paths.workoutStats(FIRST_RANGE.workout), paths.adjustments].forEach(prefetch);
+    [paths.weightStats(FIRST_RANGE.weight), paths.weeklyCalories, paths.macroRatio, paths.workoutStats(FIRST_RANGE.workout), paths.adjustments].forEach(prefetch);
   }
 }
 

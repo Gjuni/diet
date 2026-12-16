@@ -247,10 +247,12 @@ export const config = {
       /** 금액을 읽는 모델 */
       model: str('GEMINI_MONEY_MODEL', 'gemini-3.5-flash'),
       /**
-       * 같은 사진을 따로 읽어 금액을 맞춰 보는 모델 (쉼표 구분, 앞에서부터. 한도는 모델마다 따로다).
-       * 기본 모델이 붐비거나 하루 한도(무료 키 하나에 20번)를 다 썼으면 이 모델 둘이 서로 맞춰 본다.
+       * 같은 사진을 따로 읽어 금액을 맞춰 보는 빠른 모델 (쉼표 구분. 한도는 모델마다 따로다).
+       * 글자가 또렷하고 둘이 똑같이 읽었으면 기본 모델을 더 기다리지 않는다.
        */
       checkModels: splitKeys(str('GEMINI_MONEY_CHECK_MODELS', 'gemini-3.5-flash-lite,gemini-3.1-flash-lite')),
+      /** 기본 모델이 늦거나 하루 한도(무료 키 하나에 20번)를 다 썼을 때 대신 읽는 모델. off = 쓰지 않는다 */
+      spareModel: str('GEMINI_MONEY_SPARE_MODEL', 'gemini-3-flash-preview'),
       thinkingLevel: str('GEMINI_MONEY_THINKING_LEVEL', 'medium'),
       maxOutputTokens: int('GEMINI_MONEY_MAX_OUTPUT_TOKENS', 16_384),
       /** 사진 1장의 전체 제한 시간 */

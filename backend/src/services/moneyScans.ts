@@ -10,16 +10,17 @@ import { aiFailure, aiFailureInfo, type AnalysisImage } from './foodAnalysis.js'
 import { GeminiError, type GeminiDeps } from './gemini.js';
 import { GeminiKeyPool } from './geminiKeyPool.js';
 import { listCategories, type CategoryRow } from './moneyService.js';
-import { mergeScans, similar, type RawScan, type RowType, type ScanRow } from './moneyScanMath.js';
+import { agreement, isLegible, mergeScans, similar, type RawScan, type RowType, type ScanRow } from './moneyScanMath.js';
 import { readLedgerPhoto, type CategoryNames } from './moneyScanRead.js';
 
 /**
  * 가계부 사진 읽기: 사진 1장 → 저장할 내역의 초안 (저장은 사용자가 확인한 뒤 POST /api/money/batch).
  *
- *  1) 금액을 읽는 모델(gemini-3.5-flash)과 맞춰 보는 모델이 같은 사진을 동시에 따로 읽는다. 가계부 전용 키만 쓴다.
- *  2) 맞춰 보는 모델이 먼저 끝나면 그 결과를 미리 보여 준다(checking). 아직 확정이 아니라서 앱은 고치거나 저장하지 못하게 한다.
- *  3) 둘 다 끝나면 서버가 금액을 확인해 확정한다(done). 확인되지 않은 금액은 sure=false 로 나가고, 사용자가 확인해야 저장된다.
- *  4) 기본 모델이 느리거나(붐빔) 하루 한도가 끝났으면 맞춰 보는 모델 둘이 서로 확인한다.
+ *  1) 금액을 읽는 모델(gemini-3.5-flash)과 맞춰 보는 모델 둘이 같은 사진을 동시에 따로 읽는다. 가계부 전용 키만 쓴다.
+ *  2) 하나가 먼저 끝나면 그 결과를 미리 보여 준다(checking). 아직 확정이 아니라서 앱은 고치거나 저장하지 못하게 한다.
+ *  3) 글자가 또렷하고 둘이 사진 전체를 똑같이 읽었으면 바로 확정한다(done). 늦는 모델은 더 기다리지 않는다.
+ *     글자가 흐리면(앱이 픽셀로 잰 값) 둘이 같은 데다 사진 안의 계산까지 맞아야 확정한다. 확정하지 못한 금액은 sure=false 로 나가고, 사용자가 확인해야 저장된다.
+ *  4) 기본 모델이 늦거나 하루 한도가 끝났으면 예비 모델이 대신 읽는다.
  *
  * 사진에는 통장 내역이 있다 → 디스크에도 DB 에도 쓰지 않는다. 메모리에만 두고, 다 읽으면 바로 0 으로 지운다.
  * 읽은 내용도 메모리에만 있고 저장하거나 닫으면 버린다 (길어도 15분). 로그에는 장수·시간·성공 여부만 남긴다.
@@ -50,11 +51,15 @@ export interface ScanView {
   status: ScanStatus;
   kind: RawScan['kind'] | null;
   rows: ScanRowView[];
+  /** 글자가 흐린 사진이다 (금액을 확정하지 않고 사용자에게 묻는다) */
+  blurry: boolean;
   error: { code: string; message: string } | null;
 }
 
 interface Scan extends ScanView {
   userId: string;
+  /** 앱이 잰 번짐의 폭 (사진 높이 = 1000). 재지 않는 이전 버전의 앱이면 null */
+  blur: number | null;
   sha: string;
   ctrl: AbortController;
 }
@@ -83,15 +88,19 @@ function poolOf(model: string): GeminiKeyPool {
 }
 
 export interface Timing {
-  /** 기본 모델이 이만큼 답이 없으면 맞춰 보는 모델을 하나 더 부른다 (0 = 처음부터 함께: 먼저 끝난 것을 미리 보여 준다) */
-  secondCheckMs: number;
-  /** 이만큼 지나도 기본 모델이 답하지 않고, 다른 모델 둘이 읽었으면 그 둘로 확정한다 */
+  /** 이만큼 지나도 끝나지 않았으면 예비 모델을 부른다 (기본 모델이나 대조 모델이 실패했거나 대조끼리 다르면 바로) */
+  spareAfterMs: number;
+  /** 금액과 날짜는 확정됐는데 이름이나 시각이 다르면, 이만큼까지는 나은 모델의 답을 기다린다 */
+  namesMs: number;
+  /** 이만큼 지나도 기본 모델이 답하지 않고 다른 모델 둘이 읽었으면 그 둘로 끝낸다 */
   giveUpMainMs: number;
-  /** 기본 모델이 답한 뒤 대조 모델을 더 기다리는 시간. 지나면 대조 없이 끝낸다 (확인되지 않은 금액은 사용자가 확인한다) */
+  /** 하나만 읽었으면 이만큼에서 끝낸다 (확인되지 않은 금액은 사용자가 확인한다) */
+  soloMs: number;
+  /** 기본 모델이 답한 뒤 대조할 답을 더 기다리는 시간 */
   graceMs: number;
   totalMs: number;
 }
-const timing = (): Timing => ({ secondCheckMs: 0, giveUpMainMs: 28_000, graceMs: 12_000, totalMs: config.gemini.money.timeoutMs });
+const timing = (): Timing => ({ spareAfterMs: 3_000, namesMs: 10_000, giveUpMainMs: 20_000, soloMs: 30_000, graceMs: 8_000, totalMs: config.gemini.money.timeoutMs });
 
 export interface Reading {
   main: RawScan | null;
@@ -104,40 +113,59 @@ export interface Reading {
   errorCode: string | null;
 }
 
+/** 두 답이 사진 전체에서 같은지 (moneyScanMath 의 agreement). 판단할 수 없으면 null */
+export type Judge = (a: RawScan, b: RawScan) => 'same' | 'money' | null;
+const rankOf = (v: ReturnType<Judge>) => (v === 'same' ? 2 : v === 'money' ? 1 : 0);
+
+export interface ScanModels {
+  main: string;
+  /** 기본 모델이 늦거나 실패했을 때 대신 읽는 모델 */
+  spare: string | null;
+  /** 같은 사진을 따로 읽어 맞춰 보는 빠른 모델들 */
+  checks: string[];
+}
+
 /**
- * 사진 1장을 모델 여럿이 따로 읽는다. 앞에 있는 모델의 답을 기준(main)으로, 다음 모델의 답을 대조(check)로 돌려준다.
- * onFirst: 대조 모델이 먼저 끝났을 때 (미리 보기)
+ * 사진 1장을 모델 여럿이 따로 읽는다. 기본 → 예비 → 대조의 순서로 앞에 있는 모델의 답을 기준(main)으로, 다른 모델의 답을 대조(check)로 돌려준다.
+ *  - 기본 모델과 대조 모델들을 함께 부른다. 기본 모델이 답하면 대조 하나와 맞춰 보고 끝낸다.
+ *  - 기본 모델은 7초에서 1분 넘게까지 걸린다 → 먼저 끝난 둘이 사진 전체를 똑같이 읽었으면(judge) 더 기다리지 않는다.
+ *  - 예비 모델은 기본 모델이 늦거나 대조 모델이 실패했을 때 그 자리를 대신한다.
+ * onFirst: 하나가 먼저 끝났을 때 (미리 보기)
  */
 export async function readWithModels(
-  models: string[],
-  read: (model: string, opts: { deadlineMs: number; signal: AbortSignal; main: boolean }) => Promise<{ scan: RawScan | null; run: { attempts: number; tokensIn: number | null; tokensOut: number | null; keyId: string } }>,
-  opts: { signal?: AbortSignal; onFirst?: (scan: RawScan) => void; timing?: Timing } = {},
+  models: ScanModels,
+  read: (model: string, opts: { deadlineMs: number; signal: AbortSignal; senior: boolean }) => Promise<{ scan: RawScan | null; run: { attempts: number; tokensIn: number | null; tokensOut: number | null; keyId: string } }>,
+  opts: { signal?: AbortSignal; onFirst?: (scan: RawScan) => void; judge?: Judge; timing?: Timing } = {},
 ): Promise<Reading> {
   const t = opts.timing ?? timing();
+  const judge: Judge = opts.judge ?? (() => null);
   const startedAt = Date.now();
   const left = () => startedAt + t.totalMs - Date.now();
   const stop = new AbortController();
   const onAbort = () => stop.abort();
   opts.signal?.addEventListener('abort', onAbort, { once: true });
-  const state = models.map(() => ({ started: false, settled: false, scan: null as RawScan | null }));
+  const one = (model: string) => ({ model, started: false, settled: false, scan: null as RawScan | null });
+  type One = ReturnType<typeof one>;
+  const main = one(models.main);
+  const spare = models.spare ? one(models.spare) : null;
+  const checks = models.checks.map(one);
+  const others = [...(spare ? [spare] : []), ...checks];
   const out = { attempts: 0, tokensIn: 0, tokensOut: 0, keyId: null as string | null, errorCode: null as string | null };
   let wake = () => {};
   let first = true;
   let mainDoneAt = Number.POSITIVE_INFINITY;
 
-  const start = (i: number) => {
-    const s = state[i];
-    if (!s || s.started) return;
+  const start = (s: One) => {
     s.started = true;
-    read(models[i]!, { deadlineMs: left(), signal: stop.signal, main: i === 0 })
+    read(s.model, { deadlineMs: left(), signal: stop.signal, senior: s === main || s === spare })
       .then(({ scan, run }) => {
         s.scan = scan;
         out.attempts += run.attempts;
         out.tokensIn += run.tokensIn ?? 0;
         out.tokensOut += run.tokensOut ?? 0;
-        if (i === 0 || out.keyId === null) out.keyId = run.keyId;
+        if (s === main || out.keyId === null) out.keyId = run.keyId;
         if (!scan) out.errorCode = 'invalid_json';
-        else if (i > 0 && first && !state[0]!.settled && scan.kind !== 'none') {
+        else if (s !== main && first && !main.settled && scan.kind !== 'none') {
           first = false;
           opts.onFirst?.(scan);
         }
@@ -150,32 +178,38 @@ export async function readWithModels(
       })
       .finally(() => {
         s.settled = true;
-        if (i === 0) mainDoneAt = Date.now();
+        if (s === main) mainDoneAt = Date.now();
         wake();
       });
   };
 
+  /** 기본 모델 없이 끝낼 수 있는가: 예비와 대조 하나, 또는 대조끼리 */
+  const early = (): ReturnType<Judge> => {
+    const done = checks.flatMap((c) => c.scan ?? []);
+    const found = spare?.scan ? done.map((c) => judge(spare.scan!, c)) : done.length >= 2 ? [judge(done[0]!, done[1]!)] : [];
+    return found.sort((x, y) => rankOf(y) - rankOf(x))[0] ?? null;
+  };
+
   try {
-    start(0);
-    start(1);
+    start(main);
+    for (const c of checks) start(c);
     for (;;) {
       if (opts.signal?.aborted) throw new GeminiError('aborted', 'aborted by caller');
-      const [main, ...checks] = state as [(typeof state)[number], ...typeof state];
-      const ok = checks.filter((c) => c.scan).length;
+      const ok = others.filter((c) => c.scan).length;
       const elapsed = Date.now() - startedAt;
-      // 다음 대조 모델: 부른 대조가 모두 실패했거나, 기본 모델이 실패했거나, 아직 대조할 짝이 없이 오래 걸리면
-      const next = checks.findIndex((c) => !c.started);
-      const tired = main.scan ? ok === 0 && elapsed >= t.secondCheckMs : main.settled || elapsed >= t.secondCheckMs;
-      if (next >= 0 && ((tired && ok < 2) || checks.filter((c) => c.started).every((c) => c.settled && !c.scan))) {
-        start(next + 1);
+      const verdict = early();
+      if (verdict === 'same' || (verdict === 'money' && elapsed >= t.namesMs)) break;
+      // 기본 모델이 답했는데 대조할 답이 이미 있으면 예비를 부를 까닭이 없다
+      const trouble = (main.settled && !main.scan) || checks.some((c) => c.settled && !c.scan) || (checks.length > 1 && checks.every((c) => c.scan) && verdict === null);
+      if (spare && !spare.started && !(main.scan && ok > 0) && (elapsed >= t.spareAfterMs || trouble)) {
+        start(spare);
         continue;
       }
-      if (main.scan && (ok > 0 || checks.every((c) => c.settled) || Date.now() >= mainDoneAt + t.graceMs)) break;
-      if (main.settled && !main.scan && checks.every((c) => c.settled)) break;
-      if (main.settled && !main.scan && ok >= 2) break;
-      if (ok >= 2 && elapsed >= t.giveUpMainMs) break;
-      if (left() <= 0) break;
-      const until = [left(), t.secondCheckMs - elapsed, t.giveUpMainMs - elapsed, ...(main.settled ? [mainDoneAt + t.graceMs - Date.now()] : [])].filter((ms) => ms > 0);
+      const restSettled = others.every((c) => c.settled);
+      if (main.scan && (ok > 0 || restSettled || Date.now() >= mainDoneAt + t.graceMs)) break;
+      if (main.settled && restSettled) break;
+      if ((ok >= 2 && elapsed >= t.giveUpMainMs) || (ok >= 1 && elapsed >= t.soloMs) || left() <= 0) break;
+      const until = [left(), t.spareAfterMs - elapsed, t.namesMs - elapsed, t.giveUpMainMs - elapsed, t.soloMs - elapsed, ...(main.settled ? [mainDoneAt + t.graceMs - Date.now()] : [])].filter((ms) => ms > 0);
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, Math.max(1, Math.min(...until)));
         wake = () => {
@@ -189,11 +223,13 @@ export async function readWithModels(
     opts.signal?.removeEventListener('abort', onAbort);
     stop.abort(); // 남은 요청은 취소한다
   }
-  const done = state.map((s, i) => ({ scan: s.scan, model: models[i]! })).filter((s): s is { scan: RawScan; model: string } => s.scan !== null);
+  const done = [main, ...others].filter((s): s is One & { scan: RawScan } => s.scan !== null);
   // 앞의 모델이 "돈의 기록이 없다"고 해도 다른 모델이 읽었으면 그것을 쓴다 (대조가 없으므로 모두 사용자가 확인한다)
   const useful = done.filter((d) => d.scan.kind !== 'none' && d.scan.rows.length > 0);
-  const [main, check] = useful.length > 0 ? useful : done;
-  return { main: main?.scan ?? null, check: useful.length > 1 ? check!.scan : null, mainModel: main?.model ?? null, ...out };
+  const [base, ...rest] = useful.length > 0 ? useful : done;
+  // 가장 잘 맞는 답과 맞춰 본다. 대조 모델 둘뿐인데 서로 다르면 다른 그대로 둔다 (다른 금액 가운데 사용자가 고른다)
+  const check = useful.length > 1 && base ? [...rest].sort((x, y) => rankOf(judge(base.scan, y.scan)) - rankOf(judge(base.scan, x.scan)))[0]! : null;
+  return { main: base?.scan ?? null, check: check?.scan ?? null, mainModel: base?.model ?? null, ...out };
 }
 
 // -----------------------------------------------------------------------------
@@ -290,18 +326,19 @@ export class MoneyScanService {
   private running = 0;
   private readonly waiting: Array<() => void> = [];
 
-  constructor(private readonly deps: { gemini?: GeminiDeps; models?: string[]; poolOf?: (model: string) => GeminiKeyPool; timing?: Timing } = {}) {
+  constructor(private readonly deps: { gemini?: GeminiDeps; models?: ScanModels; poolOf?: (model: string) => GeminiKeyPool; timing?: Timing } = {}) {
     this.events.setMaxListeners(0);
   }
 
-  private get models(): string[] {
+  private get models(): ScanModels {
     if (this.deps.models) return this.deps.models;
     const m = config.gemini.money;
-    return [...new Set([m.model, ...m.checkModels])];
+    const checks = [...new Set(m.checkModels)].filter((c) => c !== m.model);
+    return { main: m.model, spare: m.spareModel === 'off' || m.spareModel === m.model || checks.includes(m.spareModel) ? null : m.spareModel, checks };
   }
 
   private view(s: Scan): ScanView {
-    return { id: s.id, status: s.status, kind: s.kind, rows: s.rows, error: s.error };
+    return { id: s.id, status: s.status, kind: s.kind, rows: s.rows, blurry: s.blurry, error: s.error };
   }
 
   private own(userId: string, id: string): Scan {
@@ -317,9 +354,11 @@ export class MoneyScanService {
     this.events.emit(id);
   }
 
-  async submit(userId: string, image: AnalysisImage, fixedHint: boolean): Promise<ScanView> {
+  async submit(userId: string, image: AnalysisImage, opts: { fixedHint: boolean; blur: number | null }): Promise<ScanView> {
+    const { fixedHint, blur } = opts;
     const poolFor = this.deps.poolOf ?? poolOf;
-    if (poolFor(this.models[0]!).size === 0) throw aiFailure('not_configured');
+    const { main, spare, checks } = this.models;
+    if (poolFor(main).size === 0) throw aiFailure('not_configured');
     const sha = crypto.createHash('sha256').update(image.data).update(fixedHint ? 'f' : '').digest('hex');
     // 응답만 끊겨 앱이 같은 사진을 다시 보냈다 → 하던 작업을 그대로 돌려준다
     const mine = [...this.scans.values()].filter((s) => s.userId === userId);
@@ -331,9 +370,9 @@ export class MoneyScanService {
     if ((used?.n ?? 0) + busy >= config.gemini.money.dailyLimit) {
       throw tooManyRequests(`가계부 사진은 하루 ${config.gemini.money.dailyLimit}장까지 읽을 수 있어요. 오늘은 직접 적어 주세요.`, 'AI_DAILY_LIMIT');
     }
-    if (this.models.every((m) => poolFor(m).isExhausted('interactive'))) throw aiFailure('quota_exhausted');
+    if ([main, ...(spare ? [spare] : []), ...checks].every((m) => poolFor(m).isExhausted('interactive'))) throw aiFailure('quota_exhausted');
 
-    const s: Scan = { id: crypto.randomUUID(), userId, sha, status: 'reading', kind: null, rows: [], error: null, ctrl: new AbortController() };
+    const s: Scan = { id: crypto.randomUUID(), userId, sha, blur, status: 'reading', kind: null, rows: [], blurry: false, error: null, ctrl: new AbortController() };
     this.scans.set(s.id, s);
     const photo: AnalysisImage = { mimeType: image.mimeType, data: Buffer.from(image.data) }; // 업로드 버퍼는 요청이 끝나면 지워진다
     void this.run(s, photo, fixedHint).finally(() => photo.data.fill(0));
@@ -357,18 +396,22 @@ export class MoneyScanService {
       const cats = await listCategories(pool, s.userId);
       const of = (kind: CategoryRow['kind']) => cats.filter((c) => c.kind === kind && !c.is_fixed).map((c) => c.name);
       const names: CategoryNames = { income: of('income'), expense: of('expense') };
+      const legible = (...reads: RawScan[]) => isLegible(s.blur, reads);
       r = await readWithModels(
         this.models,
         (model, o) =>
           readLedgerPhoto(photo, { model, pool: poolFor(model), names, deadlineMs: o.deadlineMs, fixedHint }, {
             ...this.deps.gemini,
             signal: o.signal,
-            // 답이 늦다고 끊고 다시 보내면 하루 20번뿐인 한도만 준다 → 기다리고, 늦으면 다른 모델이 대신한다
-            tuning: { hedgeAfterMs: 0, ...(o.main ? { firstByteTimeoutMs: o.deadlineMs, stallTimeoutMs: o.deadlineMs, maxLaunches: 3, acquireWaitMs: 2_000 } : {}), ...this.deps.gemini?.tuning },
+            // 기본·예비 모델: 답이 늦다고 끊고 다시 보내면 하루 20번뿐인 한도만 준다 → 기다리고, 늦으면 다른 모델이 대신한다.
+            // 대조 모델: 붐빈다(503)고 하면 잠깐 쉬고 여러 번 다시 묻는다 (한도가 넉넉하다)
+            tuning: { hedgeAfterMs: 0, ...(o.senior ? { firstByteTimeoutMs: o.deadlineMs, stallTimeoutMs: o.deadlineMs, maxLaunches: 3, acquireWaitMs: 2_000 } : { maxLaunches: 6 }), ...this.deps.gemini?.tuning },
           }),
         {
           signal: s.ctrl.signal,
           timing: this.deps.timing,
+          // 또렷한지 재지 않은 사진(이전 버전의 앱)은 기본 모델을 기다린다
+          judge: (a, b) => (s.blur === null ? null : agreement(a, b, today, legible(a, b))),
           onFirst: (scan) => {
             void toViews(pool, s.userId, mergeScans(scan, null, today), cats, today)
               .then((rows) => {
@@ -385,9 +428,10 @@ export class MoneyScanService {
         const f = aiFailureInfo(code);
         s.error = { code: f.code, message: f.message.replace('분석량', '사진 읽기').replace('직접 입력으로 기록해', '직접 적어').replace('직접 입력해', '직접 적어') };
       } else {
-        const rows = await toViews(pool, s.userId, mergeScans(r.main, r.check, today), cats, today);
+        const clear = r.check ? legible(r.main, r.check) : legible(r.main);
+        const rows = await toViews(pool, s.userId, mergeScans(r.main, r.check, today, clear), cats, today);
         if (rows.length === 0) s.error = NOTHING;
-        else Object.assign(s, { kind: r.main.kind, rows });
+        else Object.assign(s, { kind: r.main.kind, rows, blurry: clear === false });
       }
     } catch (err) {
       if (s.ctrl.signal.aborted) return;
@@ -410,7 +454,7 @@ export class MoneyScanService {
       pool,
       `INSERT INTO ai_usage_logs (user_id, kind, model, api_key_id, local_date, tokens_in, tokens_out, latency_ms, attempts, success, error_code)
        VALUES ($1, 'money_scan', $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-      [userId, r.mainModel ?? this.models[0]!, r.keyId, todayKst(clock.now()), r.tokensIn, r.tokensOut, latencyMs, Math.min(10, r.attempts), r.main !== null, code],
+      [userId, r.mainModel ?? this.models.main, r.keyId, todayKst(clock.now()), r.tokensIn, r.tokensOut, latencyMs, Math.min(10, r.attempts), r.main !== null, code],
     ).catch((err: Error) => console.error('[money-scan] usage log 실패:', err.message));
   }
 

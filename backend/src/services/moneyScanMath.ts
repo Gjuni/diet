@@ -8,7 +8,8 @@ import type { MoneyKind } from './defaults.js';
  *  1) 글자를 원 단위 정수로 바꾼다. 조금이라도 이상하면(쉼표 자리가 틀림, 외화, 글자가 섞임) 바꾸지 않고 사용자에게 묻는다.
  *  2) 사진 안의 다른 숫자와 맞춰 본다: 공급가액 + 부가세 = 합계, 합계 − 포인트 = 결제 금액, 통장은 잔액의 차이 = 거래 금액.
  *  3) 다른 모델이 같은 사진에서 따로 읽은 금액과 맞춰 본다.
- * 2)와 3) 어느 쪽으로도 확인되지 않은 금액은 "확인 필요"로 표시하고, 사용자가 눈으로 보고 누르기 전에는 저장하지 않는다.
+ *  4) 글자가 또렷한지 픽셀로 잰 값을 본다. 흐린 사진에서는 모델들이 똑같이 잘못 읽으므로 3)만으로는 믿지 않는다.
+ * 어느 쪽으로도 확인되지 않은 금액은 "확인 필요"로 표시하고, 사용자가 눈으로 보고 누르기 전에는 저장하지 않는다.
  */
 
 export type ScanKind = 'receipt' | 'statement' | 'fixed_memo' | 'none';
@@ -285,7 +286,7 @@ const dayOf = (r: Read | null) => (r && r.raw.day !== null && r.raw.day >= 1 && 
  *  - 두 모델이 다르게 읽었거나 한쪽뿐이지만, 사진 안의 계산(합계·잔액)이 그 금액 하나만 맞다고 한다
  * 나머지는 모두 사용자가 확인한다. 두 모델의 다수결로 정하지 않는다.
  */
-export function mergeScans(main: RawScan, check: RawScan | null, today: string): ScanRow[] {
+export function mergeScans(main: RawScan, check: RawScan | null, today: string, legible: boolean | null = null): ScanRow[] {
   if (main.kind === 'none') return [];
   const a = main.rows.map((r) => readOf(r, today));
   const b = (check && check.kind !== 'none' ? check.rows : []).map((r) => readOf(r, today));
@@ -325,11 +326,12 @@ export function mergeScans(main: RawScan, check: RawScan | null, today: string):
 
     let amount = r.amount;
     let sure: boolean;
-    if (agree) sure = (r.raw.clear || o.raw.clear || mine) && !(chainWorks && link?.mark === 'broken');
+    // 흐린 사진: 둘이 같고 검산까지 맞아야 확정한다
+    if (agree) sure = (legible === false ? mine || theirs : r.raw.clear || o.raw.clear || mine) && !(chainWorks && link?.mark === 'broken');
     else if (o !== null && o.amount !== null && mine !== theirs) {
       amount = mine ? r.amount : o.amount;
-      sure = true;
-    } else sure = o === null || o.amount === null ? mine : false;
+      sure = legible !== false;
+    } else sure = o === null || o.amount === null ? mine && legible !== false : false;
 
     // 수입인지 지출인지도 금액만큼 중요하다: 잔액이 늘었으면 수입, 줄었으면 지출
     let type = r.raw.type;
@@ -376,6 +378,44 @@ export function mergeScans(main: RawScan, check: RawScan | null, today: string):
     });
   }
   return pairCanceled(rows);
+}
+
+/** 또렷함(글자 높이 ÷ 번짐의 폭)의 기준. 시험 사진에서 금액을 하나라도 틀리게 읽은 사진은 모두 7.3 이하, 화면 캡처는 모두 11.9 이상이었다 */
+const LEGIBLE = 9.5;
+/** 모델이 금액의 자리를 알려 주지 않았으면 글자가 이만큼 작다고 본다 (사진 높이 = 1000) */
+const SMALL_TEXT = 10;
+
+/**
+ * 금액 글자가 또렷한가. 모델에게 묻지 않고 픽셀로 잰 값으로 정한다 (흐린 사진을 똑같이 잘못 읽고도 "또렷하다"고 답한다).
+ * blur: 앱이 잰 번짐의 폭 (사진의 높이를 1000 으로 본 값). 재지 않았으면 null 을 돌려준다.
+ */
+export function isLegible(blur: number | null, reads: RawScan[]): boolean | null {
+  if (blur === null) return null;
+  const heights = reads.flatMap((s) => {
+    const hs = s.rows.flatMap((r) => {
+      const b = boxOf(r.box);
+      return b ? [(b[3] - b[1]) * 1000] : [];
+    });
+    return hs.length > 0 ? [hs.sort((x, y) => x - y)[hs.length >> 1]!] : [];
+  });
+  return (heights.length > 0 ? Math.min(...heights) : SMALL_TEXT) / blur >= LEGIBLE;
+}
+
+/**
+ * 따로 읽은 두 답이 사진 전체에서 같은가 (같으면 느린 모델을 더 기다리지 않는다).
+ * same: 모든 금액이 확정되고 이름·날짜·시각까지 같다 / money: 금액과 날짜는 확정됐지만 이름이나 시각이 다르다 / null: 아니다
+ */
+export function agreement(a: RawScan, b: RawScan, today: string, legible: boolean | null): 'same' | 'money' | null {
+  const empty = (s: RawScan) => s.kind === 'none' || s.rows.length === 0;
+  if (empty(a) && empty(b)) return 'same';
+  if (a.kind !== b.kind || a.rows.length !== b.rows.length) return null;
+  const rows = mergeScans(a, b, today, legible);
+  if (rows.length !== a.rows.length || rows.some((r) => !r.sure || r.date_unsure)) return null;
+  const alike = a.rows.every((r, i) => {
+    const [x, y] = [readOf(r, today), readOf(b.rows[i]!, today)];
+    return similar(r.title, b.rows[i]!.title) >= 0.6 && x.date === y.date && x.time === y.time && r.canceled === b.rows[i]!.canceled;
+  });
+  return alike ? 'same' : 'money';
 }
 
 /** 취소된 줄의 짝(원래 결제)도 함께 취소로 본다: 이름이 비슷하고 금액이 같은 줄 하나 */

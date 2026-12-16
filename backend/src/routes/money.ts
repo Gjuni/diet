@@ -262,7 +262,7 @@ moneyRouter.delete('/records/:id', async (req, res) => {
 const uploadPhoto = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxUploadBytes, files: 1, fields: 2, parts: 3 } }).single('image');
 const waitMs = (v: unknown) => Math.min(25, Math.max(0, Number(v) || 0)) * 1000;
 
-/** POST /api/money/scans?wait=초&fixed=1 — 사진 1장 읽기 시작. fixed=1 은 고정 지출 칸에서 올린 사진 */
+/** POST /api/money/scans?wait=초&fixed=1&blur=폭 — 사진 1장 읽기 시작. fixed=1 은 고정 지출 칸에서 올린 사진, blur 는 앱이 잰 번짐의 폭(사진 높이 = 1000) */
 moneyRouter.post('/scans', moneyScanLimiter, uploadPhoto, async (req, res) => {
   const { userId } = getAuth(req);
   const file = req.file;
@@ -271,7 +271,8 @@ moneyRouter.post('/scans', moneyScanLimiter, uploadPhoto, async (req, res) => {
     const mimeType = detectImageMime(file.buffer);
     if (!mimeType) throw badRequest('JPEG, PNG, WEBP, HEIC 사진만 읽을 수 있습니다.', 'UNSUPPORTED_IMAGE');
     const scans = getMoneyScans();
-    const scan = await scans.submit(userId, { data: file.buffer, mimeType }, req.query.fixed === '1');
+    const blur = Number(req.query.blur);
+    const scan = await scans.submit(userId, { data: file.buffer, mimeType }, { fixedHint: req.query.fixed === '1', blur: Number.isFinite(blur) && blur > 0 ? blur : null });
     res.status(202).json({ scan: await scans.wait(userId, scan.id, 'reading', waitMs(req.query.wait)) });
   } finally {
     file?.buffer.fill(0);

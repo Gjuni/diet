@@ -51,3 +51,7 @@
 ## 출력
 
 주어진 JSON 형식으로만 답합니다.
+- 줄바꿈과 들여쓰기 없이 **한 줄로 붙여** 적습니다.
+- `type`, `title`, `amount_text`, `clear`, `category`, `box` 는 줄마다 늘 적습니다. receipt 는 `goods` 와 `goods_count` 도 늘 적습니다.
+- 그 밖의 칸은 값이 null 이거나 false 이거나 빈 배열이면 **칸 자체를 적지 않습니다**. 값이 있는 칸(날짜, 시각, 잔액)은 빠뜨리지 않습니다.
+- `figures` 는 줄이지 않습니다. receipt 는 산 물건의 금액까지 모두 적습니다.

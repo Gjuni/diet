@@ -14,6 +14,8 @@ export interface CategoryNames {
 
 const text = (description: string) => ({ type: 'STRING', nullable: true, description });
 const int = (description: string) => ({ type: 'INTEGER', nullable: true, description });
+/** 늘 적는 칸. 나머지는 값이 있을 때만 적는다 (빈 칸까지 모두 적으면 답이 두 배로 길어져 그만큼 늦는다) */
+const ALWAYS = ['type', 'title', 'amount_text', 'clear', 'category', 'box'] as const;
 const ROW_KEYS = ['type', 'title', 'amount_text', 'clear', 'balance_text', 'canceled', 'goods', 'goods_count', 'year', 'month', 'day', 'day_word', 'time', 'category', 'box'] as const;
 
 export function scanSchema(names: CategoryNames) {
@@ -43,7 +45,7 @@ export function scanSchema(names: CategoryNames) {
             category: all.length > 0 ? { type: 'STRING', nullable: true, enum: all } : text('항상 null'),
             box: { type: 'ARRAY', nullable: true, items: { type: 'INTEGER' }, description: '금액 글자의 [위, 왼쪽, 아래, 오른쪽], 0~1000' },
           },
-          required: [...ROW_KEYS],
+          required: [...ALWAYS],
           propertyOrdering: [...ROW_KEYS],
         },
       },

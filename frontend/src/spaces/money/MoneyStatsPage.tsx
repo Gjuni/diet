@@ -30,7 +30,7 @@ function longLabel(p: Point, bucket: MoneyStatsResponse['bucket']): string {
   return `${formatDateShort(p.start)} ~ ${formatDateShort(p.end)}`;
 }
 
-/** 기간별 통계: 합계, 누적 잔액 추이, 수입·지출, 카테고리별 비중. 숫자는 모두 서버가 계산한 값이다. */
+/** 기간별 통계: 합계, 수입·지출, 누적 잔액 추이, 카테고리별 비중. 숫자는 모두 서버가 계산한 값이다. */
 export function MoneyStatsPage() {
   const { today } = useServerTime();
   const { revision } = useMoney();
@@ -71,24 +71,6 @@ export function MoneyStatsPage() {
             <>
               <Card>
                 <ChartFrame
-                  title="잔액 추이"
-                  summary="기간 첫날부터 쌓은 수입 − 지출"
-                  table={{ head: ['구간', '잔액'], rows: s.series.map((p) => [longLabel(p, s.bucket), fmtKRW(p.balance)]) }}
-                >
-                  <LineChart
-                    ariaLabel={`잔액 추이. 기간 끝 잔액 ${fmtKRW(s.totals.balance)}`}
-                    labels={s.series.map((p) => longLabel(p, s.bucket))}
-                    tickLabels={s.series.map((p) => shortLabel(p, s.bucket))}
-                    series={[{ name: '잔액', color: 'var(--color-money-line)', values: s.series.map((p) => p.balance) }]}
-                    format={fmtKRW}
-                    tickFormat={fmtKRWShort}
-                    includeZero
-                  />
-                </ChartFrame>
-              </Card>
-
-              <Card>
-                <ChartFrame
                   title="수입과 지출"
                   legend={[
                     { name: '수입', color: 'var(--color-income)', shape: 'box' },
@@ -108,6 +90,24 @@ export function MoneyStatsPage() {
                     ]}
                     format={fmtKRW}
                     tickFormat={fmtKRWShort}
+                  />
+                </ChartFrame>
+              </Card>
+
+              <Card>
+                <ChartFrame
+                  title="잔액 추이"
+                  summary="기간 첫날부터 쌓은 수입 − 지출"
+                  table={{ head: ['구간', '잔액'], rows: s.series.map((p) => [longLabel(p, s.bucket), fmtKRW(p.balance)]) }}
+                >
+                  <LineChart
+                    ariaLabel={`잔액 추이. 기간 끝 잔액 ${fmtKRW(s.totals.balance)}`}
+                    labels={s.series.map((p) => longLabel(p, s.bucket))}
+                    tickLabels={s.series.map((p) => shortLabel(p, s.bucket))}
+                    series={[{ name: '잔액', color: 'var(--color-money-line)', values: s.series.map((p) => p.balance) }]}
+                    format={fmtKRW}
+                    tickFormat={fmtKRWShort}
+                    includeZero
                   />
                 </ChartFrame>
               </Card>

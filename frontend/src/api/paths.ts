@@ -14,10 +14,10 @@ export const paths = {
   workoutCategories: '/workouts/categories',
   weightStats: (range: string) => `/stats/weight?range=${range}`,
   weeklyCalories: '/stats/weekly-calories',
-  macroRatio: (range: string) => `/stats/macro-ratio?range=${range}`,
+  macroRatio: '/stats/macro-ratio?range=week',
   workoutStats: (range: string) => `/workouts/stats?range=${range}`,
   adjustments: '/adjustments',
 } as const;
 
 /** 통계 화면을 처음 열었을 때의 기간. 미리 받기도 이 기간으로 받는다 */
-export const FIRST_RANGE = { moneyStats: '1m', weight: '1w', macro: 'week', workout: '1w' } as const;
+export const FIRST_RANGE = { moneyStats: '1m', weight: '1w', workout: '1w' } as const;

@@ -4,7 +4,7 @@ import { clock } from '../src/lib/time.js';
 import { GeminiError } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
 import { __setMoneyScansForTests, isSameRecord, memoOf, MoneyScanService, readWithModels } from '../src/services/moneyScans.js';
-import { balanceChain, mergeScans, pairRows, parseWon, receiptEvidence, resolveDate, resolveTime, similar, type RawRow, type RawScan } from '../src/services/moneyScanMath.js';
+import { agreement, balanceChain, isLegible, mergeScans, pairRows, parseWon, receiptEvidence, resolveDate, resolveTime, similar, type RawRow, type RawScan } from '../src/services/moneyScanMath.js';
 import { startTestApp, type TestUser } from './helpers/testApp.js';
 import { createTestDb, type TestDb } from './helpers/testDb.js';
 
@@ -150,6 +150,38 @@ describe('두 모델이 읽은 것 맞춰 보기 (mergeScans)', () => {
   });
   it('돈의 기록이 없는 사진이면 아무것도 만들지 않는다', () => expect(mergeScans(scan('none', [row()]), null, TODAY)).toEqual([]));
 
+  it('흐린 사진: 둘이 같아도 검산이 맞아야 확정한다', () => {
+    const one = scan('receipt', [row({ amount_text: '24,500원' })]);
+    expect(mergeScans(one, one, TODAY, false)[0]).toMatchObject({ amount: 24500, sure: false });
+    const proven = scan('receipt', [row({ amount_text: '24,500원' })], [{ name: '합계', amount_text: '24,500' }, { name: '신용카드', amount_text: '24,500' }]);
+    expect(mergeScans(proven, proven, TODAY, false)[0]!.sure).toBe(true);
+    expect(mergeScans(proven, null, TODAY, false)[0]!.sure).toBe(false); // 검산이 맞아도 하나만 읽었으면 묻는다
+    expect(mergeScans(one, proven, TODAY, false)[0]!.sure).toBe(true);
+    expect(mergeScans(scan('receipt', [row({ amount_text: '24,600원' })]), proven, TODAY, false)[0]).toMatchObject({ amount: 24500, sure: false, other: 24600 });
+  });
+  it('또렷함은 모델의 말이 아니라 글자 높이와 번짐의 폭으로 정한다', () => {
+    const s = scan('receipt', [row({ box: [100, 700, 130, 950] })]); // 글자 높이 30/1000
+    expect(isLegible(null, [s])).toBeNull();
+    expect(isLegible(1.2, [s, s])).toBe(true);
+    expect(isLegible(5, [s, s])).toBe(false);
+    expect(isLegible(2.5, [s, scan('receipt', [row({ box: [100, 700, 115, 950] })])])).toBe(false); // 더 작게 본 쪽으로
+    const noBox = scan('fixed_memo', [row({ box: null })]); // 자리를 모르면 글자가 작다고 보고 정한다
+    expect([isLegible(0.6, [noBox]), isLegible(3, [noBox])]).toEqual([true, false]);
+  });
+  it('두 답이 사진 전체에서 같은가', () => {
+    const s = scan('statement', [row({ title: '쿠팡', amount_text: '-38,900원' }), row({ title: '김밥천국 역삼', amount_text: '-8,500원', time: '13:10' })]);
+    const but = (over: Partial<RawRow>) => scan('statement', [s.rows[0]!, { ...s.rows[1]!, ...over }]);
+    expect(agreement(s, s, TODAY, true)).toBe('same');
+    expect(agreement(s, but({ amount_text: '-8,600원' }), TODAY, true)).toBeNull();
+    expect(agreement(s, but({ type: 'income' }), TODAY, true)).toBeNull();
+    expect(agreement(s, but({ day: 14 }), TODAY, true)).toBeNull();
+    expect(agreement(s, but({ title: '투썸' }), TODAY, true)).toBe('money');
+    expect(agreement(s, but({ time: '13:40' }), TODAY, true)).toBe('money');
+    expect(agreement(s, scan('statement', s.rows.slice(0, 1)), TODAY, true)).toBeNull();
+    expect(agreement(s, s, TODAY, false)).toBeNull(); // 흐리면 같아도 더 기다린다
+    expect(agreement(scan('none', []), scan('none', []), TODAY, true)).toBe('same');
+  });
+
   it('이름 비교와 짝짓기', () => {
     expect(similar('스타벅스 강남점', '스타벅스강남점')).toBe(1);
     expect(similar('쿠팡', '넷플릭스')).toBe(0);
@@ -159,8 +191,9 @@ describe('두 모델이 읽은 것 맞춰 보기 (mergeScans)', () => {
 });
 
 describe('모델을 부르는 순서 (readWithModels)', () => {
-  const MODELS = ['main', 'c1', 'c2'];
-  const T = { secondCheckMs: 40, giveUpMainMs: 120, graceMs: 60, totalMs: 400 };
+  const MODELS = { main: 'main', spare: 'spare', checks: ['c1', 'c2'] };
+  const T = { spareAfterMs: 40, namesMs: 80, giveUpMainMs: 160, soloMs: 220, graceMs: 60, totalMs: 400 };
+  const same = () => 'same' as const;
   const S = scan('receipt', [row()]);
   /** 모델마다 몇 ms 뒤에 무엇을 답하는지 */
   const reader = (plan: Record<string, [number, RawScan | string]>) => {
@@ -178,44 +211,71 @@ describe('모델을 부르는 순서 (readWithModels)', () => {
     };
     return { read, calls };
   };
-  it('기본 모델과 대조 모델 하나를 함께 부르고, 먼저 끝난 대조는 미리 알린다', async () => {
-    const { read, calls } = reader({ main: [30, S], c1: [5, S], c2: [5, S] });
+  it('기본 모델과 대조 모델들을 함께 부르고, 먼저 끝난 것을 미리 알린다. 기본 모델이 답하면 대조와 맞춰 끝낸다', async () => {
+    const { read, calls } = reader({ main: [30, S], spare: [5, S], c1: [5, S], c2: [5_000, S] });
     const onFirst = vi.fn();
-    const r = await readWithModels(MODELS, read, { onFirst, timing: T });
-    expect(calls).toEqual(['main', 'c1']);
+    const r = await readWithModels(MODELS, read, { onFirst, timing: T, judge: same });
+    expect(calls).toEqual(['main', 'c1', 'c2']); // 제때 끝나면 예비는 부르지 않는다
     expect(onFirst).toHaveBeenCalledTimes(1);
     expect(r).toMatchObject({ mainModel: 'main', attempts: 2 });
     expect(r.check).not.toBeNull();
   });
-  it('기본 모델이 한도를 다 썼으면 대조 모델 둘이 서로 확인한다', async () => {
-    const { read, calls } = reader({ main: [1, 'quota_exhausted'], c1: [10, S], c2: [10, S] });
-    const r = await readWithModels(MODELS, read, { timing: T });
-    expect(calls).toEqual(MODELS);
-    expect(r).toMatchObject({ mainModel: 'c1' });
+  it('대조 모델 둘이 사진 전체를 똑같이 읽었으면 기본 모델을 기다리지 않는다', async () => {
+    const { read } = reader({ main: [5_000, S], spare: [5_000, S], c1: [5, S], c2: [15, S] });
+    const t = Date.now();
+    expect(await readWithModels(MODELS, read, { timing: T, judge: same })).toMatchObject({ mainModel: 'c1' });
+    expect(Date.now() - t).toBeLessThan(T.namesMs);
+  });
+  it('금액은 같고 이름이나 시각만 다르면 정해 둔 만큼만 더 기다린다', async () => {
+    const { read } = reader({ main: [5_000, S], spare: [5_000, S], c1: [5, S], c2: [5, S] });
+    const t = Date.now();
+    await readWithModels(MODELS, read, { timing: T, judge: () => 'money' });
+    expect(Date.now() - t).toBeGreaterThanOrEqual(T.namesMs - 5);
+    expect(Date.now() - t).toBeLessThan(T.giveUpMainMs);
+  });
+  it('같다고 볼 수 없으면 바로 예비 모델을 부르고, 예비와 맞는 대조가 있으면 끝낸다', async () => {
+    const other = scan('receipt', [row({ amount_text: '9,000원' })]);
+    const { read, calls } = reader({ main: [5_000, S], spare: [10, S], c1: [2, other], c2: [2, S] });
+    const t = Date.now();
+    const r = await readWithModels(MODELS, read, { timing: T, judge: (a, b) => (a === b ? 'same' : null) });
+    expect(Date.now() - t).toBeLessThan(T.spareAfterMs + 20);
+    expect(calls).toEqual(['main', 'c1', 'c2', 'spare']);
+    expect(r).toMatchObject({ mainModel: 'spare', main: S, check: S });
+  });
+  it('대조끼리 다르고 나은 모델이 모두 답이 없으면, 다른 그대로 돌려준다 (사용자가 고른다)', async () => {
+    const other = scan('receipt', [row({ amount_text: '9,000원' })]);
+    const { read } = reader({ main: [5_000, S], spare: [5_000, S], c1: [2, S], c2: [2, other] });
+    const t = Date.now();
+    expect(await readWithModels(MODELS, read, { timing: T })).toMatchObject({ mainModel: 'c1', main: S, check: other });
+    expect(Date.now() - t).toBeLessThan(T.giveUpMainMs + 60);
+  });
+  it('기본 모델이 한도를 다 썼으면 예비 모델이 대신 읽는다', async () => {
+    const { read, calls } = reader({ main: [1, 'quota_exhausted'], spare: [10, S], c1: [20, S], c2: [5_000, S] });
+    const r = await readWithModels(MODELS, read, { timing: T, judge: same });
+    expect(calls).toEqual(['main', 'c1', 'c2', 'spare']);
+    expect(r).toMatchObject({ mainModel: 'spare' });
     expect(r.check).not.toBeNull();
   });
-  it('기본 모델이 답이 없으면 기다리다가 나머지 둘로 끝낸다', async () => {
-    const { read } = reader({ main: [5_000, S], c1: [10, S], c2: [10, S] });
+  it('하나만 읽었으면 기다리다가 대조 없이 끝낸다', async () => {
+    const { read } = reader({ main: [5_000, S], spare: [5_000, S], c1: [10, S], c2: [1, 'upstream_error'] });
     const t = Date.now();
-    const r = await readWithModels(MODELS, read, { timing: T });
-    expect(Date.now() - t).toBeLessThan(350);
-    expect(r.mainModel).toBe('c1');
+    expect(await readWithModels(MODELS, read, { timing: T, judge: same })).toMatchObject({ mainModel: 'c1', check: null });
+    expect(Date.now() - t).toBeLessThan(T.soloMs + 60);
   });
-  it('대조 모델이 모두 실패하면 기본 모델만으로 끝낸다 (대조 없음)', async () => {
-    const { read } = reader({ main: [20, S], c1: [1, 'upstream_error'], c2: [1, 'upstream_error'] });
-    const r = await readWithModels(MODELS, read, { timing: T });
-    expect(r).toMatchObject({ mainModel: 'main', check: null });
+  it('다른 모델이 모두 실패하면 기본 모델만으로 끝낸다 (대조 없음)', async () => {
+    const { read } = reader({ main: [20, S], spare: [1, 'upstream_error'], c1: [1, 'upstream_error'], c2: [1, 'upstream_error'] });
+    expect(await readWithModels(MODELS, read, { timing: T })).toMatchObject({ mainModel: 'main', check: null });
   });
   it('모두 실패하면 이유를 돌려주고, 취소하면 바로 멈춘다', async () => {
-    const bad = reader({ main: [1, 'quota_exhausted'], c1: [2, 'upstream_error'], c2: [3, 'upstream_error'] });
+    const bad = reader({ main: [1, 'quota_exhausted'], spare: [4, 'upstream_error'], c1: [2, 'upstream_error'], c2: [3, 'upstream_error'] });
     expect(await readWithModels(MODELS, bad.read, { timing: T })).toMatchObject({ main: null, errorCode: 'upstream_error' });
-    const slow = reader({ main: [5_000, S], c1: [5_000, S], c2: [5_000, S] });
+    const slow = reader({ main: [5_000, S], spare: [5_000, S], c1: [5_000, S], c2: [5_000, S] });
     const ctrl = new AbortController();
     setTimeout(() => ctrl.abort(), 20);
     await expect(readWithModels(MODELS, slow.read, { timing: T, signal: ctrl.signal })).rejects.toMatchObject({ code: 'aborted' });
   });
   it('기본 모델이 "기록이 없다"고 해도 다른 모델이 읽었으면 그것을 쓴다 (대조 없음 → 사용자가 확인)', async () => {
-    const { read } = reader({ main: [1, scan('none', [])], c1: [5, S], c2: [5, S] });
+    const { read } = reader({ main: [1, scan('none', [])], spare: [5_000, S], c1: [5, S], c2: [5_000, S] });
     expect(await readWithModels(MODELS, read, { timing: T })).toMatchObject({ mainModel: 'c1', check: null });
   });
 });
@@ -256,9 +316,9 @@ describe('API', () => {
 
   const service = () =>
     new MoneyScanService({
-      models: ['m-main', 'm-check'],
+      models: { main: 'm-main', spare: null, checks: ['m-check'] },
       poolOf: ((pools) => (m: string) => pools.get(m) ?? (pools.set(m, new GeminiKeyPool(['money-key'])), pools.get(m)!))(new Map<string, GeminiKeyPool>()),
-      timing: { secondCheckMs: 1_000, giveUpMainMs: 2_000, graceMs: 1_000, totalMs: 4_000 },
+      timing: { spareAfterMs: 1_000, namesMs: 1_500, giveUpMainMs: 2_000, soloMs: 3_000, graceMs: 1_000, totalMs: 4_000 },
       gemini: {
         tuning: { stream: false, maxLaunches: 1, minAttemptMs: 1 },
         fetchImpl: async (url, init) => {
@@ -314,6 +374,15 @@ describe('API', () => {
     const logs = await query<Record<string, unknown>>(pool, `SELECT * FROM ai_usage_logs WHERE kind = 'money_scan'`);
     expect(logs).toHaveLength(1);
     expect(JSON.stringify(logs)).not.toContain('메가커피');
+  });
+
+  it('앱이 잰 번짐이 크면 둘이 똑같이 읽었어도 확정하지 않고 흐린 사진이라고 알린다', async () => {
+    answer = () => scan('receipt', [row({ amount_text: '86,717원' })]);
+    const soft = await finish(alice, (await upload(alice, PNG, '&blur=6.2')).body.scan.id);
+    expect(soft).toMatchObject({ status: 'done', blurry: true, rows: [expect.objectContaining({ amount: 86717, sure: false })] });
+    __setMoneyScansForTests(service());
+    const sharp = await finish(alice, (await upload(alice, PNG, '&blur=0.9')).body.scan.id);
+    expect(sharp).toMatchObject({ status: 'done', blurry: false, rows: [expect.objectContaining({ amount: 86717, sure: true })] });
   });
 
   it('남의 사진은 볼 수 없고, 버리면 바로 없어진다', async () => {

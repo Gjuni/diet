@@ -13,18 +13,12 @@ import { MACRO_COLOR } from './macroColor';
 import { onAxis, weightAxis } from './weightAxis';
 
 type WeightRange = '1w' | '1m' | '3m' | 'all';
-type MacroRange = 'week' | '1m' | '3m';
 
 const WEIGHT_RANGES: Array<{ value: WeightRange; label: string }> = [
   { value: '1w', label: '1주' },
   { value: '1m', label: '1개월' },
   { value: '3m', label: '3개월' },
   { value: 'all', label: '전체' },
-];
-const MACRO_RANGES: Array<{ value: MacroRange; label: string }> = [
-  { value: 'week', label: '이번 주' },
-  { value: '1m', label: '1개월' },
-  { value: '3m', label: '3개월' },
 ];
 const WORKOUT_RANGES: Array<{ value: StatRange; label: string }> = [
   { value: '1w', label: '1주' },
@@ -139,11 +133,11 @@ function WeeklyCaloriesSection() {
   );
 }
 
+/** 섭취 칼로리와 같은 기간(이번 주 월요일부터)만 본다 */
 function MacroSection() {
   const { today } = useServerTime();
   const { revision } = useFit();
-  const [range, setRange] = useState<MacroRange>(FIRST_RANGE.macro);
-  const res = useApi<MacroRatioStats>(paths.macroRatio(range), [revision, today]);
+  const res = useApi<MacroRatioStats>(paths.macroRatio, [revision, today]);
   const m = res.data;
   // 비율은 kcal 기준 (탄수화물·단백질 4kcal/g, 지방 9kcal/g)
   const segments = m
@@ -154,14 +148,17 @@ function MacroSection() {
       ]
     : [];
   return (
-    <Card title="탄단지 비율">
-      <SegmentedControl label="기간" block value={range} onChange={setRange} options={MACRO_RANGES} />
+    <Card aria-labelledby="macro-title">
+      <div>
+        <h2 id="macro-title">이번 주 탄단지 비율</h2>
+        <p className="small sub">월요일부터 일요일까지</p>
+      </div>
       {res.error && <ErrorNotice message={res.error} onRetry={res.reload} />}
       {res.loading && <Loading />}
       {m && (
         <div className={res.stale ? 'stack is-stale' : 'stack'}>
           {m.actual_ratio === null ? (
-            <EmptyState title="이 기간에는 식사 기록이 없어요" />
+            <EmptyState title="이번 주에는 식사 기록이 없어요" />
           ) : (
             <DonutChart ariaLabel="섭취한 칼로리의 탄수화물·단백질·지방 비율" segments={segments} format={(v) => `${n0(v)} kcal`} />
           )}

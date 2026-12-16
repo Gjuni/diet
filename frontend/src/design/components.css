@@ -1037,6 +1037,12 @@ select.input {
   gap: var(--space-2);
 }
 
+/* 기간 바: 제목 글자와 범례 글자의 한가운데. 제목 줄은 오른쪽 버튼(44px) 때문에 글자 아래가 비어 있어 그만큼 올린다 (나머지 자리는 그대로다) */
+.chart__controls {
+  position: relative;
+  top: -5.5px;
+}
+
 .chart__plot {
   position: relative;
   touch-action: pan-y;

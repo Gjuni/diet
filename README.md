@@ -224,7 +224,7 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 >   (`GEMINI_COACH_MODEL`, `GEMINI_COACH_THINKING_LEVEL`). 프롬프트는 `backend/prompts/coach_persona.md` + 일별 파일(`coach_target`, `coach_meal`, `coach_workout`, `weekly_adjustment`)이다.
 > - 음식 사진은 `gemini-3.8-flash`(`GEMINI_PHOTO_MODEL`)가 먼저 읽고 `gemini-3.5-flash-lite`(`GEMINI_MODEL`)가 예비 답을 준비한다. 추론 수준은 둘 다 `medium`(`GEMINI_PHOTO_THINKING_LEVEL`).
 >   3.8 의 답을 `GEMINI_PHOTO_WAIT_MS` 까지 기다리고, 늦거나 혼잡(503)하거나 모든 키의 하루 한도(무료: 키 하나에 20번)가 찼으면 예비 답을 쓴다. 글자만 보내는 요청은 처음부터 기본 모델이다.
-> - **가계부 사진 읽기는 전용 키를 쓴다**: `GEMINI_MONEY_API_KEYS`. 비어 있으면 이 기능만 꺼진다. `gemini-3.5-flash` 와 대조 모델이 같은 사진을 따로 읽고 서버가 금액을 맞춰 본다(`docs/DECISIONS.md` 41번).
+> - **가계부 사진 읽기는 전용 키를 쓴다**: `GEMINI_MONEY_API_KEYS`. 비어 있으면 이 기능만 꺼진다. `gemini-3.5-flash` 와 대조 모델이 같은 사진을 따로 읽고 서버가 금액을 맞춰 본다. 글자가 또렷하고 먼저 끝난 둘이 같으면 바로 확정하고, 흐리면 검산까지 맞아야 확정한다(`docs/DECISIONS.md` 41·44번).
 
 ### 주간 칼로리 조정 안전장치 (AI 결과보다 우선)
 매주 월요일 00:05 KST 에 지난 2주 데이터를 보고 이번 주 목표를 정한다(`ENABLE_SCHEDULER=true` 면 서버가 직접 실행).
