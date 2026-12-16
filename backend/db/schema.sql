@@ -572,9 +572,9 @@ CREATE INDEX IF NOT EXISTS ai_usage_logs_user_kind_date_idx ON ai_usage_logs (us
 CREATE OR REPLACE TRIGGER trg_ai_usage_logs_updated_at
   BEFORE UPDATE ON ai_usage_logs FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
--- 코치 호출도 같은 표에 남긴다 (coach_target = 목표 칼로리 추천, coach_meal = 식단 피드백, coach_workout = 운동 정리)
+-- 코치 호출도 같은 표에 남긴다 (coach_target = 목표 칼로리 추천, coach_meal = 식단 피드백, coach_workout = 운동 정리). money_scan = 가계부 사진 읽기
 ALTER TABLE ai_usage_logs DROP CONSTRAINT IF EXISTS ai_usage_logs_kind;
-ALTER TABLE ai_usage_logs ADD CONSTRAINT ai_usage_logs_kind CHECK (kind IN ('analyze', 'weekly', 'coach_target', 'coach_meal', 'coach_workout'));
+ALTER TABLE ai_usage_logs ADD CONSTRAINT ai_usage_logs_kind CHECK (kind IN ('analyze', 'weekly', 'coach_target', 'coach_meal', 'coach_workout', 'money_scan'));
 
 -- -----------------------------------------------------------------------------
 -- gemini_key_usage: Gemini API 키별 일일 사용량 (키 풀 rotation 용)

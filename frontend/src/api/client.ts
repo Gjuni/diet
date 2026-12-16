@@ -81,8 +81,8 @@ export function refreshSession(): Promise<SessionResponse | null> {
   return refreshing!;
 }
 
-/** 저장하는 것 없이 읽기만 하는 POST (코치에게 묻기 등). 받아 둔 값을 비우지 않는다 */
-const READ_ONLY_POST = ['/coach/'];
+/** 저장하는 것 없이 읽기만 하는 POST (코치에게 묻기, 가계부 사진 읽기). 받아 둔 값을 비우지 않는다 */
+const READ_ONLY_POST = ['/coach/', '/money/scans'];
 
 export interface RequestOptions {
   method?: string;

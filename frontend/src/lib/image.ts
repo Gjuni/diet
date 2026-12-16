@@ -15,10 +15,10 @@ interface Region {
 /** 잘라 낸 영역이 작을 때 키우는 최대 배율 (글자가 몇 픽셀뿐이면 키워 보내야 읽는다. 없는 화질이 생기지는 않는다) */
 const MAX_CROP_UPSCALE = 4;
 
-function drawToJpeg(src: CanvasImageSource, width: number, height: number, region?: Region, maxEdge = IMAGE_MAX_EDGE): Promise<Blob> {
+function drawToJpeg(src: CanvasImageSource, width: number, height: number, region?: Region, maxEdge = IMAGE_MAX_EDGE, quality = IMAGE_QUALITY, maxUpscale = MAX_CROP_UPSCALE): Promise<Blob> {
   const from = region ?? { x: 0, y: 0, width, height };
   // 전체 사진은 줄이기만 한다. 잘라 낸 영역은 긴 변을 1280px 에 맞춘다 (작으면 키운다)
-  const scale = Math.min(region ? MAX_CROP_UPSCALE : 1, maxEdge / Math.max(from.width, from.height));
+  const scale = Math.min(region ? maxUpscale : 1, maxEdge / Math.max(from.width, from.height));
   const w = Math.max(1, Math.round(from.width * scale));
   const h = Math.max(1, Math.round(from.height * scale));
   const canvas = document.createElement('canvas');
@@ -38,7 +38,7 @@ function drawToJpeg(src: CanvasImageSource, width: number, height: number, regio
         else reject(new Error('이미지를 변환하지 못했습니다.'));
       },
       'image/jpeg',
-      IMAGE_QUALITY,
+      quality,
     );
   });
 }
@@ -71,6 +71,64 @@ export async function resizeFile(file: Blob): Promise<Blob> {
   } catch {
     const img = await loadImageElement(file);
     return drawToJpeg(img, img.naturalWidth, img.naturalHeight);
+  }
+}
+
+/** 사진 1장의 크기 상한 (서버는 2MB 까지 받는다) */
+const READ_MAX_BYTES = 1_900_000;
+/** 세로가 가로의 이 배수를 넘으면 (이어 붙인 긴 화면 캡처) 나눠서 읽는다. 보통 휴대폰 화면은 2.2배쯤이다 */
+const TALL = 2.7;
+
+/**
+ * 긴 사진을 나눌 자리 [위, 아래] (픽셀). 조각은 가로의 2배 높이이고, 경계의 줄이 잘리지 않게 가로의 30% 만큼 겹친다.
+ * 길지 않으면 나누지 않는다.
+ */
+export function tallSlices(width: number, height: number): Array<[number, number]> {
+  if (height <= width * TALL) return [[0, height]];
+  const overlap = Math.round(width * 0.3);
+  const n = Math.ceil((height - overlap) / (width * 2 - overlap));
+  const tile = Math.ceil((height + overlap * (n - 1)) / n);
+  return Array.from({ length: n }, (_, i) => {
+    const top = Math.min(i * (tile - overlap), height - tile);
+    return [top, Math.min(height, top + tile)];
+  });
+}
+
+export interface ReadablePhoto {
+  blob: Blob;
+  width: number;
+  height: number;
+}
+
+/** 작은 숫자를 읽을 사진: 음식 사진보다 크고 또렷하게 (긴 변 2400px). 긴 화면 캡처는 여러 장으로 나눈다 */
+export async function photosForReading(file: Blob): Promise<ReadablePhoto[]> {
+  const draw = async (src: CanvasImageSource, width: number, height: number) => {
+    const out: ReadablePhoto[] = [];
+    for (const [top, bottom] of tallSlices(width, height)) {
+      const region = { x: 0, y: top, width, height: bottom - top };
+      let blob: Blob | null = null;
+      let edge = 2400;
+      for (const [maxEdge, quality] of [[2400, 0.9], [2400, 0.8], [2000, 0.8], [1600, 0.75]] as const) {
+        edge = maxEdge;
+        blob = await drawToJpeg(src, width, height, region, maxEdge, quality, 1);
+        if (blob.size <= READ_MAX_BYTES) break;
+      }
+      const scale = Math.min(1, edge / Math.max(region.width, region.height));
+      out.push({ blob: blob!, width: region.width * scale, height: region.height * scale });
+    }
+    return out;
+  };
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+  } catch {
+    const img = await loadImageElement(file);
+    return draw(img, img.naturalWidth, img.naturalHeight);
+  }
+  try {
+    return await draw(bitmap, bitmap.width, bitmap.height);
+  } finally {
+    bitmap.close();
   }
 }
 

@@ -974,7 +974,7 @@ export async function runFoodAnalysis(
   const deadlineAt = started + (deps.deadlineMs ?? config.gemini.timeoutMs);
   /** 아무것도 찾지 못한 사진을 한 번 더 살펴봤는지 (한 단계 더 깊이 추론하게 해서 한 번만) */
   let lookedAgain = false;
-  const deeper = DEEPER_THINKING[config.gemini.thinkingLevel.toLowerCase()];
+  const deeper = DEEPER_THINKING[config.gemini.photoThinkingLevel.toLowerCase()];
   /** 쓸 수는 있지만 더 나은 답을 찾아보려고 미뤄 둔 답: 아무것도 없다는 답, 규칙에 맞지 않는 답. 다시 보는 데 실패하면 이것을 쓴다 */
   let spare: { value: FoodAnalysis; model: string } | null = null;
   let lastModel: string | undefined;

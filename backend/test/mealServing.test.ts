@@ -242,6 +242,13 @@ describe('확대한 사진을 기다리는 작업 (needs_closeup)', () => {
     expect((await app.call('POST', `/meals/analyze/${jobId}/closeup`, { token: alice.token })).body.job.status).toBe('succeeded');
   });
 
+  it('바로 보기: 준비된 예비 답이 없거나 끝난 작업이면 아무 일도 하지 않고, 남의 작업은 없는 것으로 보인다', async () => {
+    const jobId = await insertJob(alice.id, 'succeeded', analysed());
+    expect((await app.call('POST', `/meals/analyze/${jobId}/skip`, { token: bob.token })).status).toBe(404);
+    const r = await app.call('POST', `/meals/analyze/${jobId}/skip`, { token: alice.token });
+    expect(r.body.job).toMatchObject({ status: 'succeeded', skippable: false });
+  });
+
   it('확대한 사진을 받을 차례가 아닌 작업에는 올릴 수 없다', async () => {
     const queued = await insertJob(alice.id, 'queued', null);
     const res = await app.call('POST', `/meals/analyze/${queued}/closeup`, { token: alice.token });

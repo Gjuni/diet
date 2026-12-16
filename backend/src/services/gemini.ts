@@ -133,6 +133,10 @@ export interface GeminiTuning {
   firstByteTimeoutMs: number;
   hedgeAfterMs: number;
   hedgeMinBudgetRatio: number;
+  /** 첫째 길(사진 전용 모델)이 아직 답하는 중이면 다른 모델의 답을 들고 이만큼까지 기다린다 (0 = 먼저 온 답을 쓴다) */
+  preferFirstMs: number;
+  /** 첫째 길이 혼잡(503)하면, 기다리기로 한 시간이 이만큼 넘게 남았을 때 다른 키로 다시 묻는다 (남은 시간이 짧으면 물어도 답을 못 받는다) */
+  retryFirstRoomMs: number;
   maxLaunches: number;
   acquireWaitMs: number;
   batchAcquireWaitMs: number;
@@ -153,6 +157,10 @@ export interface GeminiDeps {
   tuning?: Partial<GeminiTuning>;
   /** 호출자가 취소할 때 (예: 사용자가 분석 작업을 취소) */
   signal?: AbortSignal;
+  /** 예비 답이 준비됐고 사진 전용 모델을 더 기다리는 중이다 */
+  onSpare?: () => void;
+  /** 더 기다리지 않는다: 예비 답이 있으면(생기면) 바로 그것을 쓴다 */
+  hurry?: AbortSignal;
 }
 
 // -----------------------------------------------------------------------------
@@ -302,6 +310,8 @@ function defaultTuning(pool: GeminiKeyPool, routes: number): GeminiTuning {
     firstByteTimeoutMs: g.firstByteTimeoutMs,
     hedgeAfterMs: g.hedgeAfterMs,
     hedgeMinBudgetRatio: g.hedgeMinBudgetRatio,
+    preferFirstMs: 0,
+    retryFirstRoomMs: 10_000,
     maxLaunches: routes > 1 ? 10 : Math.min(6, Math.max(2, pool.size + 2)),
     acquireWaitMs: g.queueWaitMs,
     batchAcquireWaitMs: 120_000,
@@ -620,7 +630,13 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
     { model: req.model ?? config.gemini.model, pool },
     ...(deps.fallbacks ?? (deps.pool || req.model ? [] : getFallbackRoutes())),
   ];
-  const t: GeminiTuning = { ...defaultTuning(pool, routes.length), ...deps.tuning };
+  const photoFirst = !!req.photo && routes[0]!.model !== (req.model ?? config.gemini.model);
+  const t: GeminiTuning = {
+    ...defaultTuning(pool, routes.length),
+    // 사진 전용 모델은 첫 글자까지 20초 넘게 걸리는 일이 흔하다 → 그 전에 끊지 않는다 (늦으면 예비로 준비한 답을 쓴다)
+    ...(photoFirst ? { preferFirstMs: config.gemini.photoWaitMs, firstByteTimeoutMs: Math.max(config.gemini.firstByteTimeoutMs, config.gemini.photoWaitMs + 5_000) } : {}),
+    ...deps.tuning,
+  };
   const fetchImpl = deps.fetchImpl ?? fetch;
   if (pool.size === 0) throw new GeminiError('not_configured', 'no Gemini API key configured');
 
@@ -636,7 +652,7 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
   if (deps.signal?.aborted) throw new GeminiError('aborted', 'aborted by caller');
   deps.signal?.addEventListener('abort', onCallerAbort, { once: true });
   let mode: AttemptMode = {
-    thinkingLevel: req.thinkingLevel ?? t.thinkingLevel,
+    thinkingLevel: req.thinkingLevel ?? (req.photo ? config.gemini.photoThinkingLevel : t.thinkingLevel),
     maxOutputTokens: req.maxOutputTokens ?? t.maxOutputTokens,
   };
   let launches = 0;
@@ -645,13 +661,18 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
   /** 이어서 몇 번 "모델이 바쁘다"를 받았는지 */
   let overloads = 0;
   let lastError: GeminiError | null = null;
+  /** 예비 요청이 먼저 준 답: 사진 전용 모델의 답을 기다리는 동안 들고 있는다 */
+  let spare: GeminiResult | null = null;
+  const firstRunning = () => [...running].some((r) => r.route === 0);
 
   /** 지금 보낼 만한 길 (나은 것부터): 없어지지 않았고 → 이미 기다리는 중이 아니고 → 덜 바쁘고 → 피하라고 하지 않았고 → 덜 써 봤고 → 앞의 것 */
   const openRoutes = (): number[] => {
     const inFlight = new Set([...running].map((r) => r.route));
     const score = (i: number) => {
       const { model } = routes[i]!;
-      return [within(retiredUntil, model) ? 1 : 0, inFlight.has(i) ? 1 : 0, within(overloadedUntil, model) ? 1 : 0, model === req.avoidModel ? 1 : 0, used[i]!.launches, i];
+      // 먼저 쓰기로 한 사진 전용 모델은 방금 붐볐어도 처음 한 번은 먼저 묻는다 (예비 답이 곧 준비된다)
+      const busy = within(overloadedUntil, model) && !(photoFirst && i === 0 && used[0]!.launches === 0);
+      return [within(retiredUntil, model) ? 1 : 0, inFlight.has(i) ? 1 : 0, busy ? 1 : 0, model === req.avoidModel ? 1 : 0, used[i]!.launches, i];
     };
     return routes
       .map((_, i) => i)
@@ -664,10 +685,10 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
       .map(([i]) => i);
   };
 
-  const launch = async (waitMs: number, hedge = false): Promise<boolean> => {
+  const launch = async (waitMs: number, hedge = false, only?: number): Promise<boolean> => {
     if (launches >= t.maxLaunches || parent.signal.aborted) return false;
     if (deadlineAt - Date.now() < t.minAttemptMs) return false;
-    const open = openRoutes();
+    const open = openRoutes().filter((i) => only === undefined || i === only);
     const lease = async (i: number, wait: number) => {
       const l = await routes[i]!.pool.acquire({ priority, avoid: used[i]!.tried, tokens: estimateInputTokens(req), waitMs: wait });
       return l ? { i, l } : null;
@@ -729,10 +750,18 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
     if (!(await launch(waitForKey()))) throw finalError();
 
     while (running.size > 0) {
-      type Ev = { kind: 'done'; r: Running; o: AttemptOutcome } | { kind: 'hedge' };
+      type Ev = { kind: 'done'; r: Running; o: AttemptOutcome } | { kind: 'hedge' } | { kind: 'waited' };
       const events: Array<Promise<Ev>> = [...running].map((r) => r.done.then((o): Ev => ({ kind: 'done', r, o })));
       let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
-      if (hedges < maxHedges && priority === 'interactive' && t.hedgeAfterMs > 0 && launches < t.maxLaunches) {
+      if (spare) {
+        events.push(
+          new Promise<Ev>((resolve) => {
+            const wait = deps.hurry?.aborted ? 0 : Math.max(0, startedAt + t.preferFirstMs - Date.now());
+            hedgeTimer = setTimeout(() => resolve({ kind: 'waited' }), wait);
+            deps.hurry?.addEventListener('abort', () => resolve({ kind: 'waited' }), { once: true });
+          }),
+        );
+      } else if (hedges < maxHedges && priority === 'interactive' && t.hedgeAfterMs > 0 && launches < t.maxLaunches) {
         events.push(
           new Promise<Ev>((resolve) => {
             hedgeTimer = setTimeout(() => resolve({ kind: 'hedge' }), Math.max(0, startedAt + t.hedgeAfterMs * (hedges + 1) - Date.now()));
@@ -742,6 +771,7 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
       const ev = await Promise.race(events);
       clearTimeout(hedgeTimer);
 
+      if (ev.kind === 'waited') return { ...spare!, attempts: launches };
       if (ev.kind === 'hedge') {
         hedges += 1;
         // 첫 데이터조차 없는 느린 요청뿐이면 예비 요청을 보낸다 (다른 모델이 있으면 다른 모델로)
@@ -755,7 +785,25 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
       running.delete(ev.r);
       if (ev.o.ok) {
         learnTokenRatio(req, ev.o.result.tokensIn);
-        return { ...ev.o.result, attempts: launches, hedged: hedges > 0 && launches > 1 };
+        const result = { ...ev.o.result, attempts: launches, hedged: hedges > 0 && launches > 1 };
+        if (ev.r.route === 0 || !firstRunning() || Date.now() >= startedAt + t.preferFirstMs) return result;
+        if (!spare) {
+          spare = result;
+          deps.onSpare?.();
+        }
+        continue;
+      }
+      // 사진 전용 모델이 혼잡하다: 예비 답을 준비시키면서, 기다리기로 한 시간 안에서는 다른 키로 다시 묻는다
+      if (t.preferFirstMs > 0 && ev.r.route === 0 && ev.o.error.code === 'upstream_error' && startedAt + t.preferFirstMs - Date.now() > t.retryFirstRoomMs) {
+        lastError = ev.o.error;
+        if (!spare && running.size === 0) await launch(0);
+        const again = !firstRunning() && (await launch(0, false, 0));
+        if (again || running.size > 0) continue;
+      }
+      // 답을 이미 하나 들고 있다: 기다리던 사진 전용 모델이 실패했으면 그 답으로 끝낸다 (새로 묻지 않는다)
+      if (spare && ev.o.error.code !== 'aborted') {
+        if (firstRunning()) continue;
+        return { ...spare, attempts: launches };
       }
       const err = ev.o.error;
       if (err.code === 'aborted') {
@@ -822,7 +870,7 @@ export function __resetGeminiStateForTests() {
 
 const promptCache = new Map<string, string>();
 
-export type PromptName = 'food_analysis' | 'food_match' | 'label_verify' | 'label_recheck' | 'weekly_adjustment' | 'coach_persona' | 'coach_target' | 'coach_meal' | 'coach_workout';
+export type PromptName = 'food_analysis' | 'food_match' | 'label_verify' | 'label_recheck' | 'weekly_adjustment' | 'coach_persona' | 'coach_target' | 'coach_meal' | 'coach_workout' | 'money_scan';
 
 /** 코치의 시스템 프롬프트 = 전담 코치의 성격·원칙(coach_persona) + 그때 할 일 */
 export function coachSystemPrompt(task: 'coach_target' | 'coach_meal' | 'coach_workout' | 'weekly_adjustment'): string {

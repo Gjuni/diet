@@ -27,7 +27,7 @@
 │     ├─ design/            토큰(CSS 변수)과 공통 컴포넌트
 │     ├─ api/ auth/ time/   API 클라이언트·인증·서버 시각 보정
 │     ├─ home/              통합 요약
-│     ├─ spaces/money/      짠: 달력·내역·통계·카테고리
+│     ├─ spaces/money/      짠: 달력·내역·통계·카테고리·사진에서 가져오기
 │     ├─ spaces/fit/        핏: 식단(오늘 섭취·사진 기록)·달력·일별·운동·통계
 │     └─ settings/          프로필·공간 켜기/끄기·테마·데이터 가져오기
 ├─ deploy/                  Nginx, systemd, PostgreSQL 설정(메모리 1GB 용), 백업 스크립트, 검증 도구
@@ -112,14 +112,14 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 | me | `GET /me`, `PUT /me/profile`, `PUT /me/target`(목표 칼로리·주간 감량), `PUT /me/macro-ratio`, `PUT /me/settings`(`{ money_enabled }`), `DELETE /me`(탈퇴) |
 | calendar | `GET /calendar?month=YYYY-MM` |
 | days | `GET /days/:date`, `PUT /days/:date/weight` |
-| meals | `POST /meals/analyze`(작업 접수) · `GET /meals/analyze/:jobId?wait=초`(long-poll) · `DELETE /meals/analyze/:jobId`(취소) · `POST /meals` · `PATCH /meals/:id` · `DELETE /meals/:id` · `GET /meals/:id/coach?wait=초`(끼니 피드백) |
+| meals | `POST /meals/analyze`(작업 접수) · `GET /meals/analyze/:jobId?wait=초`(long-poll) · `POST /meals/analyze/:jobId/skip`(바로 보기) · `DELETE /meals/analyze/:jobId`(취소) · `POST /meals` · `PATCH /meals/:id` · `DELETE /meals/:id` · `GET /meals/:id/coach?wait=초`(끼니 피드백) |
 | meal-items | `PATCH /meal-items/:id`(g 수정 시 재계산), `DELETE /meal-items/:id` |
 | stats | `GET /stats/weight?range=1w\|1m\|3m\|all`, `GET /stats/weekly-calories`, `GET /stats/macro-ratio?range=week\|1m\|3m` |
 | adjustments | `GET /adjustments`, `POST /adjustments/:id/reject` |
 | coach | `POST /coach/target-advice`(목표 칼로리 추천) |
 | admin | `POST /admin/login` · `GET /admin/overview`(서버·DB·AI 사용량) · `GET /admin/users` · `POST /admin/users/:id/approve` · `POST /admin/users/:id/reset-records` · `DELETE /admin/users/:id` — 관리자 토큰 필요 |
 | **workouts** | `GET /workouts/categories`(카테고리·종목 트리) · `POST/PATCH/DELETE /workouts/categories[/:id]` · `POST/PATCH/DELETE /workouts/exercises[/:id]` · `GET /workouts/days/:date` · `POST /workouts/sessions`(`{ exercise_id, date, time?, sets[] }`) · `PATCH/DELETE /workouts/sessions/:id`(세트 전체 교체) · `GET /workouts/stats?range=1w\|1m\|3m\|1y` |
-| **money** | `GET /money/categories` · `POST/PATCH/DELETE /money/categories[/:id]`(삭제는 soft) · `GET /money/records?month=YYYY-MM&q=검색어` · `POST /money/records`(`{ kind, category_id, amount, memo?, occurred_at }`) · `PATCH/DELETE /money/records/:id` · `GET /money/calendar?month=YYYY-MM` · `GET /money/stats?range=1w\|1m\|3m\|1y` |
+| **money** | `GET /money/categories` · `POST/PATCH/DELETE /money/categories[/:id]`(삭제는 soft) · `GET /money/records?month=YYYY-MM&q=검색어` · `POST /money/records`(`{ kind, category_id, amount, memo?, occurred_at }`) · `PATCH/DELETE /money/records/:id` · `POST /money/scans?wait=초&fixed=1`(사진 1장 읽기) · `GET /money/scans/:id?wait=초&seen=상태` · `DELETE /money/scans/:id` · `POST /money/batch`(`{ batch_id, records[], fixed[] }`, 한 번에 저장) · `GET /money/calendar?month=YYYY-MM` · `GET /money/stats?range=1w\|1m\|3m\|1y` |
 | **home** | `GET /home/today` — 오늘 지출, 섭취 kcal/목표, 운동 여부, 최근 체중 |
 | **import** | `POST /import/jjanfit` — 이전 짠핏의 `jjanfit.v2` JSON 을 가계부·운동·체중으로 변환 (본문 2MB 까지) |
 
@@ -222,9 +222,9 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 > - **무료 티어로 보낸 이미지·프롬프트는 Google 의 제품 개선에 쓰일 수 있다. 실제 사용자 사진을 다루는 서비스라면 유료 티어 키 사용을 검토한다.**
 > - **코치(목표 칼로리 추천, 끼니 피드백, 주간 조정)는 키를 따로 쓴다**: `GEMINI_COACH_API_KEYS`. 같은 모델을 추론 수준 `high` 로 부른다
 >   (`GEMINI_COACH_MODEL`, `GEMINI_COACH_THINKING_LEVEL`). 프롬프트는 `backend/prompts/coach_persona.md` + 일별 파일(`coach_target`, `coach_meal`, `coach_workout`, `weekly_adjustment`)이다.
-> - 사진을 보는 요청은 `gemini-3.5-flash`(`GEMINI_PHOTO_MODEL`)에 먼저 묻고, 한도가 찼거나(무료: 프로젝트당 하루 20번) 5초 안에 답이 없으면
->   기본 모델 `gemini-3.5-flash-lite`(`GEMINI_MODEL`)가 이어받는다. 글자만 보내는 요청은 처음부터 기본 모델이다. 추론 수준은 `low`.
->   `gemini-3.8-flash` 는 무료 키로 8번 중 8번 실패했다(2026-12-16, 503·무응답).
+> - 음식 사진은 `gemini-3.8-flash`(`GEMINI_PHOTO_MODEL`)가 먼저 읽고 `gemini-3.5-flash-lite`(`GEMINI_MODEL`)가 예비 답을 준비한다. 추론 수준은 둘 다 `medium`(`GEMINI_PHOTO_THINKING_LEVEL`).
+>   3.8 의 답을 `GEMINI_PHOTO_WAIT_MS` 까지 기다리고, 늦거나 혼잡(503)하거나 모든 키의 하루 한도(무료: 키 하나에 20번)가 찼으면 예비 답을 쓴다. 글자만 보내는 요청은 처음부터 기본 모델이다.
+> - **가계부 사진 읽기는 전용 키를 쓴다**: `GEMINI_MONEY_API_KEYS`. 비어 있으면 이 기능만 꺼진다. `gemini-3.5-flash` 와 대조 모델이 같은 사진을 따로 읽고 서버가 금액을 맞춰 본다(`docs/DECISIONS.md` 41번).
 
 ### 주간 칼로리 조정 안전장치 (AI 결과보다 우선)
 매주 월요일 00:05 KST 에 지난 2주 데이터를 보고 이번 주 목표를 정한다(`ENABLE_SCHEDULER=true` 면 서버가 직접 실행).

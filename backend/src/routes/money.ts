@@ -1,11 +1,15 @@
 import { Router } from 'express';
+import multer from 'multer';
 import { z } from 'zod';
+import { config } from '../config.js';
 import { pool, query, withTransaction } from '../db.js';
 import { badRequest, notFound } from '../lib/errors.js';
+import { detectImageMime } from '../lib/image.js';
 import { clock, statRangeWindow, toKstDate, todayKst } from '../lib/time.js';
-import { assertNotFuture, isoInstant, numericId, parse, parseIdParam, parseMonthQuery, parseRangeQuery } from '../lib/validate.js';
+import { assertNotFuture, isoInstant, numericId, parse, parseIdParam, parseMonthQuery, parseRangeQuery, parseUuidParam, uuid } from '../lib/validate.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
-import { createFixed, deleteFixed, ensureFixedCategory, fixedSchedule, listFixed, serializeFixed, syncFixedExpenses, updateFixed } from '../services/fixedExpenses.js';
+import { moneyScanLimiter } from '../middleware/rateLimits.js';
+import { createFixed, deleteFixed, ensureFixedCategory, fixedSchedule, forgetSynced, listFixed, serializeFixed, syncFixedExpenses, updateFixed } from '../services/fixedExpenses.js';
 import {
   assertUsableCategory,
   createCategory,
@@ -24,6 +28,8 @@ import {
   updateCategory,
   updateRecord,
 } from '../services/moneyService.js';
+
+import { getMoneyScans, onlyOnce, type ScanStatus } from '../services/moneyScans.js';
 
 export const moneyRouter = Router();
 moneyRouter.use(requireAuth);
@@ -247,6 +253,80 @@ moneyRouter.delete('/records/:id', async (req, res) => {
     return true;
   });
   res.json({ deleted: true, fixed_deleted: fixedDeleted });
+});
+
+// -----------------------------------------------------------------------------
+// 사진에서 가져오기: 영수증 · 통장/카드 내역 · 고정 지출 메모 (services/moneyScans.ts)
+//   사진은 메모리에만 있다 (디스크·DB 에 쓰지 않는다). 읽은 것은 초안이고, 사용자가 확인한 뒤 /batch 로 저장한다.
+// -----------------------------------------------------------------------------
+const uploadPhoto = multer({ storage: multer.memoryStorage(), limits: { fileSize: config.maxUploadBytes, files: 1, fields: 2, parts: 3 } }).single('image');
+const waitMs = (v: unknown) => Math.min(25, Math.max(0, Number(v) || 0)) * 1000;
+
+/** POST /api/money/scans?wait=초&fixed=1 — 사진 1장 읽기 시작. fixed=1 은 고정 지출 칸에서 올린 사진 */
+moneyRouter.post('/scans', moneyScanLimiter, uploadPhoto, async (req, res) => {
+  const { userId } = getAuth(req);
+  const file = req.file;
+  try {
+    if (!file) throw badRequest('사진을 첨부해 주세요.', 'IMAGE_REQUIRED');
+    const mimeType = detectImageMime(file.buffer);
+    if (!mimeType) throw badRequest('JPEG, PNG, WEBP, HEIC 사진만 읽을 수 있습니다.', 'UNSUPPORTED_IMAGE');
+    const scans = getMoneyScans();
+    const scan = await scans.submit(userId, { data: file.buffer, mimeType }, req.query.fixed === '1');
+    res.status(202).json({ scan: await scans.wait(userId, scan.id, 'reading', waitMs(req.query.wait)) });
+  } finally {
+    file?.buffer.fill(0);
+    req.file = undefined;
+  }
+});
+
+/** GET /api/money/scans/:id?wait=초&seen=상태 — 상태가 seen 에서 바뀔 때까지 기다렸다가 알려 준다 */
+moneyRouter.get('/scans/:id', async (req, res) => {
+  const { userId } = getAuth(req);
+  const seen = (['reading', 'checking'] as ScanStatus[]).find((s) => s === req.query.seen) ?? 'reading';
+  res.json({ scan: await getMoneyScans().wait(userId, parseUuidParam(req.params.id), seen, waitMs(req.query.wait)) });
+});
+
+/** DELETE /api/money/scans/:id — 그만 읽거나 다 썼다 (읽은 내용을 바로 버린다) */
+moneyRouter.delete('/scans/:id', (req, res) => {
+  const { userId } = getAuth(req);
+  getMoneyScans().discard(userId, parseUuidParam(req.params.id));
+  res.json({ deleted: true });
+});
+
+const batchSchema = z.object({
+  /** 앱이 만든 번호. 같은 번호로 다시 보내면 두 번 저장하지 않는다 */
+  batch_id: uuid,
+  records: z.array(createRecordSchema).max(200).default([]),
+  fixed: z.array(createFixedSchema).max(30).default([]),
+});
+
+/** POST /api/money/batch — 여러 건을 한 번에 저장한다. 하나라도 잘못되면 아무것도 저장하지 않는다 */
+moneyRouter.post('/batch', async (req, res) => {
+  const { userId } = getAuth(req);
+  const body = parse(batchSchema, req.body);
+  if (body.records.length + body.fixed.length === 0) throw badRequest('저장할 내역이 없습니다.');
+  const result = await onlyOnce(userId, body.batch_id, async () => {
+    const today = todayKst(clock.now());
+    await withTransaction(async (db) => {
+      const checked = new Set<string>();
+      for (const r of body.records) {
+        const localDate = toKstDate(r.occurred_at);
+        assertNotFuture(localDate);
+        const key = `${r.kind}:${r.category_id}`;
+        if (!checked.has(key)) await assertUsableCategory(db, userId, r.category_id, r.kind);
+        checked.add(key);
+        await insertRecord(db, userId, { kind: r.kind, categoryId: r.category_id, amount: r.amount, memo: r.memo || null, occurredAt: r.occurred_at, localDate });
+      }
+      for (const f of body.fixed) await createFixed(db, userId, f, today);
+    });
+    if (body.fixed.length > 0) {
+      forgetSynced(userId);
+      // 이미 저장됐다 → 여기서 실패해도 저장이 실패한 것으로 답하지 않는다 (가계부를 다음에 읽을 때 채워진다)
+      await syncFixedExpenses(pool, userId, today).catch((err: Error) => console.error('[money] 고정 지출 채우기 실패:', err.message));
+    }
+    return { records: body.records.length, fixed: body.fixed.length };
+  });
+  res.status(201).json(result);
 });
 
 // -----------------------------------------------------------------------------

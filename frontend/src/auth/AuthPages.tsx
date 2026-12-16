@@ -136,7 +136,7 @@ export function SignupPage() {
           <input className="input" type="password" autoComplete="new-password" value={pw2} onChange={(e) => setPw2(e.target.value)} required />
         </Field>
         <FormError message={err} />
-        <p className="small sub">음식 사진은 분석하려고 외부 AI(Google, Meta)에 보내고, 서버에는 저장하지 않아요.</p>
+        <p className="small sub">음식 사진은 외부 AI(Google, NVIDIA)에, 가계부 사진은 Google 에 보내 읽고, 서버에는 저장하지 않아요.</p>
         <Button type="submit" variant="primary" block disabled={busy}>
           {busy ? '가입하는 중' : '가입하기'}
         </Button>

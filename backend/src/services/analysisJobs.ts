@@ -72,6 +72,8 @@ export interface JobView {
   /** 대기열 순번 (1 = 다음 차례). 처리 중이거나 다른 서버가 맡은 작업이면 null */
   queue_position: number | null;
   result: { is_food: boolean; image_types: FoodAnalysis['image_types']; model: string; items: PublicItem[] } | null;
+  /** 예비 답이 준비됐다: 사진 전용 모델을 더 기다리지 않고 바로 볼 수 있다 */
+  skippable: boolean;
   /** needs_closeup 일 때: 몇 번째 사진(0 부터)의 어느 영역([왼쪽, 위, 오른쪽, 아래], 0~1)을 잘라 올릴지 */
   closeup: { image: number; bbox: [number, number, number, number] } | null;
   error: { code: string; message: string; manual_entry_suggested: true } | null;
@@ -105,6 +107,8 @@ export class AnalysisJobService {
   private readonly mimes = new Map<string, string[]>();
   /** 작업별로 다시 시도한 횟수 */
   private readonly retries = new Map<string, number>();
+  /** 분석하는 중인 작업: 예비 답이 준비됐는지, 그리고 그 답으로 끝내게 하는 신호 */
+  private readonly spares = new Map<string, { ready: boolean; hurry: AbortController }>();
   private sweepTimer?: ReturnType<typeof setInterval>;
 
   constructor() {
@@ -222,6 +226,7 @@ export class AnalysisJobService {
               items: r.result.items.map(({ ai_raw: _raw, verify: _verify, compared: _compared, ...rest }) => rest),
             }
           : null,
+      skippable: r.status === 'processing' && this.spares.get(r.id)?.ready === true,
       closeup: pending ? { image: pending.image, bbox: pending.bbox } : null,
       error: failure
         ? { code: failure.code, message: r.error_message ?? failure.message, manual_entry_suggested: true }
@@ -258,6 +263,13 @@ export class AnalysisJobService {
       this.events.once(jobId, onDone);
     });
     return this.get(userId, jobId);
+  }
+
+  /** 더 기다리지 않고 준비된 예비 답으로 끝낸다. 준비된 것이 없거나 이미 끝났으면 아무 일도 하지 않는다 */
+  async skipWait(userId: string, jobId: string): Promise<JobView> {
+    const row = await this.load(userId, jobId);
+    this.spares.get(jobId)?.hurry.abort();
+    return this.view(row);
   }
 
   async cancel(userId: string, jobId: string): Promise<JobView> {
@@ -329,7 +341,18 @@ export class AnalysisJobService {
       const deadlineAt = Date.now() + Math.min(config.gemini.timeoutMs, job.expires_at.getTime() - Date.now());
       // 이 사용자가 전에 정확히 알게 된 음식 (기록에서 찾는다. 없거나 실패하면 빈 목록)
       const memory = await loadFoodMemory(pool, job.user_id);
-      const run = await runFoodAnalysis(images, { signal: ctrl.signal, deadlineMs: deadlineAt - Date.now(), memory: memory.foods });
+      const spare = { ready: false, hurry: new AbortController() };
+      this.spares.set(id, spare);
+      const run = await runFoodAnalysis(images, {
+        signal: ctrl.signal,
+        deadlineMs: deadlineAt - Date.now(),
+        memory: memory.foods,
+        hurry: spare.hurry.signal,
+        onSpare: () => {
+          spare.ready = true;
+          this.events.emit(id); // 기다리던 앱에 "바로 볼 수 있다"고 알린다
+        },
+      }).finally(() => this.spares.delete(id));
 
       if (ctrl.signal.aborted) {
         await this.finish(id, { status: 'canceled', errorCode: 'canceled', attempts: run.attempts });

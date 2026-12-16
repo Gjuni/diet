@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { config } from '../config.js';
 import {
   LABEL_SCHEMA,
@@ -10,6 +11,7 @@ import {
   type VerifyStatus,
 } from './foodAnalysis.js';
 import { GeminiError, generateJson, getKeyPool, loadPrompt, type GeminiDeps } from './gemini.js';
+import { labelFromCopy } from './labelCopy.js';
 import { cleanBbox, diffReadings, labelRisks, resolveReadings, type RawLabel } from './labelMath.js';
 
 /**
@@ -29,34 +31,28 @@ import { cleanBbox, diffReadings, labelRisks, resolveReadings, type RawLabel } f
 // -----------------------------------------------------------------------------
 // 검증 모델 (OpenRouter, OpenAI 호환 chat/completions)
 // -----------------------------------------------------------------------------
-const N = { type: ['number', 'null'] } as const;
-const COLUMN = {
-  type: ['object', 'null'],
-  properties: { kcal: N, carbs_g: N, protein_g: N, fat_g: N },
-  required: ['kcal', 'carbs_g', 'protein_g', 'fat_g'],
-  additionalProperties: false,
-} as const;
-const CHECK_KEYS = ['sugar_g', 'fiber_g', 'sugar_alcohol_g', 'sat_fat_g', 'trans_fat_g', 'sodium_mg', 'carbs_pct', 'protein_pct', 'fat_pct'] as const;
+/** 표를 줄째로 옮겨 적기만 한다. 어느 숫자가 무엇인지는 서버가 고른다 (labelCopy.ts) */
 const VERIFY_JSON_SCHEMA = {
   type: 'object',
   properties: {
-    serving_name: { type: ['string', 'null'] },
-    serving_grams: N,
-    total_grams: N,
-    per_serving: COLUMN,
-    per_total: COLUMN,
-    per_100: COLUMN,
-    check: {
-      type: ['object', 'null'],
-      properties: { basis: { type: ['string', 'null'], enum: ['serving', 'total', '100', null] }, ...Object.fromEntries(CHECK_KEYS.map((k) => [k, N])) },
-      required: ['basis', ...CHECK_KEYS],
-      additionalProperties: false,
+    columns: { type: 'array', items: { type: 'string' } },
+    rows: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { name: { type: 'string' }, cells: { type: 'array', items: { type: 'string' } } },
+        required: ['name', 'cells'],
+        additionalProperties: false,
+      },
     },
-    legible: { type: 'boolean' },
   },
-  required: ['serving_name', 'serving_grams', 'total_grams', 'per_serving', 'per_total', 'per_100', 'check', 'legible'],
+  required: ['columns', 'rows'],
   additionalProperties: false,
 } as const;
+const copySchema = z.object({
+  columns: z.array(z.string().max(200)).max(20).catch([]),
+  rows: z.array(z.object({ name: z.string().max(300), cells: z.array(z.string().max(200)).max(20).catch([]) })).max(80),
+});
 
 /** 검증 모델을 부르지 않게 된 이유 */
 type OffReason = 'model_missing' | 'paid' | 'unstable' | 'key_invalid';
@@ -71,7 +67,7 @@ const DAY_MS = 86_400_000;
 export interface VerifierOptions {
   keys: readonly string[];
   model: string;
-  mode: 'auto' | 'muse' | 'gemini_only';
+  mode: 'auto' | 'model' | 'gemini_only';
   apiBase: string;
   timeoutMs: number;
   fetchImpl?: typeof fetch;
@@ -88,8 +84,8 @@ export interface VerifyTally {
 export interface VerifierStatus {
   /** 키와 무료 모델이 설정되어 있는가 */
   configured: boolean;
-  /** muse = 검증 모델로 대조 / gemini_only = Gemini 만으로 확인 */
-  mode: 'muse' | 'gemini_only';
+  /** model = 검증 모델로 대조 / gemini_only = Gemini 만으로 확인 */
+  mode: 'model' | 'gemini_only';
   /** VERIFY_MODE 로 고정했는가 */
   fixed: boolean;
   reason: OffReason | null;
@@ -130,7 +126,7 @@ const hasNumbers = (l: RawLabel | null): l is RawLabel =>
   !!l && [l.per_serving, l.per_total, l.per_100].some((c) => c && [c.kcal, c.carbs_g, c.protein_g, c.fat_g].some((v) => typeof v === 'number'));
 
 export class LabelVerifier {
-  private mode: 'muse' | 'gemini_only';
+  private mode: 'model' | 'gemini_only';
   private reason: OffReason | null = null;
   private changedAt: number | null = null;
   private consecutiveFailures = 0;
@@ -143,7 +139,7 @@ export class LabelVerifier {
 
   constructor(private readonly opts: VerifierOptions) {
     this.keys = opts.keys.map((key) => ({ key, skipUntil: 0, disabled: false }));
-    this.mode = opts.mode === 'gemini_only' ? 'gemini_only' : 'muse';
+    this.mode = opts.mode === 'gemini_only' ? 'gemini_only' : 'model';
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.now = opts.now ?? Date.now;
   }
@@ -162,7 +158,7 @@ export class LabelVerifier {
     if (!this.configured) return false;
     const now = this.now();
     if (!this.usableKey(now)) return false;
-    if (this.mode === 'muse') return true;
+    if (this.mode === 'model') return true;
     // 불안정해서 꺼 둔 동안에는 6시간마다 한 건으로 되살아났는지 본다
     return this.reason === 'unstable' && now - this.lastProbeAt >= PROBE_EVERY_MS;
   }
@@ -189,20 +185,20 @@ export class LabelVerifier {
     if (this.counters.day !== day) this.counters = { day, calls: 0, ok: 0, failed: 0 };
   }
 
-  private setMode(mode: 'muse' | 'gemini_only', reason: OffReason | null) {
+  private setMode(mode: 'model' | 'gemini_only', reason: OffReason | null) {
     if (this.opts.mode !== 'auto' || this.mode === mode) return;
     this.mode = mode;
     this.reason = reason;
     this.changedAt = this.now();
     if (mode === 'gemini_only') this.lastProbeAt = this.changedAt; // 되살아났는지는 6시간 뒤부터 본다
-    console.warn(mode === 'muse' ? '[verify] 검증 모델로 대조하는 방식으로 돌아갑니다.' : `[verify] 검증 모델을 쓰지 않습니다 (${reason}). Gemini 만으로 확인합니다.`);
+    console.warn(mode === 'model' ? '[verify] 검증 모델로 대조하는 방식으로 돌아갑니다.' : `[verify] 검증 모델을 쓰지 않습니다 (${reason}). Gemini 만으로 확인합니다.`);
   }
 
   private succeeded() {
     this.counters.ok += 1;
     this.consecutiveFailures = 0;
     this.recent.push({ at: this.now(), ok: true });
-    if (this.mode === 'gemini_only' && this.reason === 'unstable') this.setMode('muse', null);
+    if (this.mode === 'gemini_only' && this.reason === 'unstable') this.setMode('model', null);
   }
 
   private failed() {
@@ -236,9 +232,10 @@ export class LabelVerifier {
 
   /**
    * 사진 한 장에서 영양성분의 숫자만 읽는다. 쓸 수 없거나 실패하면 null (그 사진은 검증을 건너뛴다).
+   * like: Gemini 가 읽은 값. 모델에는 보내지 않고(답이 따라가지 않게), 옮겨 적은 열을 같은 자리에 놓는 데만 쓴다.
    * 오류 로그에는 상태 코드와 메시지만 남긴다 (키·요청 헤더·사진은 남기지 않는다).
    */
-  async read(image: AnalysisImage, opts: { timeoutMs?: number; signal?: AbortSignal; tally?: VerifyTally } = {}): Promise<RawLabel | null> {
+  async read(image: AnalysisImage, opts: { timeoutMs?: number; signal?: AbortSignal; tally?: VerifyTally; like?: RawLabel | null } = {}): Promise<RawLabel | null> {
     if (!this.available) return null;
     /** 대조할 숫자를 얻지 못했다 (한도 거절·키 오류, 답은 왔지만 숫자를 하나도 읽지 못한 것도 센다) */
     const missed = () => {
@@ -259,15 +256,15 @@ export class LabelVerifier {
         body: JSON.stringify({
           model: this.opts.model, // 고정. 대체 모델 목록(models)·자동 라우팅을 쓰지 않는다
           temperature: 0,
-          // 추론을 먼저 하는 모델이라 답(JSON)까지 쓰려면 출력 한도가 넉넉해야 한다 (700 으로는 추론만 하다 끊겼다). 추론 내용은 받지 않는다
-          max_tokens: 4000,
-          reasoning: { effort: 'low', exclude: true },
+          // 옮겨 적기만 하므로 추론을 끈다: 1~4초. 켜면 13~34초가 걸리고 4,000 토큰을 추론에 다 쓰고 답을 못 하기도 한다
+          max_tokens: 2000,
+          reasoning: { enabled: false },
           messages: [
             { role: 'system', content: (this.opts.prompt ?? (() => loadPrompt('label_verify')))() },
             {
               role: 'user',
               content: [
-                { type: 'text', text: 'Read the nutrition numbers in this image. JSON only.' },
+                { type: 'text', text: 'Copy the nutrition table in this image. JSON only.' },
                 { type: 'image_url', image_url: { url: `data:${image.mimeType};base64,${image.data.toString('base64')}` } },
               ],
             },
@@ -295,13 +292,13 @@ export class LabelVerifier {
         return missed();
       }
       const content = body.choices?.[0]?.message?.content;
-      const parsed = rawLabelSchema.safeParse(typeof content === 'string' ? JSON.parse(jsonText(content)) : content);
+      const parsed = copySchema.safeParse(typeof content === 'string' ? JSON.parse(jsonText(content)) : content);
       if (!parsed.success || !parsed.data) {
         this.failed();
         return missed();
       }
       this.succeeded();
-      const label = parsed.data as RawLabel;
+      const label = labelFromCopy(parsed.data, opts.like ?? null);
       return hasNumbers(label) ? label : missed();
     } catch (err) {
       if (opts.signal?.aborted) return null; // 사용자가 취소했다: 실패로 세지 않는다
@@ -325,7 +322,7 @@ export class LabelVerifier {
       const free = !!model && Number(model.pricing?.prompt ?? 1) === 0 && Number(model.pricing?.completion ?? 1) === 0;
       if (!model) this.setMode('gemini_only', 'model_missing');
       else if (!free) this.setMode('gemini_only', 'paid');
-      else if (this.mode === 'gemini_only' && (this.reason === 'model_missing' || this.reason === 'paid')) this.setMode('muse', null);
+      else if (this.mode === 'gemini_only' && (this.reason === 'model_missing' || this.reason === 'paid')) this.setMode('model', null);
     } catch {
       // 목록을 못 받으면 지금 방식을 유지한다
     }
@@ -433,7 +430,7 @@ async function verifyOne(
 
   const other =
     image && labelOnly && verifier.available && deps.remainingMs > 3_000
-      ? await verifier.read(image, { timeoutMs: deps.remainingMs - 500, signal: deps.signal, tally: deps.tally })
+      ? await verifier.read(image, { timeoutMs: deps.remainingMs - 500, signal: deps.signal, tally: deps.tally, like: first })
       : null;
 
   const risks = labelRisks(first);
@@ -521,7 +518,7 @@ export async function verifyCloseup(
   const run = { attempts: 0 };
   const deadlineAt = Date.now() + deps.remainingMs;
   const left = () => deadlineAt - Date.now();
-  const byVerifier = verifier.available && left() > 3_000 ? await verifier.read(closeup, { timeoutMs: left() - 500, signal: deps.signal, tally: deps.tally }) : null;
+  const byVerifier = verifier.available && left() > 3_000 ? await verifier.read(closeup, { timeoutMs: left() - 500, signal: deps.signal, tally: deps.tally, like: pending.first }) : null;
   const compared = item.compared === true || byVerifier !== null;
 
   if (!pending.other || pending.distrust) {

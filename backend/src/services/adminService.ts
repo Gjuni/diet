@@ -233,6 +233,7 @@ const KIND_LABEL: Record<string, string> = {
   coach_target: '목표 추천',
   coach_meal: '끼니 피드백',
   coach_workout: '운동 정리',
+  money_scan: '가계부 사진',
 };
 
 export async function overview() {
@@ -328,6 +329,7 @@ export async function overview() {
   const pools: Array<[string, string[]]> = [
     ['사진 분석', config.gemini.apiKeys],
     ['코치', config.gemini.coach.apiKeys],
+    ['가계부', config.gemini.money.apiKeys],
   ];
   const keys = pools.flatMap(([label, list]) =>
     list.map((k, i) => {
@@ -378,6 +380,7 @@ export async function overview() {
         coach_target: config.gemini.coach.targetAdviceDailyLimit,
         coach_meal: config.gemini.coach.mealFeedbackDailyLimit,
         coach_workout: config.gemini.coach.workoutSummaryDailyLimit,
+        money_scan: config.gemini.money.dailyLimit,
       },
       by_kind_today: byKind.map(({ succeeded, ...k }) => ({ ...k, label: KIND_LABEL[k.kind] ?? k.kind, failed: k.requests - succeeded })),
       last_7_days: days,
@@ -385,7 +388,7 @@ export async function overview() {
       recent_failures: errors.map((e) => ({ at: e.at, label: KIND_LABEL[e.kind] ?? e.kind, error_code: e.error_code })),
       top_users_today: topUsers,
       /**
-       * 영양성분 검증: 지금 방식(muse = 다른 모델로 대조, gemini_only = Gemini 만으로)과 검증 모델, 오늘 부른 횟수,
+       * 영양성분 검증: 지금 방식(model = 다른 모델로 대조, gemini_only = Gemini 만으로)과 검증 모델, 오늘 부른 횟수,
        * 오늘의 표 사진을 "검증 모델과 대조한 것 / 서버 검산만 한 것(메뉴 목록 등)"으로 나눈 확정 방식
        */
       label_verify: {

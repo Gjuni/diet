@@ -5,6 +5,7 @@ import { paths } from '../../api/paths';
 import type { FixedExpense, MoneyCategory, MoneyRecord } from '../../api/types';
 import { activeSlot, IconCalendar, IconChart, IconList, IconPlus, TabBar, useTabSwipe, type TabSlot } from '../../design';
 import { RecordSheet } from './RecordSheet';
+import { ScanSheet } from './ScanSheet';
 
 interface MoneyCtx {
   categories: MoneyCategory[];
@@ -17,6 +18,8 @@ interface MoneyCtx {
   openEdit: (record: MoneyRecord) => void;
   /** 입력 시트를 "고정 지출" 칸으로 연다. 항목을 주면 그것을 고친다 */
   openFixed: (item?: FixedExpense) => void;
+  /** 사진에서 가져오기. fixed: 고정 지출 칸에서 올렸다, date: 사진에 날짜가 없을 때 쓸 날 */
+  openScan: (files: File[], opts: { fixed: boolean; date?: string }) => void;
 }
 
 const Ctx = createContext<MoneyCtx | null>(null);
@@ -27,7 +30,12 @@ export function useMoney(): MoneyCtx {
   return c;
 }
 
-type SheetState = { mode: 'new'; date?: string } | { mode: 'edit'; record: MoneyRecord } | { mode: 'fixed'; item?: FixedExpense } | null;
+type SheetState =
+  | { mode: 'new'; date?: string }
+  | { mode: 'edit'; record: MoneyRecord }
+  | { mode: 'fixed'; item?: FixedExpense }
+  | { mode: 'scan'; files: File[]; fixed: boolean; date?: string }
+  | null;
 
 /** 옆으로 밀어 넘길 수 있는 화면들의 칸 번호 (셋째 칸은 화면이 아니라 "추가" 버튼이다) */
 const PAGE_SLOTS = [0, 1, 3];
@@ -44,6 +52,7 @@ export function MoneyLayout() {
   const openNew = useCallback((date?: string) => setSheet({ mode: 'new', date }), []);
   const openEdit = useCallback((record: MoneyRecord) => setSheet({ mode: 'edit', record }), []);
   const openFixed = useCallback((item?: FixedExpense) => setSheet({ mode: 'fixed', item }), []);
+  const openScan = useCallback((files: File[], opts: { fixed: boolean; date?: string }) => setSheet({ mode: 'scan', files, ...opts }), []);
 
   const value = useMemo<MoneyCtx>(
     () => ({
@@ -55,8 +64,9 @@ export function MoneyLayout() {
       openNew,
       openEdit,
       openFixed,
+      openScan,
     }),
-    [cats.data, cats.reload, revision, changed, openNew, openEdit, openFixed],
+    [cats.data, cats.reload, revision, changed, openNew, openEdit, openFixed, openScan],
   );
 
   const slots = useMemo<TabSlot[]>(
@@ -80,7 +90,16 @@ export function MoneyLayout() {
         <Outlet />
       </div>
       <TabBar label="짠 메뉴" pathname={pathname} slots={slots} navRef={swipe.navRef} />
-      {sheet && (
+      {sheet?.mode === 'scan' && (
+        <ScanSheet
+          files={sheet.files}
+          fixed={sheet.fixed}
+          date={sheet.date}
+          onClose={() => setSheet(null)}
+          onManual={() => setSheet(sheet.fixed ? { mode: 'fixed' } : { mode: 'new', date: sheet.date })}
+        />
+      )}
+      {sheet && sheet.mode !== 'scan' && (
         <RecordSheet
           key={sheet.mode === 'edit' ? `edit-${sheet.record.id}` : sheet.mode === 'fixed' ? `fixed-${sheet.item?.id ?? 'new'}` : 'new'}
           record={sheet.mode === 'edit' ? sheet.record : null}

@@ -16,6 +16,14 @@ const label = (over: Partial<RawLabel>): RawLabel => ({ serving_name: '1봉지',
  * 글자가 작아 잘못 읽은 값: 나트륨(285·855)을 열량으로 읽고, 탄·단을 열량 식에 맞게 채웠다 → 4·4·9 검산은 통과한다.
  */
 const TRUE_LABEL = label({ serving_grams: 55, total_grams: 165, per_serving: col(263, 31.6, 5.8, 12.7), per_total: col(789, 94.8, 17.4, 38.1), check: check({ sodium_mg: 285, sugar_g: 12, sat_fat_g: 4, carbs_pct: 10, protein_pct: 11, fat_pct: 24 }) });
+/** 검증 모델이 같은 표를 옮겨 적은 답 (열 제목 + 줄) */
+const COPY = {
+  columns: ['1봉지당', '총 내용량당'],
+  rows: [
+    { name: '총 내용량', cells: ['165 g (55 g × 3봉지)'] }, { name: '열량', cells: ['1봉지당 263 kcal', '총 내용량당 789 kcal'] }, { name: '탄수화물', cells: ['31.6 g', '10 %', '94.8 g', '29 %'] },
+    { name: '당류', cells: ['12 g', '12 %', '36 g', '36 %'] }, { name: '지방', cells: ['12.7 g', '24 %', '38.1 g', '71 %'] }, { name: '단백질', cells: ['5.8 g', '11 %', '17.4 g', '32 %'] },
+  ],
+};
 const MISREAD = label({ ...TRUE_LABEL, per_serving: col(285, 37.5, 5, 12.7), per_total: col(855, 94.8, 17.4, 38.1) });
 
 describe('표 안의 근거로 하는 검산 (서버 계산)', () => {
@@ -106,33 +114,35 @@ const KEY = 'test-openrouter-key';
 const reply = (content: unknown, status = 200) => new Response(JSON.stringify(status === 200 ? { choices: [{ message: { content: JSON.stringify(content) } }] } : content), { status });
 const fail = (status: number, message: string) => new Response(JSON.stringify({ error: { code: status, message } }), { status });
 const verifierWith = (fetchImpl: typeof fetch, over: Record<string, unknown> = {}, clock = { t: Date.UTC(2026, 11, 15, 3) }) =>
-  new LabelVerifier({ keys: [KEY], model: 'meta/muse-ember-1.1:free', mode: 'auto', apiBase: 'https://openrouter.test/api/v1', timeoutMs: 500, fetchImpl, now: () => clock.t, prompt: () => 'read the numbers', ...over });
+  new LabelVerifier({ keys: [KEY], model: 'nvidia/nemotron-3.5-super-vl:free', mode: 'auto', apiBase: 'https://openrouter.test/api/v1', timeoutMs: 500, fetchImpl, now: () => clock.t, prompt: () => 'read the numbers', ...over });
 
 describe('검증 모델 호출', () => {
   it('모델 ID 는 하나로 고정하고(대체 모델 목록·자동 라우팅 없음), 사진과 형식(JSON 스키마)을 보낸다', async () => {
-    const fetchImpl = vi.fn(async () => reply(TRUE_LABEL));
+    const fetchImpl = vi.fn(async () => reply(COPY));
     const v = verifierWith(fetchImpl as unknown as typeof fetch);
-    const read = await v.read(IMAGE);
+    const read = await v.read(IMAGE, { like: TRUE_LABEL });
     expect(read!.per_serving).toEqual(col(263, 31.6, 5.8, 12.7));
     const [url, init] = fetchImpl.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://openrouter.test/api/v1/chat/completions');
     const body = JSON.parse(init.body as string);
-    expect(body.model).toBe('meta/muse-ember-1.1:free');
+    expect(body.model).toBe('nvidia/nemotron-3.5-super-vl:free');
     expect(body).not.toHaveProperty('models');
     expect(body).not.toHaveProperty('route');
     expect(body.temperature).toBe(0);
     expect(body.response_format.type).toBe('json_schema');
+    expect(body.reasoning).toEqual({ enabled: false }); // 옮겨 적기만 하므로 추론하지 않는다 (켜면 13~34초)
+    expect(init.body as string).not.toContain('31.6'); // Gemini 가 읽은 값은 알려 주지 않는다 (답이 따라간다)
     expect(body.messages[1].content[1].image_url.url).toBe(`data:image/jpeg;base64,${IMAGE.data.toString('base64')}`);
     // 키는 인증 헤더에만 있다 (본문·상태에는 없다)
     expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${KEY}`);
     expect(init.body as string).not.toContain(KEY);
     expect(JSON.stringify(v.status())).not.toContain(KEY);
-    expect(v.status()).toMatchObject({ configured: true, mode: 'muse', today: { calls: 1, ok: 1, failed: 0 } });
+    expect(v.status()).toMatchObject({ configured: true, mode: 'model', today: { calls: 1, ok: 1, failed: 0 } });
   });
 
   it('요금이 붙는 모델, 키 없음, gemini_only 고정이면 부르지 않는다', async () => {
-    const fetchImpl = vi.fn(async () => reply(TRUE_LABEL));
-    for (const over of [{ model: 'meta/muse-ember-1.1' }, { keys: [] }, { mode: 'gemini_only' }]) {
+    const fetchImpl = vi.fn(async () => reply(COPY));
+    for (const over of [{ model: 'nvidia/nemotron-3.5-super-vl' }, { keys: [] }, { mode: 'gemini_only' }]) {
       const v = verifierWith(fetchImpl as unknown as typeof fetch, over);
       expect(v.available).toBe(false);
       expect(await v.read(IMAGE)).toBeNull();
@@ -143,13 +153,13 @@ describe('검증 모델 호출', () => {
   it('형식이 틀리거나 숫자가 없는 답, 너무 큰 답은 쓰지 않는다 (그 사진만 검증을 건너뛴다)', async () => {
     const answers: Response[] = [
       new Response('not json', { status: 200 }),
-      reply({ per_serving: { kcal: 'many' } }),
-      reply({ ...TRUE_LABEL, per_serving: null, per_total: null }),
+      reply({ rows: 'many' }),
+      reply({ columns: [], rows: [{ name: '영양정보', cells: [] }] }),
       new Response('x'.repeat(70_000), { status: 200 }),
     ];
     const v = verifierWith((async () => answers.shift()!) as unknown as typeof fetch);
     for (let i = 0; i < 4; i++) expect(await v.read(IMAGE)).toBeNull();
-    expect(v.status().mode).toBe('muse');
+    expect(v.status().mode).toBe('model');
   });
 
   it('제한 시간을 넘기면 기다리지 않는다', async () => {
@@ -165,7 +175,7 @@ describe('검증 모델 호출', () => {
 
 describe('검증 모델을 부른 기록 (관리자 화면에서 센다)', () => {
   it('부른 횟수와 숫자를 얻지 못한 횟수를 작업마다 남긴다. 한도 거절·키 오류, 숫자를 하나도 읽지 못한 답도 실패로 센다', async () => {
-    const answers = [() => reply(TRUE_LABEL), () => reply(label({})), () => fail(429, 'Rate limit exceeded: free-models-per-min'), () => reply({ nonsense: true, per_serving: 'x' }), () => fail(401, 'No auth')];
+    const answers = [() => reply(COPY), () => reply({ columns: [], rows: [] }), () => fail(429, 'Rate limit exceeded: free-models-per-min'), () => reply({ nonsense: true, rows: 'x' }), () => fail(401, 'No auth')];
     const v = verifierWith((async () => answers.shift()!()) as unknown as typeof fetch);
     const tally = { calls: 0, failed: 0 };
     expect(await v.read(IMAGE, { tally })).not.toBeNull();
@@ -182,7 +192,7 @@ describe('검증 모델을 부른 기록 (관리자 화면에서 센다)', () =>
     const v = verifierWith((async () => fail(429, 'Rate limit exceeded: free-models-per-day')) as unknown as typeof fetch, {}, clock);
     expect(v.status().paused_until).toBeNull();
     await v.read(IMAGE);
-    expect(v.status()).toMatchObject({ mode: 'muse', paused_until: '2026-12-16T00:00:00.000Z' });
+    expect(v.status()).toMatchObject({ mode: 'model', paused_until: '2026-12-16T00:00:00.000Z' });
     clock.t = Date.UTC(2026, 11, 16, 0, 1);
     expect(v.status().paused_until).toBeNull();
   });
@@ -206,7 +216,7 @@ describe('무료가 끝났는지의 판정', () => {
     const fetchImpl = vi.fn(async () => fail(429, 'Rate limit exceeded: free-models-per-day'));
     const v = verifierWith(fetchImpl as unknown as typeof fetch, {}, clock);
     expect(await v.read(IMAGE)).toBeNull();
-    expect(v.status().mode).toBe('muse');
+    expect(v.status().mode).toBe('model');
     expect(v.available).toBe(false);
     clock.t = Date.UTC(2026, 11, 16, 0, 1);
     expect(v.available).toBe(true);
@@ -215,10 +225,10 @@ describe('무료가 끝났는지의 판정', () => {
   it('잠깐의 실패(429·5xx)는 그 사진만 건너뛴다. 10번 이어지면 끄고, 6시간마다 한 건으로 되살아났는지 본다', async () => {
     const clock = { t: Date.UTC(2026, 11, 15, 3) };
     let ok = false;
-    const fetchImpl = vi.fn(async () => (ok ? reply(TRUE_LABEL) : fail(503, 'overloaded')));
+    const fetchImpl = vi.fn(async () => (ok ? reply(COPY) : fail(503, 'overloaded')));
     const v = verifierWith(fetchImpl as unknown as typeof fetch, {}, clock);
     for (let i = 0; i < 9; i++) await v.read(IMAGE);
-    expect(v.status().mode).toBe('muse');
+    expect(v.status().mode).toBe('model');
     await v.read(IMAGE);
     expect(v.status()).toMatchObject({ mode: 'gemini_only', reason: 'unstable' });
     expect(v.available).toBe(false);
@@ -229,11 +239,11 @@ describe('무료가 끝났는지의 판정', () => {
     clock.t += 6 * 3_600_000 + 1;
     ok = true;
     expect(await v.read(IMAGE)).not.toBeNull();
-    expect(v.status()).toMatchObject({ mode: 'muse', reason: null });
+    expect(v.status()).toMatchObject({ mode: 'model', reason: null });
   });
 
   it('하루 한 번 모델 목록 확인: 사라지거나 유료가 되면 끄고, 다시 무료가 되면 켠다', async () => {
-    let models: unknown[] = [{ id: 'meta/muse-ember-1.1:free', pricing: { prompt: '0.0000004', completion: '0.000001' } }];
+    let models: unknown[] = [{ id: 'nvidia/nemotron-3.5-super-vl:free', pricing: { prompt: '0.0000004', completion: '0.000001' } }];
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ data: models }), { status: 200 }));
     const v = verifierWith(fetchImpl as unknown as typeof fetch);
     await v.checkFree();
@@ -241,9 +251,9 @@ describe('무료가 끝났는지의 판정', () => {
     models = [{ id: 'other/model', pricing: { prompt: '0', completion: '0' } }];
     await v.checkFree();
     expect(v.status().mode).toBe('gemini_only');
-    models = [{ id: 'meta/muse-ember-1.1:free', pricing: { prompt: '0', completion: '0' } }];
+    models = [{ id: 'nvidia/nemotron-3.5-super-vl:free', pricing: { prompt: '0', completion: '0' } }];
     await v.checkFree();
-    expect(v.status()).toMatchObject({ mode: 'muse', reason: null });
+    expect(v.status()).toMatchObject({ mode: 'model', reason: null });
   });
 });
 

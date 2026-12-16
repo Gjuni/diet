@@ -110,6 +110,8 @@ export async function deleteFixed(db: Db, userId: string, id: number): Promise<v
  * → 가계부를 읽을 때마다 하던 조회가 없어진다. 항목을 등록·수정하면 지워서 다시 확인하게 한다.
  */
 const synced = new Map<string, string>();
+/** 트랜잭션 안에서 항목을 만들었으면 커밋한 뒤에 한 번 더 부른다 (그 사이 다른 요청이 "오늘은 다 채웠다"고 적었을 수 있다) */
+export const forgetSynced = (userId: string): void => void synced.delete(userId);
 
 /**
  * 날짜가 된 고정 지출을 지출 기록으로 만든다 (밀린 달 포함). 이미 만든 달은 건너뛴다.

@@ -6,6 +6,7 @@ import { applyDdl } from './lib/schema.js';
 import { getAnalysisJobs } from './services/analysisJobs.js';
 import { backfillDefaults } from './services/defaults.js';
 import { getKeyPool } from './services/gemini.js';
+import { getMoneyScans } from './services/moneyScans.js';
 
 if (usesPglite) {
   // 로컬 개발용 내장 DB(pglite://): 다른 프로세스가 같은 디렉터리를 동시에 열 수 없으므로
@@ -36,6 +37,7 @@ if (config.enableScheduler) startScheduler();
 
 function shutdown(signal: string) {
   console.info(`[server] ${signal} 수신, 종료합니다.`);
+  getMoneyScans().stop(); // 읽고 있던 가계부 사진과 읽은 내용을 버린다
   server.close(() => {
     jobs
       .stop() // 남은 임시 이미지 즉시 파기

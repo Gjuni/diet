@@ -34,7 +34,7 @@ interface Overview {
   };
   users: { total: number; pending: number; new_7d: number; closed: number; signup_requires_approval: boolean; signup_paused: boolean };
   ai: {
-    limits_per_user: { analyze: number; coach_target: number; coach_meal: number; coach_workout: number };
+    limits_per_user: { analyze: number; coach_target: number; coach_meal: number; coach_workout: number; money_scan: number };
     by_kind_today: Array<{ kind: string; label: string; requests: number; failed: number; tokens_in: number; tokens_out: number; avg_latency_ms: number | null }>;
     last_7_days: Array<{ date: string; requests: number }>;
     keys: Array<{ name: string; requests: number; successes: number; rate_limited: number; failures: number; exhausted: boolean }>;
@@ -43,7 +43,7 @@ interface Overview {
     /** 영양성분 검증: 지금 방식과 검증 모델, 오늘 부른 횟수, 오늘 표 사진이 어떻게 확정됐는지 (모델과 대조 / 서버 검산만) */
     label_verify: {
       configured: boolean;
-      mode: 'muse' | 'gemini_only';
+      mode: 'model' | 'gemini_only';
       fixed: boolean;
       reason: string | null;
       changed_at: string | null;
@@ -390,7 +390,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
             value={
               !ai.label_verify.configured
                 ? 'Gemini 만으로 (검증 모델 없음)'
-                : ai.label_verify.mode === 'muse'
+                : ai.label_verify.mode === 'model'
                   ? ai.label_verify.paused_until
                     ? `오늘 무료 한도 소진 · ${dateTime(ai.label_verify.paused_until)}부터 다시 대조`
                     : `다른 모델로 대조${ai.label_verify.fixed ? ' (고정)' : ''}`
@@ -405,7 +405,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
           {ai.label_verify.labels_today.unrecorded > 0 && <Row label="구분 기록 전" value={`${n0(ai.label_verify.labels_today.unrecorded)}건`} text />}
         </Rows>
         <p className="small sub">
-          한 사람이 하루에 쓸 수 있는 횟수: 사진 분석 {ai.limits_per_user.analyze} · 목표 추천 {ai.limits_per_user.coach_target} · 끼니 피드백 {ai.limits_per_user.coach_meal} · 운동 정리 {ai.limits_per_user.coach_workout}
+          한 사람이 하루에 쓸 수 있는 횟수: 사진 분석 {ai.limits_per_user.analyze} · 목표 추천 {ai.limits_per_user.coach_target} · 끼니 피드백 {ai.limits_per_user.coach_meal} · 운동 정리 {ai.limits_per_user.coach_workout} · 가계부 사진 {ai.limits_per_user.money_scan}
         </p>
         {ai.top_users_today.length > 0 && (
           <p className="small">오늘 많이 쓴 계정: {ai.top_users_today.map((u) => `${u.email} ${n0(u.requests)}회`).join(' · ')}</p>

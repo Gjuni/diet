@@ -274,7 +274,7 @@ describe('사진 전용 모델: 하루 한도가 적은 모델을 사진에만 �
       message: 'quota', status: 'RESOURCE_EXHAUSTED',
       details: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] }],
     });
-  const setup = (answer: (model: string, init: RequestInit) => Response | Promise<Response>, over: Partial<typeof tuning> = {}) => {
+  const setup = (answer: (model: string, init: RequestInit) => Response | Promise<Response>, over: Partial<typeof tuning> & { preferFirstMs?: number; retryFirstRoomMs?: number } = {}) => {
     const asked: string[] = [];
     const deps = {
       pool: new GeminiKeyPool(KEYS), photoRoutes: [{ model: 'photo-a', pool: new GeminiKeyPool(KEYS) }], tuning: { ...tuning, ...over },
@@ -306,10 +306,60 @@ describe('사진 전용 모델: 하루 한도가 적은 모델을 사진에만 �
     expect(asked[0]).not.toBe('photo-a');
   });
 
-  it('사진 전용 모델이 답하지 않으면 정해 둔 시간 뒤 기본 모델에도 함께 물어 먼저 온 답을 쓴다', async () => {
-    const { asked, deps } = setup((m, init) => (m === 'photo-a' ? new Promise<Response>((_r, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))) : good(init)), { hedgeAfterMs: 30 });
+  it('사진 전용 모델이 답하지 않으면 정해 둔 시간 뒤 기본 모델에도 함께 묻고, 끝내 답이 없으면 그 답을 쓴다', async () => {
+    const { asked, deps } = setup((m, init) => (m === 'photo-a' ? new Promise<Response>((_r, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))) : good(init)), { hedgeAfterMs: 30, preferFirstMs: 120 });
     const r = await generateJson({ ...REQ, photo: true }, deps);
     expect(r.model).not.toBe('photo-a');
     expect(asked).toHaveLength(2);
+  });
+
+  describe('예비 답을 들고 사진 전용 모델을 기다린다 (preferFirstMs)', () => {
+    const later = (ms: number, init: RequestInit) => sse(answerChunks({ ok: true }), init.signal, { firstDelayMs: ms });
+    const ask = (d: ReturnType<typeof setup>['deps']) => generateJson({ ...REQ, photo: true }, d);
+    const wait = { hedgeAfterMs: 20, stallTimeoutMs: 5_000, preferFirstMs: 400 };
+    it('기본 모델이 먼저 답해도, 정해 둔 시간 안에 오면 사진 전용 모델의 답을 쓴다', async () => {
+      const { asked, deps } = setup((m, init) => (m === 'photo-a' ? later(150, init) : good(init)), wait);
+      expect((await ask(deps)).model).toBe('photo-a');
+      expect(asked).toHaveLength(2);
+    });
+    it('그 시간이 지나면 들고 있던 답을 바로 쓴다', async () => {
+      const { asked, deps } = setup((m, init) => (m === 'photo-a' ? later(4_000, init) : good(init)), wait);
+      const t0 = Date.now();
+      expect((await ask(deps)).model).not.toBe('photo-a');
+      expect(Date.now() - t0).toBeLessThan(1_500);
+      expect(asked).toHaveLength(2);
+    });
+    it('혼잡(503)하면 예비 답을 준비시키면서 다른 키로 다시 물어, 그 시간 안에 오면 그 답을 쓴다', async () => {
+      let n = 0;
+      const { asked, deps } = setup((m, init) => (m !== 'photo-a' ? good(init) : ++n < 3 ? errorResponse(503, { message: 'busy', status: 'UNAVAILABLE' }) : later(60, init)), { ...wait, preferFirstMs: 2_000, retryFirstRoomMs: 500 });
+      expect((await ask(deps)).model).toBe('photo-a');
+      expect(asked.filter((m) => m === 'photo-a')).toHaveLength(3);
+      // 방금 붐볐어도 다음 사진은 다시 사진 전용 모델부터
+      asked.length = 0;
+      await ask(deps);
+      expect(asked[0]).toBe('photo-a');
+    });
+    it('예비 답이 준비되면 알리고, 재촉하면(hurry) 더 기다리지 않고 그 답을 쓴다', async () => {
+      const { asked, deps } = setup((m, init) => (m === 'photo-a' ? later(4_000, init) : good(init)), { ...wait, preferFirstMs: 3_000 });
+      const hurry = new AbortController();
+      let told = 0;
+      const t0 = Date.now();
+      const r = await generateJson({ ...REQ, photo: true }, { ...deps, hurry: hurry.signal, onSpare: () => { told += 1; setTimeout(() => hurry.abort(), 50); } });
+      expect(r.model).not.toBe('photo-a');
+      expect(told).toBe(1);
+      expect(Date.now() - t0).toBeLessThan(1_000);
+      expect(asked).toHaveLength(2);
+    });
+    it('남은 시간이 짧으면 다시 묻지 않고 들고 있던 답으로 끝낸다', async () => {
+      const { asked, deps } = setup(async (m, init) => {
+        if (m !== 'photo-a') return good(init);
+        await new Promise((r) => setTimeout(r, 120));
+        return errorResponse(503, { message: 'busy', status: 'UNAVAILABLE' });
+      }, { ...wait, preferFirstMs: 3_000 });
+      const t0 = Date.now();
+      expect((await ask(deps)).model).not.toBe('photo-a');
+      expect(Date.now() - t0).toBeLessThan(1_000);
+      expect(asked).toHaveLength(2);
+    });
   });
 });

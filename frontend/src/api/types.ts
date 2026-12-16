@@ -262,6 +262,8 @@ export interface AnalysisJob {
   status: JobStatus;
   queue_position: number | null;
   result: { is_food: boolean; items: AnalyzedItem[]; model: string } | null;
+  /** 먼저 나온 결과가 있다: 더 정확한 모델을 기다리지 않고 바로 볼 수 있다 */
+  skippable?: boolean;
   /** needs_closeup 일 때: 몇 번째 사진(0 부터)의 어느 영역([왼쪽, 위, 오른쪽, 아래], 0~1)을 잘라 올릴지 */
   closeup: { image: number; bbox: [number, number, number, number] } | null;
   error: { code: string; message: string; manual_entry_suggested: true } | null;
@@ -353,6 +355,34 @@ export interface MoneyRecord {
   /** 이 기록을 만든 고정 지출 (직접 적은 기록은 null) */
   fixed_id: number | null;
   category: { id: number; name: string; color: string | null; deleted: boolean };
+}
+
+/** 사진에서 읽은 한 줄 (저장하기 전의 초안) */
+export interface ScanRow {
+  type: MoneyKind | 'fixed';
+  amount: number | null;
+  /** 금액이 확인됐다. false 면 사용자가 확인해야 저장된다 */
+  sure: boolean;
+  other: number | null;
+  title: string | null;
+  memo: string | null;
+  date: string | null;
+  time: string | null;
+  day: number | null;
+  date_unsure: boolean;
+  category_id: number | null;
+  skip: 'canceled' | 'duplicate' | null;
+  /** 금액 글자의 자리 [왼쪽, 위, 오른쪽, 아래] 0~1 */
+  box: [number, number, number, number] | null;
+}
+
+export interface MoneyScan {
+  id: string;
+  /** checking: 먼저 읽은 결과를 미리 보여 주는 중 (금액을 확인하고 있다) */
+  status: 'reading' | 'checking' | 'done' | 'failed';
+  kind: 'receipt' | 'statement' | 'fixed_memo' | 'none' | null;
+  rows: ScanRow[];
+  error: { code: string; message: string } | null;
 }
 
 export interface MoneyTotals {

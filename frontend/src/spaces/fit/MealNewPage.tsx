@@ -298,6 +298,13 @@ export function MealNewPage() {
     backToChoose();
   };
 
+  /** 먼저 나온 결과를 바로 본다 (기다리던 요청이 곧 그 결과로 끝난다) */
+  const skipWait = () => {
+    if (!job) return;
+    setJob({ ...job, skippable: false });
+    void api(`/meals/analyze/${job.id}/skip`, { method: 'POST' }).catch(() => undefined);
+  };
+
   const save = async () => {
     setTried(true);
     setSaveError(null);
@@ -438,16 +445,23 @@ export function MealNewPage() {
                       ? `분석을 기다리는 중 (${job.queue_position}번째)`
                       : verifying
                         ? '숫자를 한 번 더 확인하는 중'
-                        : slow
-                          ? '조금 더 걸리고 있어요'
-                          : '사진을 분석하는 중'}
+                        : job?.skippable
+                          ? '더 정확한 결과를 기다리는 중'
+                          : slow
+                            ? '조금 더 걸리고 있어요'
+                            : '사진을 분석하는 중'}
                   </strong>
                 </div>
                 <Button size="sm" onClick={cancelAnalysis}>
                   취소
                 </Button>
               </div>
-              <p className="small sub">사진은 분석하려고 외부 AI(Google, Meta)에 보내고, 서버에는 저장하지 않아요.</p>
+              {job?.skippable && (
+                <Button variant="primary" block onClick={skipWait}>
+                  바로 보기
+                </Button>
+              )}
+              <p className="small sub">사진은 분석하려고 외부 AI(Google, NVIDIA)에 보내고, 서버에는 저장하지 않아요.</p>
             </div>
           ) : (
             <div className="stack">

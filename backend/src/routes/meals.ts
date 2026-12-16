@@ -204,6 +204,12 @@ mealsRouter.get('/analyze/:jobId', async (req, res) => {
   res.json({ job: await getAnalysisJobs().waitFor(userId, id, wait * 1000) });
 });
 
+/** POST /api/meals/analyze/:jobId/skip — 사진 전용 모델을 더 기다리지 않고 준비된 예비 답으로 끝낸다 (작업의 skippable 이 true 일 때) */
+mealsRouter.post('/analyze/:jobId/skip', async (req, res) => {
+  const { userId } = getAuth(req);
+  res.json({ job: await getAnalysisJobs().skipWait(userId, parseUuidParam(req.params.jobId)) });
+});
+
 /** DELETE /api/meals/analyze/:jobId — 분석 취소 (임시 이미지 즉시 파기) */
 mealsRouter.delete('/analyze/:jobId', async (req, res) => {
   const { userId } = getAuth(req);

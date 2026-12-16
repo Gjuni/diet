@@ -39,6 +39,150 @@
   font-weight: 500;
 }
 
+/* 금액을 치기 전: 사진에서 가져오기 ("지우기"와 같은 자리) */
+.amount__photo {
+  align-self: center;
+  flex: none;
+  display: flex;
+  gap: var(--space-2);
+  margin: -4px auto -4px 0;
+}
+
+.amount__photo button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: var(--font-small);
+  font-weight: 600;
+}
+
+/* 사진에서 읽은 내역 */
+.scan-doing {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.scan-doing .sub {
+  margin-left: auto;
+}
+
+.scan-photos img {
+  width: 100%;
+  max-height: 44dvh;
+  object-fit: contain;
+  border-radius: var(--radius-sm);
+  background: var(--color-sunken);
+}
+
+.scan-photos--many {
+  display: flex;
+  gap: var(--space-2);
+  overflow-x: auto;
+}
+
+.scan-photos--many img {
+  flex: none;
+  width: 44%;
+  max-height: 34dvh;
+}
+
+.scan-list .list-head {
+  padding: 0 0 var(--space-1);
+}
+
+.scan-list .list {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.scan-list .list-item {
+  padding-left: var(--space-3);
+  padding-right: var(--space-3);
+}
+
+.scan-list .list-item:disabled {
+  color: inherit;
+}
+
+.scan-list.is-checking .list-item__value {
+  animation: scan-checking 1.2s ease-in-out infinite alternate;
+}
+
+@keyframes scan-checking {
+  to {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scan-list.is-checking .list-item__value {
+    animation: none;
+  }
+}
+
+.scan {
+  scroll-margin: var(--space-4);
+}
+
+.scan__head {
+  display: flex;
+  align-items: center;
+}
+
+.scan__head > .list-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.scan__tag {
+  min-height: 20px;
+  font-size: 12px;
+}
+
+.scan.is-out .list-item > * {
+  opacity: 0.55;
+}
+
+.scan.is-open {
+  background: var(--color-accent-weak);
+}
+
+.scan__ask,
+.scan__edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 0 var(--space-3) var(--space-3);
+}
+
+.scan__ask {
+  gap: var(--space-2);
+}
+
+.scan__strip {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-sunken);
+}
+
+.scan__strip img {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: none;
+}
+
 /* 카테고리 고르기: 5칸씩 맞춘 표 (옆으로 밀지 않는다) */
 .cat-grid {
   display: grid;

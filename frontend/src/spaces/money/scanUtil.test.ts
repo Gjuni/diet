@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest';
+import type { MoneyCategory, ScanRow } from '../../api/types';
+import { tallSlices } from '../../lib/image';
+import { batchOf, draftsOf, dropRepeated, inheritDates, problemOf, stripView, sumsOf, typedAmount, withType } from './scanUtil';
+
+const D = { today: '2026-12-16', now: '15:30' };
+const row = (over: Partial<ScanRow> = {}): ScanRow => ({ type: 'expense', amount: 5600, sure: true, other: null, title: '스타벅스', memo: '스타벅스 · 라떼', date: '2026-12-15', time: '12:10', day: null, date_unsure: false, category_id: 3, skip: null, box: null, ...over });
+const cat = (id: number, kind: 'income' | 'expense', is_fixed = false): MoneyCategory => ({ id, kind, name: `c${id}`, color: null, sort_order: id, is_fixed });
+
+describe('사진에서 읽은 줄 → 초안', () => {
+  it('사진에 날짜가 없으면 달력에서 고른 날 → 없으면 오늘, 시각이 없으면 오늘은 지금·다른 날은 정오', () => {
+    const at = (r: Partial<ScanRow>, date?: string) => draftsOf([row(r)], 0, { ...D, date }).map((d) => [d.date, d.time])[0];
+    expect(at({})).toEqual(['2026-12-15', '12:10']);
+    expect(at({ date: null, time: null })).toEqual(['2026-12-16', '15:30']);
+    expect(at({ date: null, time: null }, '2026-12-10')).toEqual(['2026-12-10', '12:00']);
+    expect(at({ time: null })).toEqual(['2026-12-15', '12:00']);
+  });
+  it('금액을 읽지 못한 줄은 확인된 것으로 보지 않는다', () => expect(draftsOf([row({ amount: null })], 0, D)[0]).toMatchObject({ amount: 0, sure: false }));
+});
+
+describe('저장할 수 있는지', () => {
+  const [d] = draftsOf([row()], 0, D);
+  it('확인되지 않은 금액은 저장하지 않는다. 뺀 줄은 보지 않는다', () => {
+    expect(problemOf(d!, D.today)).toBeNull();
+    expect(problemOf({ ...d!, sure: false }, D.today)).toBe('금액을 확인해 주세요.');
+    expect(problemOf({ ...d!, sure: false, out: 'removed' }, D.today)).toBeNull();
+    expect(problemOf({ ...d!, amount: 0 }, D.today)).toBe('금액을 입력해 주세요.');
+    expect(problemOf({ ...d!, categoryId: null }, D.today)).toBe('카테고리를 골라 주세요.');
+    expect(problemOf({ ...d!, date: '2026-12-17' }, D.today)).toMatch('오늘까지');
+  });
+  it('고정 지출은 지출명과 매달 며칠인지가 있어야 한다', () => {
+    const [f] = draftsOf([row({ type: 'fixed', title: '관리비', day: null, category_id: null })], 0, D);
+    expect(problemOf(f!, D.today)).toBe('매달 며칠인지 골라 주세요.');
+    expect(problemOf({ ...f!, day: 25 }, D.today)).toBeNull();
+    expect(problemOf({ ...f!, day: 25, name: ' ' }, D.today)).toBe('지출명을 입력해 주세요.');
+  });
+});
+
+describe('날짜 제목이 화면 밖에 있는 줄', () => {
+  const at = (time: string, amount: number, date: string | null, title = '가게') => row({ time, amount, date, title });
+  const a = draftsOf([at('21:00', 1000, '2026-12-14'), at('18:00', 2000, '2026-12-14'), at('12:00', 3000, '2026-12-14')], 0, D);
+  const b = draftsOf([at('12:00', 3000, null), at('09:00', 4000, null), at('22:00', 5000, '2026-12-13')], 1, D);
+  it('날짜를 모르면 "날짜 확인"이 붙는다. 달력에서 고른 날에 적는 중이면 그 날이다', () => {
+    expect(b.map((d) => d.dateUnsure)).toEqual([true, true, false]);
+    expect(draftsOf([row({ date: null })], 0, { ...D, date: '2026-12-10' })[0]!.dateUnsure).toBe(false);
+  });
+  it('앞 화면과 겹치는 줄이 있으면 첫 제목이 나오기 전의 줄은 모두 그 날짜다 → 겹친 줄은 빠진다', () => {
+    const r = inheritDates([a, b], [0, 1]);
+    expect(r[1]!.map((d) => [d.date, d.dateUnsure])).toEqual([['2026-12-14', false], ['2026-12-14', false], ['2026-12-13', false]]);
+    expect(dropRepeated(r.flat()).map((d) => d.out)).toEqual([null, null, null, 'repeated', null, null]);
+    // 아래쪽 화면을 먼저 골랐어도 같다
+    expect(inheritDates([b, a], [0, 1])[0]!.map((d) => d.date)).toEqual(['2026-12-14', '2026-12-14', '2026-12-13']);
+  });
+  it('겹치는 줄이 없으면 같은 사진을 나눈 조각일 때만 앞의 날짜를 잇는다', () => {
+    const c = draftsOf([at('07:00', 7000, null)], 1, D);
+    expect(inheritDates([a, c], [0, 0])[1]![0]).toMatchObject({ date: '2026-12-14', dateUnsure: false });
+    expect(inheritDates([a, c], [0, 1])[1]![0]).toMatchObject({ date: D.today, dateUnsure: true });
+  });
+});
+
+describe('겹친 줄', () => {
+  it('다른 사진에 같은 거래가 또 있으면 뒤의 것을 뺀다. 같은 사진 안의 같은 줄은 그대로 둔다', () => {
+    const a = draftsOf([row(), row(), row({ amount: 100 })], 0, D);
+    const b = draftsOf([row(), row({ amount: 100, time: '09:00' })], 1, D);
+    expect(dropRepeated([...a, ...b]).map((d) => d.out)).toEqual([null, null, null, 'repeated', null]);
+    // 이름을 조금 다르게 읽었거나, 한쪽이 날짜 제목을 잘못 이었어도 같은 거래다. 시각이 적혀 있지 않으면 날짜까지 같아야 한다
+    const t = (over: Partial<ScanRow>) => dropRepeated([...draftsOf([row({ title: '카카오T', ...over })], 0, D), ...draftsOf([row({ title: '카카오', ...over, date: '2026-12-14' })], 1, D)])[1]!.out;
+    expect([t({}), t({ time: null }), t({ date: '2026-12-11' })]).toEqual(['repeated', null, null]);
+    // 앞 사진에 두 번 있던 거래가 뒤 사진에도 두 번 있으면 둘 다 겹친 것이다
+    expect(dropRepeated([...a, ...draftsOf([row(), row()], 1, D)]).map((d) => d.out)).toEqual([null, null, null, 'repeated', 'repeated']);
+  });
+});
+
+describe('고치고 저장하기', () => {
+  const cats = [cat(1, 'income'), cat(3, 'expense'), cat(9, 'expense', true)];
+  it('종류를 바꾸면 그 종류에 없는 카테고리는 비우고, 이름과 날짜는 옮겨 간다', () => {
+    const [d] = draftsOf([row()], 0, D);
+    expect(withType(d!, 'income', cats)).toMatchObject({ type: 'income', categoryId: null });
+    expect(withType(withType(d!, 'income', cats), 'expense', cats).categoryId).toBeNull();
+    expect(withType(d!, 'fixed', cats)).toMatchObject({ type: 'fixed', name: '스타벅스', day: 15 });
+  });
+  it('뺀 줄은 보내지 않고, 고정 지출은 따로 보낸다', () => {
+    const list = draftsOf([row(), row({ skip: 'duplicate' }), row({ type: 'income', amount: 35000, category_id: 1, memo: ' ' }), row({ type: 'fixed', title: '월세', amount: 550000, day: 5 })], 0, D);
+    expect(batchOf(list, 'b')).toEqual({
+      batch_id: 'b',
+      records: [
+        { kind: 'expense', category_id: 3, amount: 5600, memo: '스타벅스 · 라떼', occurred_at: '2026-12-15T12:10:00+09:00' },
+        { kind: 'income', category_id: 1, amount: 35000, memo: null, occurred_at: '2026-12-15T12:10:00+09:00' },
+      ],
+      fixed: [{ name: '월세', amount: 550000, day: 5 }],
+    });
+    expect(sumsOf(list)).toEqual({ count: 3, income: 35000, expense: 555600 });
+  });
+  it('금액 칸은 숫자만 받고, 너무 크면 바꾸지 않는다', () => {
+    expect([typedAmount('12,500원', 0), typedAmount('', 5), typedAmount('9999999999999', 7)]).toEqual([12500, 0, 7]);
+  });
+});
+
+describe('사진', () => {
+  it('금액 자리가 칸 안에 들어오고, 사진 밖으로 나가지 않는다', () => {
+    const photo = { width: 1170, height: 2360 };
+    const v = stripView([0.77, 0.21, 0.95, 0.23], photo, { width: 330, height: 44 });
+    expect(v.left).toBeGreaterThanOrEqual(0);
+    expect(v.left + 330).toBeLessThanOrEqual(v.width + 0.01);
+    expect(0.77 * v.width).toBeGreaterThanOrEqual(v.left);
+    expect(0.95 * v.width).toBeLessThanOrEqual(v.left + 330);
+    expect(0.21 * v.height).toBeGreaterThanOrEqual(v.top);
+    expect(0.23 * v.height).toBeLessThanOrEqual(v.top + 44);
+    expect(stripView([0.01, 0, 0.1, 0.02], photo, { width: 330, height: 44 })).toMatchObject({ left: 0, top: 0 });
+  });
+  it('이어 붙인 긴 화면 캡처만 나누고, 조각끼리 겹치며 빠진 곳이 없다', () => {
+    expect(tallSlices(1170, 2532)).toEqual([[0, 2532]]);
+    const s = tallSlices(1170, 9000);
+    expect(s[0]![0]).toBe(0);
+    expect(s.at(-1)![1]).toBe(9000);
+    for (let i = 1; i < s.length; i++) expect(s[i - 1]![1] - s[i]![0]).toBeGreaterThanOrEqual(340);
+    for (const [a, b] of s) expect(b - a).toBeLessThanOrEqual(1170 * 2 + 1);
+  });
+});

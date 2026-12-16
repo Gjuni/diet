@@ -144,10 +144,18 @@ export const config = {
     model: str('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
     thinkingLevel: str('GEMINI_THINKING_LEVEL', 'low'),
     /**
-     * 사진을 보는 요청에만 먼저 쓰는 모델. Lite 보다 이름·개수를 잘 맞히지만 무료 한도가 프로젝트당 하루 20번이다
-     * → 글자만 보내는 요청(자료 맞추기)과 코치에는 쓰지 않는다. 한도가 찼거나 5초 안에 답이 없으면 기본 모델이 이어받는다. off 면 쓰지 않는다.
+     * 음식 사진을 보는 요청에만 먼저 쓰는 모델. Lite 보다 이름을 잘 맞히지만 무료 한도가 키(프로젝트) 하나에 하루 20번이다
+     * → 글자만 보내는 요청(자료 맞추기)과 코치에는 쓰지 않는다. 모든 키의 한도가 찼거나 혼잡(503)하면 기본 모델(Lite)이 이어받는다. off 면 쓰지 않는다.
      */
-    photoModel: str('GEMINI_PHOTO_MODEL', 'gemini-3.5-flash'),
+    photoModel: str('GEMINI_PHOTO_MODEL', 'gemini-3.8-flash'),
+    /** 음식 사진을 보는 요청의 추론 수준 (모든 모델). 글자만 보내는 짧은 요청은 위의 thinkingLevel 을 쓴다 */
+    photoThinkingLevel: str('GEMINI_PHOTO_THINKING_LEVEL', 'medium'),
+    /**
+     * 사진 전용 모델의 답을 기다리는 시간. 그동안 기본 모델도 예비로 답을 준비해 둔다(hedgeAfterMs 뒤에 시작).
+     * 이 안에 오면 사진 전용 모델의 답을 쓰고, 지나면 준비해 둔 답을 바로 쓴다. 사용자는 준비된 답을 "바로 보기"로 먼저 볼 수도 있다.
+     * (2026-12-16 측정, 3.8-flash medium: 16번 중 5번이 16~27초에 답했다. 나머지는 503 이거나 40초가 넘었다)
+     */
+    photoWaitMs: int('GEMINI_PHOTO_WAIT_MS', 22_000),
     /**
      * 사진 분석의 대체 모델 (쉼표 구분, 앞에서부터). 기본 모델이 "사용자가 몰려 있다"(503)고 하거나 느리면 같은 요청을 이 모델로 보낸다.
      * 무료 한도는 모델마다 따로라서 기본 모델의 한도를 쓰지 않는다. (2026-12-16 측정: 3.5-flash-lite 는 12번 중 2번이 503)
@@ -163,7 +171,7 @@ export const config = {
      */
     temperature: unitFloat('GEMINI_TEMPERATURE', 0),
     /** 사진 분석 1건의 전체 제한 시간 (failover/hedging 포함) */
-    timeoutMs: int('GEMINI_TIMEOUT_MS', 30_000),
+    timeoutMs: int('GEMINI_TIMEOUT_MS', 45_000),
     /** 주간 조정(배치) 1명당 제한 시간 */
     batchTimeoutMs: int('GEMINI_BATCH_TIMEOUT_MS', 90_000),
     apiBase: str('GEMINI_API_BASE', 'https://generativelanguage.googleapis.com/v1beta'),
@@ -229,6 +237,27 @@ export const config = {
       /** 사용자당 하루 운동 정리 횟수 (넘으면 공식으로 계산한 값만 쓴다) */
       workoutSummaryDailyLimit: int('COACH_WORKOUT_SUMMARY_DAILY_LIMIT', 10),
     },
+
+    /**
+     * 가계부 사진 읽기 (영수증, 통장·카드 내역, 고정 지출 메모). 가계부 전용 키를 쓴다 — 음식 분석·코치와 한도를 나누지 않는다.
+     * 키가 없으면 이 기능만 꺼진다 (다른 키를 빌려 쓰지 않는다). 온도는 코드에서 0 으로 고정한다.
+     */
+    money: {
+      apiKeys: splitKeys(str('GEMINI_MONEY_API_KEYS')),
+      /** 금액을 읽는 모델 */
+      model: str('GEMINI_MONEY_MODEL', 'gemini-3.5-flash'),
+      /**
+       * 같은 사진을 따로 읽어 금액을 맞춰 보는 모델 (쉼표 구분, 앞에서부터. 한도는 모델마다 따로다).
+       * 기본 모델이 붐비거나 하루 한도(무료 키 하나에 20번)를 다 썼으면 이 모델 둘이 서로 맞춰 본다.
+       */
+      checkModels: splitKeys(str('GEMINI_MONEY_CHECK_MODELS', 'gemini-3.5-flash-lite,gemini-3.1-flash-lite')),
+      thinkingLevel: str('GEMINI_MONEY_THINKING_LEVEL', 'medium'),
+      maxOutputTokens: int('GEMINI_MONEY_MAX_OUTPUT_TOKENS', 16_384),
+      /** 사진 1장의 전체 제한 시간 */
+      timeoutMs: int('GEMINI_MONEY_TIMEOUT_MS', 60_000),
+      /** 사용자당 하루에 읽을 수 있는 사진 수 */
+      dailyLimit: int('MONEY_SCAN_DAILY_LIMIT', 30),
+    },
   },
   analyzeDailyLimit: int('ANALYZE_DAILY_LIMIT', 50),
   /**
@@ -247,10 +276,10 @@ export const config = {
   verify: {
     /** OpenRouter 키 (쉼표 구분. 하루 한도를 다 쓴 키는 다음 날까지 건너뛴다) */
     apiKeys: splitKeys([str('OPENROUTER_API_KEYS'), str('OPENROUTER_API_KEY')].join(',')),
-    /** auto = 쓸 수 있으면 검증 모델로 대조하고 못 쓰게 되면 Gemini 만으로 / muse = 항상 검증 모델 / gemini_only = 검증 모델을 부르지 않는다 */
-    mode: str('VERIFY_MODE', 'auto') as 'auto' | 'muse' | 'gemini_only',
+    /** auto = 쓸 수 있으면 검증 모델로 대조하고 못 쓰게 되면 Gemini 만으로 / model = 항상 검증 모델 (예전 이름 muse 도 받는다) / gemini_only = 검증 모델을 부르지 않는다 */
+    mode: str('VERIFY_MODE', 'auto').replace(/^muse$/, 'model') as 'auto' | 'model' | 'gemini_only',
     /** 검증 모델. 요금이 붙지 않게 ":free" 로 끝나는 모델만 받는다 (아니면 검증 모델을 쓰지 않는다) */
-    model: str('VERIFY_MODEL', 'meta/muse-ember-1.1:free'),
+    model: str('VERIFY_MODEL', 'nvidia/nemotron-3.5-super-vl:free'),
     /** 검증 요청 1건의 제한 시간 */
     timeoutMs: int('VERIFY_TIMEOUT_MS', 8_000),
     /** Gemini 의 남은 하루 예산이 이 비율 이상일 때만 다시 읽기(추가 호출)를 한다. 새 사진의 1차 분석이 항상 먼저다 */
