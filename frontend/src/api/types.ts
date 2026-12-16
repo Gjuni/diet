@@ -330,6 +330,8 @@ export interface MoneyCategory {
   sort_order: number;
   /** "고정 지출" 카테고리 (지울 수 없다) */
   is_fixed: boolean;
+  /** 최근 90일 동안 이 카테고리로 적은 기록 수 */
+  uses: number;
 }
 
 /** 고정 지출 항목: 매달 day 일에 amount 원 */

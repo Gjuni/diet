@@ -2,12 +2,12 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../api/client';
 import type { FixedExpense, MoneyKind, MoneyRecord } from '../../api/types';
-import { appendDigits, BottomSheet, Button, Chips, ConfirmButton, dropLastDigit, Field, NumberPad, SegmentedControl, SwipeToDelete, useToast } from '../../design';
-import { useTheme } from '../../design/theme';
+import { appendDigits, BottomSheet, Button, ConfirmButton, dropLastDigit, Field, NumberPad, SegmentedControl, SwipeToDelete, useToast } from '../../design';
 import { formatDateKo, isValidTime, kstIso } from '../../lib/date';
 import { useServerTime } from '../../time/ServerTime';
 import { FixedExpenseRow, useFixedExpenses, useRemoveFixed } from './FixedExpenses';
-import { categoryColor, KIND_LABEL, readLastCategory, rememberLastCategory } from './moneyUtil';
+import { CategoryGrid } from './CategoryGrid';
+import { KIND_LABEL, readLastCategory, rememberLastCategory } from './moneyUtil';
 import { useMoney } from './MoneyLayout';
 
 const MAX_AMOUNT = 100_000_000_000;
@@ -46,7 +46,6 @@ export function RecordSheet({
 }) {
   const { categories, categoriesReady, changed } = useMoney();
   const { today, nowKst } = useServerTime();
-  const { resolved } = useTheme();
   const toast = useToast();
 
   const opened = fixed && fixed !== 'new' ? fixed : null;
@@ -231,17 +230,13 @@ export function RecordSheet({
               </Link>
             </p>
           ) : (
-            <Chips
+            <CategoryGrid
+              key={kind}
               label={`${KIND_LABEL[kind]} 카테고리`}
-              scroll
-              value={categoryId === null ? null : String(categoryId)}
-              onChange={(v) => setPicked((p) => ({ ...p, [kind]: Number(v) }))}
-              options={options.map((c) => ({ value: String(c.id), label: c.name, dot: categoryColor(c.color, resolved) }))}
-              trailing={
-                <Link to="/money/settings" className="chip chip--link" onClick={onClose}>
-                  편집
-                </Link>
-              }
+              options={options}
+              value={categoryId}
+              onChange={(id) => setPicked((p) => ({ ...p, [kind]: id }))}
+              onEdit={onClose}
             />
           )}
 

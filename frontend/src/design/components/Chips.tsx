@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { useRovingRadio, type Option } from './SegmentedControl';
 
-/** 여러 개 중 하나를 고르는 칩 묶음 (카테고리 등). 색 점은 dot 으로 넘긴다. */
+/** 여러 개 중 하나를 고르는 칩 묶음 (부위, 유산소 종류 등) */
 export function Chips<T extends string>({
   options,
   value,
@@ -10,7 +10,7 @@ export function Chips<T extends string>({
   scroll,
   trailing,
 }: {
-  options: Array<Option<T> & { dot?: string | null }>;
+  options: Array<Option<T>>;
   value: T | null;
   onChange: (v: T) => void;
   label: string;
@@ -35,7 +35,6 @@ export function Chips<T extends string>({
           tabIndex={o.value === tabStop ? 0 : -1}
           onClick={() => onChange(o.value)}
         >
-          {o.dot !== undefined && <span className="dot" style={o.dot ? { ['--dot' as string]: o.dot } : undefined} aria-hidden="true" />}
           {o.label}
         </button>
       ))}

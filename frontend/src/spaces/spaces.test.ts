@@ -3,7 +3,7 @@ import { onAxis, weightAxis } from './fit/weightAxis';
 import type { WorkoutSession } from '../api/types';
 import { clockText } from './fit/WorkoutTimer';
 import { choseong, findExerciseByName, matchScore, sessionLine, setGroups, setText, suggestExercises } from './fit/workoutUtil';
-import { CATEGORY_PALETTE, categoryColor, dayListScroll } from './money/moneyUtil';
+import { CATEGORY_PALETTE, categoryColor, contrast, dayListScroll, MAX_MY_COLORS, myColors, pickColor, visibleCategories } from './money/moneyUtil';
 
 describe('카테고리 색', () => {
   it('어두운 테마에서는 같은 색상의 어두운 바탕용 단계로 바뀐다', () => {
@@ -13,9 +13,66 @@ describe('카테고리 색', () => {
       expect(categoryColor(c.toLowerCase(), 'dark')).toBe(categoryColor(c, 'dark'));
     }
   });
-  it('팔레트 밖의 색은 그대로, 색이 없으면 중립색', () => {
-    expect(categoryColor('#123ABC', 'dark')).toBe('#123ABC');
+  it('직접 고른 색은 보이는 한 그대로, 색이 없으면 중립색', () => {
+    expect(categoryColor('#123ABC', 'light')).toBe('#123ABC');
+    expect(categoryColor('#FFC9D6', 'light')).toBe('#FFC9D6'); // 파스텔
+    expect(categoryColor('#5AA9E6', 'dark')).toBe('#5AA9E6');
     expect(categoryColor(null, 'light')).toBe('var(--chart-other)');
+  });
+  it('바탕에 묻히는 색만 보일 만큼 밝기를 옮긴다 (흰색은 밝은 화면에서, 남색·검정은 어두운 화면에서)', () => {
+    for (const c of ['#FFFFFF', '#FFFDE7', '#F3EEE4']) {
+      expect(contrast(categoryColor(c, 'light'), '#FDFBF6')).toBeGreaterThanOrEqual(1.3);
+      expect(categoryColor(c, 'dark')).toBe(c);
+    }
+    for (const c of ['#000000', '#101A4A', '#1B1E22']) {
+      expect(contrast(categoryColor(c, 'dark'), '#1B1E22')).toBeGreaterThanOrEqual(2.2);
+      expect(categoryColor(c, 'light')).toBe(c);
+    }
+  });
+});
+
+describe('직접 추가한 카테고리 색', () => {
+  it('카테고리에 쓰는 색과 이 기기에서 추가한 색을 겹치지 않게 보여 준다. 기본 6색은 빼고', () => {
+    expect(myColors(['#F47230', '#5aa9e6', null, '#5AA9E6'], null, ['#AA66CC', '#5AA9E6', '#00B894'])).toEqual(['#5AA9E6', '#AA66CC']);
+  });
+  it('자리가 모자라면 쓰지 않는 오래된 색부터 뺀다. 쓰고 있는 색과 지금 색은 남는다', () => {
+    const saved = Array.from({ length: MAX_MY_COLORS }, (_, i) => `#0000${(16 + i).toString(16).toUpperCase()}`);
+    const list = myColors(['#ABCDEF', '#FEDCBA'], '#FEDCBA', saved);
+    expect(list).toHaveLength(MAX_MY_COLORS);
+    expect(list.slice(0, 2)).toEqual(['#ABCDEF', '#FEDCBA']);
+    expect(list).not.toContain(saved[0]);
+    expect(list).toContain(saved.at(-1));
+  });
+  it('색을 움직이는 동안에는 새 칸 하나만 바뀌고, 다시 열면 칸이 하나 더 생긴다', () => {
+    let s = pickColor(['#AA66CC'], null, '#111111');
+    s = pickColor(s.list, s.live, '#222222');
+    s = pickColor(s.list, s.live, '#333333');
+    expect(s.list).toEqual(['#AA66CC', '#333333']);
+    expect(pickColor(s.list, null, '#444444').list).toEqual(['#AA66CC', '#333333', '#444444']);
+  });
+  it('이미 있는 색을 지나가거나 골라도 원래 칸은 사라지지 않는다', () => {
+    let s = pickColor(['#AA66CC'], null, '#111111');
+    s = pickColor(s.list, s.live, '#AA66CC');
+    expect(s).toEqual({ list: ['#AA66CC'], live: null });
+    s = pickColor(s.list, s.live, '#222222');
+    expect(s.list).toEqual(['#AA66CC', '#222222']);
+    expect(pickColor(s.list, s.live, '#F47230').list).toEqual(['#AA66CC']);
+  });
+});
+
+describe('카테고리가 많을 때 접어서 보여 주는 것', () => {
+  const list = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, uses: [0, 9, 0, 3, 0, 1, 0, 7, 0, 0, 5, 2][i] }));
+  const ids = (selected: number | null, max: number) => visibleCategories(list, selected, max).map((c) => c.id);
+  it('자주 쓰는 것을 고르되 원래 순서대로 보여 준다', () => {
+    expect(ids(null, 5)).toEqual([2, 4, 8, 11, 12]);
+  });
+  it('쓴 적이 없으면 앞에서부터 채운다. 다 들어가면 모두 보인다', () => {
+    expect(visibleCategories(list.map((c) => ({ id: c.id })), null, 3).map((c) => c.id)).toEqual([1, 2, 3]);
+    expect(ids(null, 12)).toHaveLength(12);
+  });
+  it('지금 고른 것은 자주 쓰지 않아도 보인다', () => {
+    expect(ids(9, 5)).toEqual([2, 4, 8, 9, 11]);
+    expect(ids(4, 5)).toEqual([2, 4, 8, 11, 12]);
   });
 });
 

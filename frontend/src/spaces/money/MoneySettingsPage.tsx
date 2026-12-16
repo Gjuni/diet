@@ -5,7 +5,8 @@ import type { MoneyCategory, MoneyKind } from '../../api/types';
 import { BottomSheet, Button, Card, ConfirmButton, EmptyState, Field, IconChevronLeft, IconChevronRight, IconPlus, Loading, SegmentedControl, useToast } from '../../design';
 import { useTheme } from '../../design/theme';
 import { FixedExpenseList } from './FixedExpenses';
-import { CATEGORY_PALETTE, categoryColor, KIND_LABEL } from './moneyUtil';
+import { ColorSwatches } from './ColorSwatches';
+import { categoryColor, KIND_LABEL } from './moneyUtil';
 import { useMoney } from './MoneyLayout';
 
 type Editing = { mode: 'new'; kind: MoneyKind } | { mode: 'edit'; category: MoneyCategory } | null;
@@ -79,8 +80,7 @@ export function MoneySettingsPage() {
 }
 
 function CategorySheet({ editing, onClose }: { editing: NonNullable<Editing>; onClose: () => void }) {
-  const { reloadCategories, changed } = useMoney();
-  const { resolved } = useTheme();
+  const { categories, reloadCategories, changed } = useMoney();
   const toast = useToast();
   const current = editing.mode === 'edit' ? editing.category : null;
   const kind = current?.kind ?? (editing as { kind: MoneyKind }).kind;
@@ -130,20 +130,7 @@ function CategorySheet({ editing, onClose }: { editing: NonNullable<Editing>; on
         <span className="field__label" id="color-label">
           색 {current ? '' : '(고르지 않으면 자동으로 정해요)'}
         </span>
-        <div className="swatches" role="radiogroup" aria-labelledby="color-label">
-          {CATEGORY_PALETTE.map((c, i) => (
-            <button
-              key={c}
-              type="button"
-              role="radio"
-              className="swatch"
-              aria-checked={color === c}
-              aria-label={`색 ${i + 1}`}
-              style={{ ['--dot' as string]: categoryColor(c, resolved) }}
-              onClick={() => setColor(c)}
-            />
-          ))}
-        </div>
+        <ColorSwatches labelledBy="color-label" value={color} used={categories.map((c) => c.color)} onChange={setColor} />
       </div>
       {current && !current.is_fixed && (
         <>

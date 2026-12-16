@@ -78,6 +78,24 @@ describe('가계부 카테고리', () => {
   });
 });
 
+describe('카테고리마다 최근에 쓴 횟수', () => {
+  it('최근 90일의 본인 기록만 센다 (지출을 적을 때 자주 쓰는 것을 먼저 보여 준다)', async () => {
+    const a = app.as(alice);
+    const uses = async (u: TestUser) => Object.fromEntries((await app.as(u).get('/money/categories')).body.categories.filter((c: Category) => c.kind === 'expense').map((c: Category & { uses: number }) => [c.name, c.uses]));
+    const before = await uses(alice);
+    const ids: number[] = [];
+    for (const day of ['2026-11-20', '2026-11-01', '2026-08-01']) {
+      const r = await a.post('/money/records', { kind: 'expense', category_id: cat('교통비'), amount: 1500, occurred_at: kst(day, '09:00') });
+      ids.push(r.body.record.id);
+    }
+    const after = await uses(alice);
+    expect(after['교통비'] - before['교통비']).toBe(2); // 8월 1일은 90일이 넘었다
+    expect(after['식비']).toBe(before['식비']);
+    expect(Object.values(await uses(bob)).every((n) => n === 0)).toBe(true);
+    for (const id of ids) await a.del(`/money/records/${id}`);
+  });
+});
+
 describe('기록 쓰기: 검증', () => {
   it('미래 날짜는 403, 오늘 23:59 KST 는 허용', async () => {
     const a = app.as(alice);
