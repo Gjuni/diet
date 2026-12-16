@@ -509,6 +509,14 @@ export interface WorkoutDayResponse {
   burn: WorkoutBurn | null;
   /** 진행 중인 운동 (운동 시작을 누른 상태). 없으면 null */
   active_timer: { started_at: string; local_date: string } | null;
+  /** 종목 id → 그날 전에 든 가장 무거운 세트 (횟수만 적는 종목은 가장 많이 한 횟수) */
+  bests: Record<string, PreviousBest>;
+}
+
+export interface PreviousBest {
+  weight_kg: number | null;
+  reps: number;
+  date: string;
 }
 
 export interface WorkoutStatsResponse {

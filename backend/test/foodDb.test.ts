@@ -1,5 +1,6 @@
+import { dishKind, unbias } from '../src/services/dishBias.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fillFromFoodDb, runFoodAnalysis, validateFoodAnalysis, type AnalyzedItem } from '../src/services/foodAnalysis.js';
+import { fillFromFoodDb, plausibleMatch, runFoodAnalysis, validateFoodAnalysis, withFoodDb, type AnalyzedItem } from '../src/services/foodAnalysis.js';
 import { FoodDb, getFoodDb, nameKey, type FoodDbEntry } from '../src/services/foodDb.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
@@ -99,7 +100,7 @@ describe('사진 분석: 100g당 값을 자료에서 찾아 넣는다', () => {
     });
   });
 
-  it('이름이 같지 않으면 비슷한 후보 가운데 같은 음식을 AI 가 고른다. AI 는 번호만 답한다', async () => {
+  it('이름이 같지 않으면 비슷한 후보 가운데 같은 음식을 AI 가 고른다. 추정(est)이 없으면 있는 값만 쓴다', async () => {
     const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks({ picks: [{ i: 0, k: 0 }, { i: 1, k: null }, { i: 2, k: 9 }] }), init.signal));
     const run = usage();
     const out = await fillFromFoodDb([item('불고기'), item('붕어빵'), item('아이스 아메리카노', { category: '음료' })], DB, { pool: new GeminiKeyPool(['k1']), fetchImpl, tuning }, 10_000, run);
@@ -110,13 +111,14 @@ describe('사진 분석: 100g당 값을 자료에서 찾아 넣는다', () => {
     expect(out[1]).toMatchObject({ per_100g: { carbs: 33, protein: 6, fat: 4 }, db: null });
     expect(out[2]).toMatchObject({ per_100g: { carbs: 33, protein: 6, fat: 4 }, db: null });
 
-    // 보낸 것: 이름과 후보 이름뿐 (사진도, 영양값도 보내지 않는다)
+    // 보낸 것: 이름과 자료의 후보(100g당 값 포함)뿐. 사진도, 사진에서 추정한 값도 보내지 않는다 (따로 한 추정이어야 평균의 뜻이 있다)
     const body = JSON.parse(fetchImpl.mock.calls[0]![1].body as string);
     expect(body.systemInstruction.parts[0].text).toContain('식품 영양성분 자료의 이름');
     expect(body.generationConfig.temperature).toBe(0);
     const sent = JSON.parse(body.contents[0].parts[0].text);
-    expect(sent.items[0]).toEqual({ i: 0, name: '불고기', generic_name: null, category: '한식', note: null, need: 'same', candidates: [{ k: 0, name: '소불고기', group: '구이류' }, { k: 1, name: '오리불고기', group: '구이류' }] });
-    expect(JSON.stringify(sent)).not.toContain('kcal');
+    expect(sent.items[0]).toEqual({ i: 0, name: '불고기', generic_name: null, category: '한식', note: null, need: 'same', candidates: [expect.objectContaining({ k: 0, name: '소불고기', group: '구이류', measured: true, kcal: 170 }), expect.objectContaining({ k: 1, name: '오리불고기' })] });
+    expect(body.contents[0].parts).toHaveLength(1);
+    expect(Object.keys(sent.items[0])).toEqual(['i', 'name', 'generic_name', 'category', 'note', 'need', 'candidates']);
   });
 
   it('영양성분표에서 읽은 항목은 건드리지 않는다. 고르는 요청이 실패해도 분석 결과는 그대로 쓴다', async () => {
@@ -147,8 +149,10 @@ describe('사진 분석: 100g당 값을 자료에서 찾아 넣는다', () => {
     expect(run.errorCode).toBeNull();
     expect(run.attempts).toBe(2);
     expect(run.result!.items.map((it) => [it.name, it.db?.name, it.per_100g.kcal, it.nutrition?.kcal])).toEqual([
-      ['돌솥비빔밥', '돌솥 비빔밥', 101, 454.5],
-      ['불고기', '소불고기', 170, 255],
+      // 재료량으로 계산한 값(101)은 AI 의 추정(24.5·5.8·4.2 → 159)과 반씩 섞는다
+      ['돌솥비빔밥', '돌솥 비빔밥', 130, 585],
+      // 이름이 같지 않은 자료(170)는 AI 의 추정(6·18·10 → 186)과 반씩 섞는다
+      ['불고기', '소불고기', 178, 267],
     ]);
   });
 });
@@ -319,5 +323,97 @@ describe('열량만 적힌 줄의 탄·단·지: 자료 → 가장 가까운 음
       expect(Math.abs(formula(it.nutrition!) - want), it.name).toBeLessThanOrEqual(Math.max(1.5, want * 0.02));
       expect(it.nutrition!.kcal).toBe(rows[i]![1]);
     });
+  });
+});
+
+describe('자료를 그대로 믿지 않는다: 다른 음식에 맞춰지거나, 계산값이 낮은 것', () => {
+  const kit = entry('스테이크_간편조리세트_양갈비 스테이크', 151, 13.1, 9.5, 6.8, { origin: '외식(분석값)', serving_g: 555 });
+  const lamb = (over: Partial<AnalyzedItem> = {}) => {
+    const per = { carbs: 1, protein: 22, fat: 18 };
+    return item('양갈비구이', { per_100g: per, estimated_grams: 250, ai_raw: { name: '양갈비구이', per_100g: per }, ...over });
+  };
+
+  it('"비슷한 이름"이어도 열량의 구성이 사진의 음식과 다르면 쓰지 않는다 (양갈비구이에 탄수화물 46g 이 나오던 것)', () => {
+    expect(plausibleMatch({ carbs: 1, protein: 22, fat: 18 }, kit, false)).toBe(false);
+    const kept = withFoodDb(lamb(), kit, 'similar');
+    expect(kept.db).toBeNull();
+    expect(kept.per_100g).toEqual({ carbs: 1, protein: 22, fat: 18 });
+    // 같은 종류의 고기구이면 쓴다
+    const beef = entry('갈비구이_소고기', 241, 1.6, 25.9, 14.6, { origin: '가정식(분석값)' });
+    expect(withFoodDb(lamb(), beef, 'similar').db?.name).toBe('갈비구이_소고기');
+    // 구성은 같아도 100g당 열량이 1.8배 넘게 다르면 다른 음식이다 (국물 음식 ↔ 마른 음식)
+    expect(plausibleMatch({ carbs: 20, protein: 5, fat: 4 }, entry('죽', 45, 6.8, 1.7, 1.2), false)).toBe(false);
+  });
+
+  it('재료량으로 계산한 값은 치우침을 바로잡은 AI 의 추정과 반씩 섞고, 실제로 분석한 값은 그대로 쓴다', () => {
+    const per = { carbs: 20, protein: 12, fat: 12 }; // 236kcal
+    const it_ = item('탕수육', { per_100g: per, ai_raw: { name: '탕수육', per_100g: per } });
+    const calc = entry('탕수육', 173.3, 17.2, 10.3, 6.7, { origin: '외식(재료량으로 계산)' });
+    // 추정 20·12·12 → 튀김이라 ×1.19 → 23.8·14.3·14.3 (280.8kcal). 이 음식의 실측값은 227kcal
+    expect(withFoodDb(it_, calc, 'name').per_100g).toEqual({ carbs: 20.5, protein: 12.3, fat: 10.5, kcal: 227.1 });
+    const measured = entry('탕수육', 227, 20.5, 12.4, 10.7, { origin: '외식(분석값)' });
+    expect(withFoodDb(it_, measured, 'name').per_100g).toEqual({ carbs: 20.5, protein: 12.4, fat: 10.7, kcal: 227 });
+  });
+
+  it('저장소의 자료: 밀키트가 없고, 성분을 더하면 100g 이 안 되던 계산값이 바로잡혀 있다', () => {
+    const db = getFoodDb();
+    expect(db.candidates('양갈비구이', 20).some((c) => c.name.includes('간편조리'))).toBe(false);
+    expect(db.findExact('탕수육')!.kcal).toBeGreaterThan(160); // 전에는 113
+    expect(db.findExact('돼지갈비구이')!.protein).toBeGreaterThan(12); // 전에는 8
+    expect(db.findExact('짬뽕')!.kcal).toBe(58); // 분석한 값은 그대로
+  });
+});
+
+describe('AI 추정의 치우침을 바로잡고, 따로 한 두 추정을 평균한다', () => {
+  beforeEach(() => __resetGeminiStateForTests());
+  const tuning = { stallTimeoutMs: 1000, hedgeAfterMs: 0, minAttemptMs: 10, acquireWaitMs: 100 };
+  const seen = (name: string, per: { carbs: number; protein: number; fat: number }, over: Partial<AnalyzedItem> = {}) => item(name, { per_100g: per, ai_raw: { name, per_100g: per }, ...over });
+  const answer = (picks: unknown[]) => ({ pool: new GeminiKeyPool(['k1']), tuning, fetchImpl: vi.fn(async (_u: string, init: RequestInit) => sse(answerChunks({ picks }), init.signal)) });
+
+  it('이름의 끝말로 종류를 나눈다. 재어 보지 않았거나 결과가 엇갈린 종류는 손대지 않는다', () => {
+    const kinds = (names: string[]) => names.map((n) => dishKind(n));
+    expect(kinds(['육개장', '김치찌개', '갈비탕', '부대 전골'])).toEqual(['국물', '국물', '국물', '국물']);
+    expect(kinds(['꽃게백짬뽕', '칼국수', '라면', '국수_비빔국수'])).toEqual(['면', '면', '면', '면']);
+    expect(kinds(['시금치나물', '양갈비구이', '치즈돈까스', '깍두기'])).toEqual(['무침', '구이', '튀김', '절임']);
+    expect(kinds(['크림파스타', '연어샐러드', '사탕', '제육볶음', '호박죽', '비빔밥', '모둠회', '갈비찜'])).toEqual(Array(8).fill(null));
+  });
+
+  it('세 영양소에 같은 값을 곱한다 → 탄·단·지 비율과 열량 식은 그대로다. 100g 을 넘지 않는다', () => {
+    const r = unbias({ carbs: 6, protein: 5, fat: 4 }, ['육개장'], 'one');
+    expect(r.carbs / r.protein).toBeCloseTo(6 / 5);
+    expect(r.carbs * 4 + r.protein * 4 + r.fat * 9).toBeCloseTo(80 * 0.71);
+    const full = unbias({ carbs: 60, protein: 10, fat: 25 }, ['감자튀김'], 'one');
+    expect(full.carbs + full.protein + full.fat).toBeCloseTo(100);
+    // 보이는 이름으로 모르면 흔한 이름으로
+    expect(unbias({ carbs: 10, protein: 5, fat: 5 }, ['얼큰이', '순두부찌개'], 'one').carbs).toBeCloseTo(7.1);
+  });
+
+  it('자료에 없는 음식: 사진의 추정과 따로 한 추정의 평균 → 종류별 보정. 먹은 양은 그대로 두고 열량만 다시 계산한다', async () => {
+    const [r] = await fillFromFoodDb([seen('버섯들깨탕', { carbs: 6, protein: 5, fat: 4 }, { estimated_grams: 400 })], DB, answer([{ i: 0, k: null, est: { carbs: 4, protein: 3, fat: 2 } }]), 10_000, usage());
+    // 평균 5·4·3 → 국물 ×0.81
+    expect(r).toMatchObject({ estimated_grams: 400, db: null, per_100g: { carbs: 4.1, protein: 3.2, fat: 2.4 }, ai_raw: { est: { carbs: 4, protein: 3, fat: 2 } } });
+    expect(r!.nutrition!.kcal).toBeLessThan(400 * 0.8);
+  });
+
+  it('따로 한 추정이 없거나 말이 안 되면 사진의 추정만 바로잡는다 (한 번만)', async () => {
+    const own = { carbs: 6, protein: 5, fat: 4 };
+    for (const est of [null, { carbs: 0, protein: 0, fat: 0 }, { carbs: 90, protein: 30, fat: 5 }, { carbs: -1, protein: 3, fat: 2 }]) {
+      const [r] = await fillFromFoodDb([seen('버섯들깨탕', own)], DB, answer([{ i: 0, k: null, est }]), 10_000, usage());
+      expect(r!.per_100g).toMatchObject({ carbs: 4.3, protein: 3.6, fat: 2.8 });
+      __resetGeminiStateForTests();
+    }
+  });
+
+  it('열량이 거의 없는 것과 술(알코올의 열량이 따로 있다)은 건드리지 않는다', async () => {
+    const tea = seen('보리차 냉국', { carbs: 0.5, protein: 0.1, fat: 0 });
+    const beer = item('생맥주탕', { per_100g: { carbs: 3, protein: 0.5, fat: 0, kcal: 46 }, ai_raw: { name: '생맥주탕', per_100g: { carbs: 3, protein: 0.5, fat: 0 } } });
+    const out = await fillFromFoodDb([tea, beer], DB, {}, 0, usage());
+    expect(out[0]!.per_100g).toEqual(tea.per_100g);
+    expect(out[1]!.per_100g).toEqual(beer.per_100g);
+  });
+
+  it('표기만 다른 이름은 같은 음식으로 찾는다 (모둠/모듬, 자장/짜장, 찌게/찌개)', () => {
+    const db = new FoodDb([entry('모듬회', 120, 2, 20, 3), entry('짜장면', 130, 22, 4, 3), entry('김치찌개', 60, 3, 5, 3)]);
+    expect(['모둠회', '자장면', '김치찌게'].map((n) => db.findExact(n)?.name)).toEqual(['모듬회', '짜장면', '김치찌개']);
   });
 });

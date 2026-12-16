@@ -3,7 +3,7 @@ import { isValidPer100, servingNutrition } from '../src/lib/nutrition.js';
 import { aiFailure, alcoholKcalPer100, runFoodAnalysis, slimAiRaw, validateFoodAnalysis } from '../src/services/foodAnalysis.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
-import { answerChunks, keyOf, rateLimit, sse } from './helpers/fakeGemini.js';
+import { answerChunks, errorResponse, keyOf, rateLimit, sse } from './helpers/fakeGemini.js';
 
 const VALID = {
   is_food: true,
@@ -423,5 +423,74 @@ describe('술: 알코올의 열량은 도수로 따로 계산한다', () => {
     // 술이 아닌 음식은 지금까지처럼 4·4·9
     expect(v.value.items[1]!.per_100g).toEqual({ carbs: 9, protein: 17, fat: 15 });
     expect(v.value.items[1]!.nutrition!.kcal).toBe(717);
+  });
+});
+
+describe('규칙에 맞지 않는 답: 다른 모델에게 한 번 더 묻고, 그래도면 고쳐서 쓴다 (전체를 버리지 않는다)', () => {
+  beforeEach(() => __resetGeminiStateForTests());
+  const image = { data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]), mimeType: 'image/jpeg' };
+  const tuning = { stallTimeoutMs: 1000, hedgeAfterMs: 0, minAttemptMs: 10, acquireWaitMs: 100, overloadBackoffMs: 10 };
+  const broken = () => {
+    const bad = structuredClone(VALID);
+    bad.items[0]!.per_100g = { carbs: 60, protein: 30, fat: 30 }; // 합 120
+    return { ...bad, items: [...bad.items, { name: '', category: '기타', per_100g: { carbs: 1, protein: 1, fat: 1 } }, { name: '값 없는 항목', category: '기타' }] };
+  };
+
+  it('탄+단+지 > 100 은 비율을 지켜 줄이고, 이름·영양값이 없는 항목만 뺀다', () => {
+    expect(validateFoodAnalysis(broken()).ok).toBe(false);
+    const r = validateFoodAnalysis(broken(), { repair: true });
+    if (!r.ok) throw new Error(r.reason);
+    expect(r.value.items.map((i) => i.name)).toEqual([expect.stringContaining('매콤달콤'), '쌀밥']);
+    expect(r.value.items[0]!.per_100g).toEqual({ carbs: 50, protein: 25, fat: 25 });
+    expect(validateFoodAnalysis({ is_food: true, items: [{ name: '값 없는 항목', category: '기타' }] }, { repair: true }).ok).toBe(false);
+  });
+
+  it('두 번 다 규칙에 맞지 않아도 고친 답을 내보낸다. 두 번째는 다른 모델에게 묻는다', async () => {
+    const asked: string[] = [];
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      asked.push(/models\/([^:]+):/.exec(url)![1]!);
+      return sse(answerChunks(broken()), init.signal);
+    };
+    const run = await runFoodAnalysis([image], { pool: new GeminiKeyPool(['k1']), fallbacks: [{ model: 'other', pool: new GeminiKeyPool(['k1']) }], fetchImpl, tuning, foodDb: null });
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toBe('other');
+    expect(run.errorCode).toBeNull();
+    expect(run.result!.items).toHaveLength(2);
+  });
+
+  it('다시 묻다가 AI 가 응답하지 않아도 앞의 답을 고쳐서 쓴다', async () => {
+    let n = 0;
+    const fetchImpl = async (_u: string, init: RequestInit) => (n++ === 0 ? sse(answerChunks(broken()), init.signal) : errorResponse(503, { message: 'high demand' }));
+    const run = await runFoodAnalysis([image], { pool: new GeminiKeyPool(['k1']), fetchImpl, tuning, foodDb: null, deadlineMs: 1_500 });
+    expect(run.result!.items).toHaveLength(2);
+    expect(run.errorCode).toBeNull();
+  });
+});
+
+describe('음식 사진이면 먹은 양(g)이 항상 나온다 (어림값)', () => {
+  const top = { image_type: 'food', image_types: ['food', 'menu_kcal'] };
+  const row = (over: Record<string, unknown>) => labelled({ per_serving: col(133), image: 2 }, { name: '고기만두튀김', generic_name: '군만두', category: '중식', source_image: 1, per_100g: { carbs: 25, protein: 9, fat: 12 }, ...over });
+
+  it('AI 가 g 을 적지 않았으면 적힌 열량 ÷ 100g당 열량으로 어림하고, 정확도는 낮음으로 둔다. 열량은 적힌 값 그대로', () => {
+    const [it] = analyze([row({ estimated_grams: null })], top).items;
+    // 100g당 25×4 + 9×4 + 12×9 = 244kcal → 133kcal 이면 54.5g
+    expect(it).toMatchObject({ amount_unit: 'g', estimated_grams: 54.5, grams_confidence: 'low' });
+    expect(Math.abs(it!.nutrition!.kcal - 133)).toBeLessThanOrEqual(0.5);
+  });
+
+  it('AI 가 사진을 보고 적은 g 이 있으면 그것을 쓴다', () => {
+    expect(analyze([row({ estimated_grams: 110 })], top).items[0]).toMatchObject({ amount_unit: 'g', estimated_grams: 110 });
+    expect(analyze([row({ count: 4, grams_each: 28, estimated_grams: 90 })], top).items[0]).toMatchObject({ estimated_grams: 112 });
+  });
+
+  it('100g당 값도 모르면 그 종류의 일반적인 1인분으로 채운다 (g 이 빈칸인 항목은 없다)', () => {
+    const [it] = analyze([row({ estimated_grams: null, per_100g: null })], top).items;
+    expect(it).toMatchObject({ amount_unit: 'g', grams_confidence: 'low' });
+    expect(it!.estimated_grams).toBeGreaterThan(0);
+  });
+
+  it('사진과 관계없는 제품의 표(g 없음)는 지어내지 않고 "1회 제공량 × 1" 그대로다', () => {
+    const drink = labelled({ serving_name: '1회 제공량', per_serving: col(255, 43.4, 12.2, 10.3), image: 2 }, { name: '라떼', category: '음료', source_image: 2 });
+    expect(analyze([drink], { image_type: 'food', image_types: ['food', 'nutrition_screen'] }).items[0]).toMatchObject({ amount_unit: 'serving', serving: { name: '1회 제공량', count: 1 } });
   });
 });

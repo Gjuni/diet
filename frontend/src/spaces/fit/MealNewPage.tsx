@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, errorMessage } from '../../api/client';
+import { api, ApiError, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
 import { paths } from '../../api/paths';
 import type { AnalysisJob, DayResponse, MealItem, MealSlot } from '../../api/types';
@@ -8,6 +8,7 @@ import { Button, Card, EmptyState, ErrorNotice, Field, IconButton, IconCamera, I
 import { SLOT_LABEL, SLOTS } from '../../lib/constants';
 import { formatDateLong, isValidDate, isValidTime, kstIso, mealSlotForHour } from '../../lib/date';
 import { cropFile, resizeFile } from '../../lib/image';
+import { patient } from '../../lib/patient';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
 import { InAppCamera } from './InAppCamera';
@@ -22,6 +23,8 @@ const FINAL = new Set(['succeeded', 'failed', 'canceled', 'expired']);
 const SEND_AS_IS_BYTES = 400_000;
 /** 앨범에서 한 번에 고를 수 있는 사진 수 (음식 사진 + 영양성분처럼 같은 끼니의 사진). 촬영은 1장 */
 const MAX_PHOTOS = 2;
+/** 이만큼 지나도 끝나지 않으면 "조금 더 걸리고 있어요"로 바꾼다 */
+const SLOW_AFTER_MS = 12_000;
 
 /** 앱 안 카메라(getUserMedia)는 HTTPS(또는 localhost)에서만 쓸 수 있다 */
 const inAppCameraSupported = () => window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
@@ -52,6 +55,8 @@ export function MealNewPage() {
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
   /** 읽은 숫자를 다시 확인하는 단계인지 (표 영역을 잘라 다시 올리는 중) */
   const [verifying, setVerifying] = useState(false);
+  /** 분석이 오래 걸리는 중인지 (AI 서버가 붐비면 서버가 다시 시도하며 기다린다) */
+  const [slow, setSlow] = useState(false);
   const [job, setJob] = useState<AnalysisJob | null>(null);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [cameraFailed, setCameraFailed] = useState(false);
@@ -188,14 +193,19 @@ export function MealNewPage() {
       setAnalysisError(null);
       setJob(null);
       setVerifying(false);
+      setSlow(false);
       setStage('analyzing');
       const ctrl = new AbortController();
       pollAbort.current = ctrl;
+      const slowTimer = setTimeout(() => setSlow(true), SLOW_AFTER_MS);
+      // 연결이 잠깐 끊기거나 서버가 붐비는 것은 화면에 내보내지 않고 이어서 다시 묻는다 (같은 사진을 다시 보내도 같은 작업이 온다)
+      const ask = (path: string, opts: { method?: string; form?: FormData } = {}) =>
+        patient(() => api<{ job: AnalysisJob }>(path, { ...opts, signal: ctrl.signal }), { signal: ctrl.signal });
       try {
         const form = new FormData();
         blobs.forEach((blob, i) => form.append('images', blob, `meal-${i + 1}.jpg`));
         // wait: 분석이 그 안에 끝나면 결과가 이 응답에 바로 담겨 온다 (상태 조회 왕복을 줄인다)
-        let { job: j } = await api<{ job: AnalysisJob }>('/meals/analyze?wait=10', { method: 'POST', form, signal: ctrl.signal });
+        let { job: j } = await ask('/meals/analyze?wait=10', { method: 'POST', form });
         jobIdRef.current = j.id;
         setJob(j);
         while (!FINAL.has(j.status)) {
@@ -208,9 +218,14 @@ export function MealNewPage() {
               const cropped = await cropFile(original, j.closeup.bbox).catch(() => null);
               if (cropped) closeup.append('image', cropped, 'label.jpg');
             }
-            ({ job: j } = await api<{ job: AnalysisJob }>(`/meals/analyze/${j.id}/closeup`, { method: 'POST', form: closeup, signal: ctrl.signal }));
+            const id = j.id;
+            // 이미 받은 뒤에 응답만 끊겼으면 409 가 온다 → 상태를 물으면 이어진다
+            ({ job: j } = await ask(`/meals/analyze/${id}/closeup`, { method: 'POST', form: closeup }).catch((err: unknown) => {
+              if (err instanceof ApiError && err.code === 'CLOSEUP_NOT_EXPECTED') return ask(`/meals/analyze/${id}?wait=10`);
+              throw err;
+            }));
           } else {
-            ({ job: j } = await api<{ job: AnalysisJob }>(`/meals/analyze/${j.id}?wait=10`, { signal: ctrl.signal }));
+            ({ job: j } = await ask(`/meals/analyze/${j.id}?wait=10`));
           }
           setJob(j);
         }
@@ -234,6 +249,8 @@ export function MealNewPage() {
       } catch (err) {
         if ((err as Error).name === 'AbortError') return;
         setAnalysisError(errorMessage(err));
+      } finally {
+        clearTimeout(slowTimer);
       }
     },
     [dropImages],
@@ -421,7 +438,9 @@ export function MealNewPage() {
                       ? `분석을 기다리는 중 (${job.queue_position}번째)`
                       : verifying
                         ? '숫자를 한 번 더 확인하는 중'
-                        : '사진을 분석하는 중'}
+                        : slow
+                          ? '조금 더 걸리고 있어요'
+                          : '사진을 분석하는 중'}
                   </strong>
                 </div>
                 <Button size="sm" onClick={cancelAnalysis}>

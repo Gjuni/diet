@@ -199,3 +199,70 @@ describe('hedging: 첫 응답이 늦으면 다른 키로 병렬 요청', () => {
     expect(r).toMatchObject({ attempts: 1, hedged: false });
   });
 });
+
+describe('대체 모델: 모델이 붐비면(503) 다른 모델로 보낸다', () => {
+  const modelOf = (url: string) => /models\/([^:]+):/.exec(url)![1]!;
+  const routes = () => ({ pool: new GeminiKeyPool(KEYS), fallbacks: [{ model: 'lite-b', pool: new GeminiKeyPool(KEYS) }, { model: 'flash-c', pool: new GeminiKeyPool(KEYS) }] });
+  const fast = { ...tuning, overloadBackoffMs: 20 };
+  /** 모델 이름으로 답을 정하는 가짜 서버 */
+  const server = (answer: (model: string, n: number, init: RequestInit) => Response | Promise<Response>) => {
+    const asked: string[] = [];
+    const fetchImpl = async (url: string, init: RequestInit) => {
+      const m = modelOf(url);
+      asked.push(m);
+      return answer(m, asked.length, init);
+    };
+    return { asked, fetchImpl };
+  };
+  const busy = () => errorResponse(503, { message: 'This model is currently experiencing high demand.' });
+
+  it('기본 모델이 503 이면 바로 다음 모델로 보내 성공한다. 어느 모델의 답인지 남는다', async () => {
+    const r = routes();
+    const s = server((m, _n, init) => (m === 'lite-b' ? sse(answerChunks(ANSWER), init.signal) : busy()));
+    const out = await generateJson(REQ, { ...r, fetchImpl: s.fetchImpl, tuning: fast });
+    expect(out).toMatchObject({ model: 'lite-b', attempts: 2 });
+    // 503 은 키의 잘못이 아니다 → 키를 막지 않는다
+    expect(r.pool.status().every((k) => k.state === 'ok')).toBe(true);
+    // 방금 붐볐던 모델은 잠시 뒤로 미룬다 → 다음 요청은 처음부터 다른 모델로
+    const again = await generateJson(REQ, { ...r, fetchImpl: s.fetchImpl, tuning: fast });
+    expect(again).toMatchObject({ model: 'lite-b', attempts: 1 });
+  });
+
+  it('모든 모델이 붐벼도 조금씩 쉬어 가며 다시 보내, 풀리면 성공한다 (전에는 키를 다 쓰면 실패했다)', async () => {
+    const s = server((_m, n, init) => (n >= 7 ? sse(answerChunks(ANSWER), init.signal) : busy()));
+    const out = await generateJson(REQ, { ...routes(), fetchImpl: s.fetchImpl, tuning: fast });
+    expect(out.attempts).toBe(7);
+    expect(new Set(s.asked.slice(0, 3)).size).toBe(3); // 세 모델을 한 번씩 먼저
+  });
+
+  it('기본 모델이 느리면 다른 모델에 예비 요청을 보내고, 먼저 온 답을 쓴다', async () => {
+    const s = server((m, _n, init) => sse(answerChunks(ANSWER), init.signal, m === 'lite-b' ? {} : { firstDelayMs: 3_000 }));
+    const t0 = Date.now();
+    const out = await generateJson(REQ, { ...routes(), fetchImpl: s.fetchImpl, tuning: { ...fast, stallTimeoutMs: 10_000, hedgeAfterMs: 60 } });
+    expect(out).toMatchObject({ model: 'lite-b', hedged: true });
+    expect(Date.now() - t0).toBeLessThan(1_500);
+  });
+
+  it('없어진 모델(404)·하루 한도를 다 쓴 모델은 건너뛴다. 기본 모델의 한도가 끝나도 대체 모델로 된다', async () => {
+    const s = server((m, _n, init) => (m === 'lite-b' ? errorResponse(404, { message: 'no longer available' }) : m === 'flash-c' ? sse(answerChunks(ANSWER), init.signal) : rateLimit('day')));
+    const out = await generateJson(REQ, { ...routes(), fetchImpl: s.fetchImpl, tuning: fast });
+    expect(out.model).toBe('flash-c');
+    const before = s.asked.length;
+    await generateJson(REQ, { ...routes(), fetchImpl: s.fetchImpl, tuning: fast });
+    expect(s.asked.slice(before)).not.toContain('lite-b'); // 없어진 모델은 한동안 부르지 않는다
+  });
+
+  it('avoidModel: 방금 쓸 수 없는 답을 준 모델 말고 다른 모델에게 먼저 묻는다', async () => {
+    const s = server((_m, _n, init) => sse(answerChunks(ANSWER), init.signal));
+    const first = await generateJson(REQ, { ...routes(), fetchImpl: s.fetchImpl, tuning: fast });
+    const second = await generateJson({ ...REQ, avoidModel: first.model }, { ...routes(), fetchImpl: s.fetchImpl, tuning: fast });
+    expect(second.model).toBe('lite-b');
+  });
+
+  it('제한 시간까지 모든 모델이 붐비면 그때 실패한다', async () => {
+    const s = server(() => busy());
+    const err = (await generateJson({ ...REQ, deadlineMs: 400 }, { ...routes(), fetchImpl: s.fetchImpl, tuning: fast }).catch((e) => e)) as GeminiError;
+    expect(err.code).toBe('upstream_error');
+    expect(err.attempts).toBeGreaterThan(3);
+  });
+});

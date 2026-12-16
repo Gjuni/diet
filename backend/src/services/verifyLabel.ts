@@ -344,6 +344,8 @@ export interface PendingCloseup {
   undecided: string[];
   /** 처음 읽은 값 전체를 믿기 어렵다 (표가 사진의 아주 작은 부분이거나 글자가 흐리다) → 확대한 사진에서 읽은 값을 기준으로 삼는다 */
   distrust?: boolean;
+  /** 이 표를 정한 뒤에 이어서 확대한 사진을 받을 표 (서로 다른 제품의 표 2장) */
+  next?: PendingCloseup[];
 }
 
 export interface VerifyDeps extends GeminiDeps {
@@ -367,11 +369,11 @@ const set = (l: RawLabel, field: string, value: number | null): RawLabel => {
 const same = (a: number | null, b: number | null) => (a === null || b === null ? a === b : Math.abs(a - b) < 0.051);
 
 /**
- * 1차 분석 직후: 영양성분을 읽은 항목이 하나면 확인한다.
+ * 1차 분석 직후: 영양성분을 읽은 항목을 확인한다 (사진 한 장에 표가 하나일 때. 서로 다른 제품의 표 2장이면 각각).
  *  ① 검증 모델이 같은 사진에서 읽은 값과 같으면 통과
  *  ② 다르면 표 안의 근거(% 기준치, 열 사이 대조, 열량 식, 상하 관계)에 더 맞는 값을 고른다
  *  ③ 근거로 갈리지 않거나, 검증 모델 없이 잘못 읽었을 신호가 있으면 → 표 영역을 확대한 사진을 받는다 (pending)
- * 메뉴 목록처럼 항목이 여러 개인 결과는 합계 검산(validateFoodAnalysis)만 한다.
+ * 메뉴 목록처럼 한 사진에서 항목이 여러 개 나온 결과는 합계 검산(validateFoodAnalysis)만 한다.
  */
 export async function verifyFirstPass(
   analysis: FoodAnalysis,
@@ -380,11 +382,29 @@ export async function verifyFirstPass(
 ): Promise<{ items: AnalyzedItem[]; pending: PendingCloseup | null }> {
   const items = [...analysis.items];
   const labelled = items.map((it, i) => (it.from_label && rawLabelOf(it) ? i : -1)).filter((i) => i >= 0);
-  if (labelled.length !== 1) return { items, pending: null };
-  const index = labelled[0]!;
-  const item = items[index]!;
+  const imageOf = (i: number) => labelImageIndex(items[i]!, images.length);
+  // 그 사진에서 나온 표가 하나뿐인 항목만 (메뉴 목록은 한 사진에 여러 줄이다)
+  const single = labelled.filter((i) => labelled.filter((j) => imageOf(j) === imageOf(i)).length === 1);
+  const checked = await Promise.all(single.map((i) => verifyOne(analysis, items[i]!, i, imageOf(i), images, deps)));
+  const pending: PendingCloseup[] = [];
+  checked.forEach((r, k) => {
+    items[single[k]!] = r.item;
+    if (r.pending) pending.push(r.pending);
+  });
+  const [head, ...rest] = pending;
+  return { items, pending: head ? (rest.length > 0 ? { ...head, next: rest } : head) : null };
+}
+
+/** 표 하나의 확인 (verifyFirstPass 의 ① ② ③) */
+async function verifyOne(
+  analysis: FoodAnalysis,
+  item: AnalyzedItem,
+  index: number,
+  imageIndex: number,
+  images: AnalysisImage[],
+  deps: VerifyDeps & { remainingMs: number },
+): Promise<{ item: AnalyzedItem; pending: PendingCloseup | null }> {
   const first = rawLabelOf(item)!;
-  const imageIndex = labelImageIndex(item, images.length);
   const image = images[imageIndex];
   const bbox = cleanBbox(first.bbox);
   const verifier = deps.verifier ?? getLabelVerifier();
@@ -402,27 +422,16 @@ export async function verifyFirstPass(
 
   if (other) {
     const r = resolveReadings(first, other);
-    if (diffReadings(first, other).length === 0) {
-      items[index] = { ...item, verify: 'ok' };
-      return { items, pending: null };
-    }
-    if (r.undecided.length === 0 && !(distrust && bbox)) {
-      items[index] = withLabel(item, r.label, 'resolved_by_evidence');
-      return { items, pending: null };
-    }
-    items[index] = withLabel(item, r.label, 'unresolved');
+    if (diffReadings(first, other).length === 0) return { item: { ...item, verify: 'ok' }, pending: null };
+    if (r.undecided.length === 0 && !(distrust && bbox)) return { item: withLabel(item, r.label, 'resolved_by_evidence'), pending: null };
     const undecided = r.undecided.map((d) => d.field);
-    return { items, pending: bbox ? { item: index, image: imageIndex, bbox, first: r.label, other, undecided, distrust } : null };
+    return { item: withLabel(item, r.label, 'unresolved'), pending: bbox ? { item: index, image: imageIndex, bbox, first: r.label, other, undecided, distrust } : null };
   }
 
   // 검증 모델을 쓰지 못한 사진: 서버 검산에서 신호가 있을 때만 확대해서 다시 읽는다
-  if (risks.length === 0) {
-    items[index] = { ...item, verify: 'ok' };
-    return { items, pending: null };
-  }
-  items[index] = { ...item, verify: 'unresolved' };
+  if (risks.length === 0) return { item: { ...item, verify: 'ok' }, pending: null };
   const canReread = verifier.available || pool.hasBudget(config.verify.minBudgetRatio);
-  return { items, pending: bbox && canReread ? { item: index, image: imageIndex, bbox, first, other: null, undecided: [], distrust } : null };
+  return { item: { ...item, verify: 'unresolved' }, pending: bbox && canReread ? { item: index, image: imageIndex, bbox, first, other: null, undecided: [], distrust } : null };
 }
 
 const FIELD_NAMES: Record<string, string> = {

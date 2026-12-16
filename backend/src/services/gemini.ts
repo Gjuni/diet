@@ -15,7 +15,9 @@ import { GeminiKeyPool, type KeyLease, type Priority, type QuotaKind } from './g
  *     잘림이면 다음 시도는 thinking 을 낮추고 출력 한도를 늘린다.
  *  4) 사용자 요청은 hedgeAfterMs 안에 첫 데이터가 없으면 다른 키로 예비 요청을 병렬로 보내고,
  *     먼저 완성된 응답을 채택한 뒤 나머지는 취소한다 (일일 예산이 충분할 때만).
- *  5) 전체 제한 시간(deadline)을 넘기지 않는다.
+ *  5) 사진 분석은 대체 모델이 있다: 503(모델 혼잡)은 키를 바꿔도 같으므로 다른 모델로 보낸다. 느린 응답의 예비 요청도 다른 모델로.
+ *     모든 모델이 혼잡하면 조금씩 쉬어 가며 제한 시간까지 다시 보낸다.
+ *  6) 전체 제한 시간(deadline)을 넘기지 않는다.
  *
  *  보안: API 키는 서버에만 있다(x-goog-api-key 헤더). 요청 본문(이미지 base64)과 키 원문은 로그에 남기지 않는다.
  */
@@ -83,11 +85,19 @@ export type GeminiPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } };
 
+/** 요청을 보낼 길: 모델 하나와, 그 모델의 한도를 세는 키 풀 (무료 한도는 모델마다 따로다) */
+export interface GeminiRoute {
+  model: string;
+  pool: GeminiKeyPool;
+}
+
 export interface GeminiRequest {
   /** 토큰 추정 보정용 요청 종류 */
   kind?: 'analyze' | 'weekly' | 'coach';
   /** 이 요청에만 쓸 모델 / 추론 수준 / 출력 한도 (없으면 사진 분석용 기본 설정) */
   model?: string;
+  /** 되도록 쓰지 않을 모델 (방금 쓸 수 없는 답을 준 모델 → 다른 모델에게 먼저 묻는다) */
+  avoidModel?: string;
   thinkingLevel?: string;
   maxOutputTokens?: number;
   /** 온도 (0 = 같은 입력이면 같은 답). 없으면 모델 기본값 */
@@ -127,11 +137,15 @@ export interface GeminiTuning {
   maxOutputTokens: number;
   thinkingLevel: string;
   minAttemptMs: number;
+  /** 모든 모델이 혼잡할 때 다시 보내기 전에 쉬는 시간 (두 배씩 늘려 4초까지) */
+  overloadBackoffMs: number;
 }
 
 export interface GeminiDeps {
   fetchImpl?: FetchLike;
   pool?: GeminiKeyPool;
+  /** 대체 모델. 생략하면: pool 을 따로 준 요청(코치·테스트)은 없음, 사진 분석은 설정의 대체 모델 */
+  fallbacks?: GeminiRoute[];
   tuning?: Partial<GeminiTuning>;
   /** 호출자가 취소할 때 (예: 사용자가 분석 작업을 취소) */
   signal?: AbortSignal;
@@ -204,6 +218,40 @@ export function getKeyPool(): GeminiKeyPool {
   return sharedPool;
 }
 
+let sharedFallbacks: GeminiRoute[] | null = null;
+
+/**
+ * 사진 분석의 대체 모델들. 키는 기본 모델과 같지만 한도는 모델마다 따로이므로 사용량도 모델마다 센다
+ * (대체 모델의 하루 한도가 끝나도 기본 모델은 계속 쓴다). 한도를 몰라서 429 로 배우고, 서버를 다시 켜면 처음부터 센다.
+ */
+export function getFallbackRoutes(): GeminiRoute[] {
+  if (!sharedFallbacks) {
+    const g = config.gemini;
+    sharedFallbacks = config.isTest
+      ? []
+      : g.fallbackModels
+          .filter((m) => m !== g.model)
+          .map((model) => ({
+            model,
+            pool: new GeminiKeyPool(g.apiKeys, { maxConcurrentPerKey: g.maxConcurrencyPerKey, batchReserveRatio: g.batchReserveRatio, quotaTimeZone: g.quotaTimeZone, maxQueue: g.maxQueue }),
+          }));
+  }
+  return sharedFallbacks;
+}
+
+/** 사진 분석에 쓸 수 있는 모델이 하나도 남지 않았는가 (모든 모델의 모든 키가 오늘 소진/비활성) */
+export function analysisExhausted(): boolean {
+  return getKeyPool().isExhausted('interactive') && getFallbackRoutes().every((r) => r.pool.isExhausted('interactive'));
+}
+
+/** 방금 503 을 준 모델은 잠시 뒤로 미룬다 (막지는 않는다: 다른 모델도 안 되면 다시 쓴다) */
+const OVERLOADED_MS = 20_000;
+const overloadedUntil = new Map<string, number>();
+/** 없어진 모델(404)은 한동안 부르지 않는다 */
+const RETIRED_MS = 60 * 60_000;
+const retiredUntil = new Map<string, number>();
+const within = (m: Map<string, number>, model: string) => (m.get(model) ?? 0) > Date.now();
+
 let sharedCoachPool: GeminiKeyPool | null = null;
 
 /** 코치 전용 키 풀. GEMINI_COACH_API_KEYS 가 비어 있으면 사진 분석용 키 풀을 같이 쓴다. */
@@ -228,7 +276,7 @@ export function getCoachKeyPool(): GeminiKeyPool {
   return sharedCoachPool;
 }
 
-function defaultTuning(pool: GeminiKeyPool): GeminiTuning {
+function defaultTuning(pool: GeminiKeyPool, routes: number): GeminiTuning {
   const g = config.gemini;
   return {
     stream: g.stream,
@@ -237,12 +285,13 @@ function defaultTuning(pool: GeminiKeyPool): GeminiTuning {
     firstByteTimeoutMs: g.firstByteTimeoutMs,
     hedgeAfterMs: g.hedgeAfterMs,
     hedgeMinBudgetRatio: g.hedgeMinBudgetRatio,
-    maxLaunches: Math.min(6, Math.max(2, pool.size + 2)),
+    maxLaunches: routes > 1 ? 10 : Math.min(6, Math.max(2, pool.size + 2)),
     acquireWaitMs: g.queueWaitMs,
     batchAcquireWaitMs: 120_000,
     maxOutputTokens: g.maxOutputTokens,
     thinkingLevel: g.thinkingLevel,
     minAttemptMs: 2_000,
+    overloadBackoffMs: 600,
   };
 }
 
@@ -496,10 +545,13 @@ interface Running {
   done: Promise<AttemptOutcome>;
   progressed: () => boolean;
   label: string;
+  /** 몇 번째 모델로 보냈는지 */
+  route: number;
 }
 
 function startAttempt(
   lease: KeyLease,
+  route: number,
   req: GeminiRequest,
   mode: AttemptMode,
   t: GeminiTuning,
@@ -507,6 +559,7 @@ function startAttempt(
   deadlineAt: number,
   parentSignal: AbortSignal,
 ): Running {
+  const model = req.model ?? config.gemini.model;
   let progressed = false;
   const started = Date.now();
   const done = runOnce(lease.apiKey, req, mode, t, fetchImpl, deadlineAt, parentSignal, () => {
@@ -515,9 +568,10 @@ function startAttempt(
     (r): AttemptOutcome => {
       const latencyMs = Date.now() - started;
       lease.release({ kind: 'success', latencyMs, tokensIn: r.tokensIn, tokensOut: r.tokensOut });
+      overloadedUntil.delete(model);
       return {
         ok: true,
-        result: { text: r.text, model: req.model ?? config.gemini.model, tokensIn: r.tokensIn, tokensOut: r.tokensOut, keyId: lease.keyId },
+        result: { text: r.text, model, tokensIn: r.tokensIn, tokensOut: r.tokensOut, keyId: lease.keyId },
       };
     },
     (e: unknown): AttemptOutcome => {
@@ -526,13 +580,16 @@ function startAttempt(
       if (err.code === 'aborted') {
         lease.release({ kind: 'aborted' });
       } else {
-        lease.release({ kind: 'error', error: err });
-        console.warn(`[gemini] ${lease.label} 실패 code=${err.code}${err.httpStatus ? ` status=${err.httpStatus}` : ''}`);
+        // 5xx 와 정체는 모델 쪽 사정이다 → 키에 벌점을 주지 않고, 그 모델을 잠시 뒤로 미룬다
+        const modelBusy = err.code === 'stalled' || (err.code === 'upstream_error' && (err.httpStatus ?? 0) >= 500);
+        if (modelBusy) overloadedUntil.set(model, Date.now() + OVERLOADED_MS);
+        lease.release({ kind: 'error', error: modelBusy ? { code: 'overloaded' } : err });
+        console.warn(`[gemini] ${model} ${lease.label} 실패 code=${err.code}${err.httpStatus ? ` status=${err.httpStatus}` : ''}`);
       }
       return { ok: false, error: err };
     },
   );
-  return { done, progressed: () => progressed, label: lease.label };
+  return { done, progressed: () => progressed, label: lease.label, route };
 }
 
 // -----------------------------------------------------------------------------
@@ -540,7 +597,12 @@ function startAttempt(
 // -----------------------------------------------------------------------------
 export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): Promise<GeminiResult> {
   const pool = deps.pool ?? getKeyPool();
-  const t: GeminiTuning = { ...defaultTuning(pool), ...deps.tuning };
+  // 갈 수 있는 길: 기본 모델 → 대체 모델들. 모델을 정해 둔 요청(코치)과 키 풀을 따로 준 요청에는 대체 모델이 없다
+  const routes: GeminiRoute[] = [
+    { model: req.model ?? config.gemini.model, pool },
+    ...(deps.fallbacks ?? (deps.pool || req.model ? [] : getFallbackRoutes())),
+  ];
+  const t: GeminiTuning = { ...defaultTuning(pool, routes.length), ...deps.tuning };
   const fetchImpl = deps.fetchImpl ?? fetch;
   if (pool.size === 0) throw new GeminiError('not_configured', 'no Gemini API key configured');
 
@@ -548,7 +610,8 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
   const startedAt = Date.now();
   const deadlineAt =
     startedAt + (req.deadlineMs ?? (priority === 'batch' ? config.gemini.batchTimeoutMs : config.gemini.timeoutMs));
-  const tried = new Set<string>();
+  /** 길마다: 이 요청에서 쓴 키, 보낸 횟수, 이 요청에는 더 쓰지 않을지 (차단·거절된 모델) */
+  const used = routes.map(() => ({ tried: new Set<string>(), launches: 0, closed: false }));
   const running = new Set<Running>();
   const parent = new AbortController();
   const onCallerAbort = () => parent.abort();
@@ -559,34 +622,70 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
     maxOutputTokens: req.maxOutputTokens ?? t.maxOutputTokens,
   };
   let launches = 0;
-  let hedged = false;
+  let hedges = 0;
+  const maxHedges = Math.max(1, routes.length - 1);
+  /** 이어서 몇 번 "모델이 바쁘다"를 받았는지 */
+  let overloads = 0;
   let lastError: GeminiError | null = null;
 
-  const launch = async (waitMs: number): Promise<boolean> => {
+  /** 지금 보낼 만한 길 (나은 것부터): 없어지지 않았고 → 이미 기다리는 중이 아니고 → 덜 바쁘고 → 피하라고 하지 않았고 → 덜 써 봤고 → 앞의 것 */
+  const openRoutes = (): number[] => {
+    const inFlight = new Set([...running].map((r) => r.route));
+    const score = (i: number) => {
+      const { model } = routes[i]!;
+      return [within(retiredUntil, model) ? 1 : 0, inFlight.has(i) ? 1 : 0, within(overloadedUntil, model) ? 1 : 0, model === req.avoidModel ? 1 : 0, used[i]!.launches, i];
+    };
+    return routes
+      .map((_, i) => i)
+      .filter((i) => !used[i]!.closed)
+      .map((i) => [i, score(i)] as const)
+      .sort(([, x], [, y]) => {
+        for (let k = 0; k < x.length; k++) if (x[k] !== y[k]) return x[k]! - y[k]!;
+        return 0;
+      })
+      .map(([i]) => i);
+  };
+
+  const launch = async (waitMs: number, hedge = false): Promise<boolean> => {
     if (launches >= t.maxLaunches || parent.signal.aborted) return false;
-    const remaining = deadlineAt - Date.now();
-    if (remaining < t.minAttemptMs) return false;
-    const lease = await pool.acquire({
-      priority,
-      avoid: tried,
-      tokens: estimateInputTokens(req),
-      waitMs: Math.max(0, Math.min(waitMs, remaining - t.minAttemptMs)),
-    });
-    if (!lease) return false;
+    if (deadlineAt - Date.now() < t.minAttemptMs) return false;
+    const open = openRoutes();
+    const lease = async (i: number, wait: number) => {
+      const l = await routes[i]!.pool.acquire({ priority, avoid: used[i]!.tried, tokens: estimateInputTokens(req), waitMs: wait });
+      return l ? { i, l } : null;
+    };
+    let got: { i: number; l: KeyLease } | null = null;
+    for (const i of open) {
+      // 같은 모델로 보내는 예비 요청은 쓰지 않은 키가 있고 하루 예산이 충분할 때만
+      const same = [...running].some((r) => r.route === i);
+      if (hedge && !routes[i]!.pool.canHedge(same ? used[i]!.tried : new Set(), i === 0 ? t.hedgeMinBudgetRatio : 0, estimateInputTokens(req))) continue;
+      got = await lease(i, 0);
+      if (got) break;
+    }
+    // 바로 쓸 키가 어느 모델에도 없으면, 쓸 수 있는 첫 모델의 대기열에서 기다린다
+    if (!got && !hedge) {
+      const first = open.find((i) => !routes[i]!.pool.isExhausted(priority));
+      const wait = Math.max(0, Math.min(waitMs, deadlineAt - Date.now() - t.minAttemptMs));
+      if (first !== undefined && wait > 0) got = await lease(first, wait);
+    }
+    if (!got) return false;
     if (parent.signal.aborted) {
-      lease.release({ kind: 'aborted' });
+      got.l.release({ kind: 'aborted' });
       return false;
     }
-    tried.add(lease.keyId);
+    const { i, l } = got;
+    used[i]!.tried.add(l.keyId);
+    used[i]!.launches += 1;
     launches += 1;
-    running.add(startAttempt(lease, req, { ...mode }, t, fetchImpl, deadlineAt, parent.signal));
+    running.add(startAttempt(l, i, { ...req, model: routes[i]!.model }, { ...mode }, t, fetchImpl, deadlineAt, parent.signal));
     return true;
   };
 
+  const allExhausted = () => routes.every((r) => r.pool.isExhausted(priority));
   const finalError = (): GeminiError => {
     let e = lastError;
-    if (!e || (e.code === 'rate_limited' && pool.isExhausted(priority))) {
-      e = pool.isExhausted(priority)
+    if (!e || (e.code === 'rate_limited' && allExhausted())) {
+      e = allExhausted()
         ? new GeminiError('quota_exhausted', 'all API keys exhausted for today')
         : (e ?? new GeminiError('all_keys_busy', 'no API key available right now'));
     }
@@ -595,6 +694,18 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
   };
 
   const waitForKey = () => (priority === 'batch' ? t.batchAcquireWaitMs : t.acquireWaitMs);
+  /** 취소되면 바로 깨는 잠깐의 쉼 */
+  const rest = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (ms <= 0 || parent.signal.aborted) return resolve();
+      const done = () => {
+        clearTimeout(timer);
+        parent.signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      parent.signal.addEventListener('abort', done, { once: true });
+    });
 
   try {
     if (!(await launch(waitForKey()))) throw finalError();
@@ -603,10 +714,10 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
       type Ev = { kind: 'done'; r: Running; o: AttemptOutcome } | { kind: 'hedge' };
       const events: Array<Promise<Ev>> = [...running].map((r) => r.done.then((o): Ev => ({ kind: 'done', r, o })));
       let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
-      if (!hedged && priority === 'interactive' && t.hedgeAfterMs > 0 && running.size === 1 && launches < t.maxLaunches) {
+      if (hedges < maxHedges && priority === 'interactive' && t.hedgeAfterMs > 0 && launches < t.maxLaunches) {
         events.push(
           new Promise<Ev>((resolve) => {
-            hedgeTimer = setTimeout(() => resolve({ kind: 'hedge' }), Math.max(0, startedAt + t.hedgeAfterMs - Date.now()));
+            hedgeTimer = setTimeout(() => resolve({ kind: 'hedge' }), Math.max(0, startedAt + t.hedgeAfterMs * (hedges + 1) - Date.now()));
           }),
         );
       }
@@ -614,16 +725,11 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
       clearTimeout(hedgeTimer);
 
       if (ev.kind === 'hedge') {
-        hedged = true;
-        const only = [...running][0];
-        // 첫 데이터조차 없는 느린 요청이면 다른 키로 예비 요청 (예산이 충분할 때만)
-        if (
-          only &&
-          !only.progressed() &&
-          pool.canHedge(tried, t.hedgeMinBudgetRatio, estimateInputTokens(req)) &&
-          (await launch(0))
-        ) {
-          console.info(`[gemini] ${only.label} 응답 지연 → 다른 키로 병렬 요청(hedge)`);
+        hedges += 1;
+        // 첫 데이터조차 없는 느린 요청뿐이면 예비 요청을 보낸다 (다른 모델이 있으면 다른 모델로)
+        const waiting = [...running];
+        if (waiting.every((r) => !r.progressed()) && (await launch(0, true))) {
+          console.info(`[gemini] ${waiting.map((r) => `${routes[r.route]!.model} ${r.label}`).join(', ')} 응답 지연 → 병렬 요청(hedge)`);
         }
         continue;
       }
@@ -631,7 +737,7 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
       running.delete(ev.r);
       if (ev.o.ok) {
         learnTokenRatio(req, ev.o.result.tokensIn);
-        return { ...ev.o.result, attempts: launches, hedged };
+        return { ...ev.o.result, attempts: launches, hedged: hedges > 0 && launches > 1 };
       }
       const err = ev.o.error;
       if (err.code === 'aborted') {
@@ -653,14 +759,29 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
         if (running.size === 0 && (await launch(0))) continue;
       }
       if (!FAILOVER_CODES.has(err.code)) {
-        err.attempts = launches;
-        throw err; // 차단/잘못된 요청/제한 시간 초과 → 다른 키로 보내도 소용없음
+        // 차단/잘못된 요청/없는 모델: 같은 모델에는 다시 보내도 소용없다 → 다른 모델이 있으면 그 모델에 묻는다
+        if (err.httpStatus === 404) retiredUntil.set(routes[ev.r.route]!.model, Date.now() + RETIRED_MS);
+        used[ev.r.route]!.closed = true;
+        const elsewhere = err.code !== 'timeout' && (running.size > 0 || openRoutes().length > 0);
+        if (!elsewhere) {
+          err.attempts = launches;
+          throw err;
+        }
       }
+      overloads = err.code === 'upstream_error' || err.code === 'stalled' ? overloads + 1 : 0;
       if (running.size === 0) {
-        // failover: 다른 키로 즉시 재요청 (같은 키는 가능한 한 피한다)
+        // failover: 다른 모델 / 다른 키로 즉시 재요청 (같은 키는 가능한 한 피한다).
+        // 모델마다 한 번씩(모델이 하나면 두 번) 바쁘다고 했으면 조금씩 쉬어 가며 다시 보낸다
+        const free = Math.max(2, routes.length);
+        if (overloads >= free) await rest(Math.min(4_000, t.overloadBackoffMs * 2 ** (overloads - free), Math.max(0, deadlineAt - Date.now() - t.minAttemptMs)));
         const wait = priority === 'batch' ? Math.min(t.batchAcquireWaitMs, (err.retryAfterMs ?? 0) + 1_000) : t.acquireWaitMs;
         if (!(await launch(wait))) break;
       }
+    }
+    if (parent.signal.aborted) {
+      const e = new GeminiError('aborted', 'aborted by caller');
+      e.attempts = launches;
+      throw e;
     }
     throw finalError();
   } finally {
@@ -675,6 +796,9 @@ export function __resetGeminiStateForTests() {
   mediaResolutionDisabled = false;
   sharedPool = null;
   sharedCoachPool = null;
+  sharedFallbacks = null;
+  overloadedUntil.clear();
+  retiredUntil.clear();
 }
 
 const promptCache = new Map<string, string>();

@@ -4,6 +4,8 @@ import { query, queryOne } from '../src/db.js';
 import { clock } from '../src/lib/time.js';
 import { applyPersonalHistory, getAnalysisJobs } from '../src/services/analysisJobs.js';
 import { ANALYSIS_VERSION, validateFoodAnalysis } from '../src/services/foodAnalysis.js';
+import { __resetGeminiStateForTests } from '../src/services/gemini.js';
+import { answerChunks, errorResponse, sse } from './helpers/fakeGemini.js';
 import { startTestApp, type TestUser } from './helpers/testApp.js';
 import { createTestDb, type TestDb } from './helpers/testDb.js';
 
@@ -322,4 +324,65 @@ describe('사진 올리기: 2장까지, 장당 2MB, 모두 이미지여야 한�
     const jobId = crypto.randomUUID();
     expect((await upload([['image', Buffer.from('plain text')]], `/meals/analyze/${jobId}/closeup`)).body.error!.code).toBe('UNSUPPORTED_IMAGE');
   });
+});
+
+describe('AI 서버가 잠깐 붐빌 때: 실패로 끝내지 않고 사진을 든 채 다시 시도한다', () => {
+  const ANSWER = {
+    image_type: 'food', is_food: true, list_total_kcal: null,
+    items: [{ from_label: false, label: null, name: '양갈비구이', generic_name: '양갈비구이', category: '양식', count: 6, grams_each: 50, estimated_grams: 300, grams_confidence: 'medium', reference: '접시', per_100g: { carbs: 0, protein: 25, fat: 18 } }],
+  };
+  const realFetch = globalThis.fetch;
+  /** Gemini 로 가는 요청만 가로챈다 (테스트 앱으로 가는 요청은 그대로) */
+  const withGemini = async (answer: (n: number, init: RequestInit) => Response, run: (calls: () => number) => Promise<void>) => {
+    let n = 0;
+    globalThis.fetch = (async (url: string, init: RequestInit) => (String(url).includes('generativelanguage') ? answer(++n, init) : realFetch(url, init))) as typeof fetch;
+    clock.now = () => new Date(); // 다시 시도하는 시간은 실제 시계로 잰다
+    __resetGeminiStateForTests();
+    try {
+      await run(() => n);
+    } finally {
+      globalThis.fetch = realFetch;
+      clock.now = () => now;
+      __resetGeminiStateForTests();
+    }
+  };
+  const photo = (tag: number) => [{ data: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, tag)]), mimeType: 'image/jpeg' }];
+
+  it('한 번의 시도가 모두 503 으로 끝나도, 작업은 "실패"가 아니라 대기로 돌아갔다가 성공한다', async () => {
+    await withGemini(
+      (n, init) => (n <= 3 ? errorResponse(503, { message: 'This model is currently experiencing high demand.' }) : sse(answerChunks(ANSWER), init.signal)),
+      async (calls) => {
+        const jobs = getAnalysisJobs();
+        const job = await jobs.submit(alice.id, photo(1));
+        const seen = new Set<string>();
+        let view = await jobs.waitFor(alice.id, job.id, 300);
+        for (let i = 0; i < 60 && view.status !== 'succeeded'; i++) {
+          seen.add(view.status);
+          view = await jobs.waitFor(alice.id, job.id, 300);
+        }
+        expect(view.status).toBe('succeeded');
+        expect(seen.has('failed')).toBe(false);
+        expect(calls()).toBeGreaterThan(3);
+        expect(view.result!.items[0]).toMatchObject({ name: '양갈비구이', estimated_grams: 300 });
+        expect(jobs.store.has(job.id)).toBe(false); // 끝나면 사진은 바로 지운다
+      },
+    );
+  }, 30_000);
+
+  it('다시 시도를 기다리는 동안 취소하면 사진을 지우고 더 보내지 않는다', async () => {
+    await withGemini(
+      () => errorResponse(503, { message: 'high demand' }),
+      async (calls) => {
+        const jobs = getAnalysisJobs();
+        const job = await jobs.submit(alice.id, photo(2));
+        while (calls() < 3) await new Promise((r) => setTimeout(r, 50));
+        await new Promise((r) => setTimeout(r, 400));
+        expect((await jobs.cancel(alice.id, job.id)).status).toBe('canceled');
+        expect(jobs.store.has(job.id)).toBe(false);
+        const before = calls();
+        await new Promise((r) => setTimeout(r, 2_500));
+        expect(calls()).toBe(before);
+      },
+    );
+  }, 30_000);
 });

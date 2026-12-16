@@ -367,6 +367,29 @@ export async function loadSessionsForDate(db: Db, userId: string, date: string) 
   };
 }
 
+/** 종목마다 그날 "전"에 든 가장 무거운 세트 */
+export interface PreviousBest {
+  weight_kg: number | null;
+  reps: number;
+  date: string;
+}
+
+/**
+ * 종목별 이전 최대: 그날보다 앞선 기록 가운데 가장 무거운 세트. 같은 무게면 횟수가 많은 것, 그것도 같으면 최근 것.
+ * 횟수만 적는 종목(턱걸이)은 가장 많이 한 횟수다. 시간으로 적는 종목은 없다. { 종목 id: 세트 }
+ */
+export async function previousBests(db: Db, userId: string, date: string): Promise<Record<string, PreviousBest>> {
+  const rows = await query<{ exercise_id: number; weight_kg: number | null; reps: number; local_date: string }>(
+    db,
+    `SELECT DISTINCT ON (s.exercise_id) s.exercise_id, t.weight_kg, t.reps, s.local_date
+       FROM workout_sessions s JOIN workout_sets t ON t.session_id = s.id
+      WHERE s.user_id = $1 AND s.local_date < $2 AND t.reps IS NOT NULL
+      ORDER BY s.exercise_id, t.weight_kg DESC NULLS LAST, t.reps DESC, s.local_date DESC`,
+    [userId, date],
+  );
+  return Object.fromEntries(rows.map((r) => [String(r.exercise_id), { weight_kg: r.weight_kg, reps: r.reps, date: r.local_date }]));
+}
+
 async function insertSets(db: Db, sessionId: number, sets: NormalizedSet[]): Promise<void> {
   await query(
     db,

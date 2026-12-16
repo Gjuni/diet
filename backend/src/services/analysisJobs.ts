@@ -15,7 +15,7 @@ import {
   type AnalyzedItem,
   type FoodAnalysis,
 } from './foodAnalysis.js';
-import { getKeyPool } from './gemini.js';
+import { analysisExhausted, getKeyPool } from './gemini.js';
 import { TempImageStore } from './tempImageStore.js';
 import { verifyCloseup, verifyFirstPass, type PendingCloseup } from './verifyLabel.js';
 
@@ -26,7 +26,8 @@ import { verifyCloseup, verifyFirstPass, type PendingCloseup } from './verifyLab
  *  → 영양성분을 읽은 결과는 검증(verifyLabel) → 끝나면(성공/실패/취소/만료 모두) 이미지를 먼저 파기하고, 분석 결과(JSON)만 DB 에 남긴다.
  *
  *  - DB 에는 이미지가 아니라 SHA-256 지문/크기/형식만 저장한다 (같은 사진 재업로드 시 결과 재사용).
- *  - 모든 키가 바쁘면 이미지를 보관한 채 대기열로 되돌려 다시 시도한다 → 재업로드 없이 버스트를 흡수.
+ *  - AI 서버가 바쁘거나 끊기면(503·정체·시간 초과·키 대기) 실패로 끝내지 않고, 이미지를 보관한 채 대기열로 되돌려 다시 시도한다
+ *    (retryWindowSec 동안). 화면에는 "분석하는 중"이 이어지고 사용자는 다시 올리지 않아도 된다.
  *  - 보관 시간(TTL)이 지나면 어떤 상태든 이미지를 파기하고 작업을 만료시킨다.
  *  - 끝난 작업은 image_purged_at 이 반드시 있어야 한다 (DB CHECK 제약).
  *  - needs_closeup: 읽은 숫자가 갈려서 표 영역을 확대한 사진이 필요하다. 원본은 이때 이미 파기했고, 앱이 자기가 가진 원본에서
@@ -38,6 +39,10 @@ export type JobStatus = 'queued' | 'processing' | 'needs_closeup' | 'succeeded' 
 const FINAL: ReadonlySet<JobStatus> = new Set(['succeeded', 'failed', 'canceled', 'expired']);
 /** 기다리던 쪽을 깨우는 상태: 끝났거나, 앱이 확대한 사진을 올릴 차례 */
 const SETTLED: ReadonlySet<JobStatus> = new Set([...FINAL, 'needs_closeup']);
+/** 잠시 뒤에 다시 하면 될 수 있는 실패 (AI 서버의 혼잡·끊김·느림, 깨진 응답) */
+const TRANSIENT: ReadonlySet<string> = new Set([
+  'all_keys_busy', 'rate_limited', 'upstream_error', 'network', 'stalled', 'incomplete', 'timeout', 'truncated', 'empty_response', 'invalid_json', 'schema_mismatch',
+]);
 /** 확대한 사진을 기다리는 시간. 지나면 그때까지의 값으로 끝낸다 */
 const CLOSEUP_WAIT_MS = 60_000;
 
@@ -93,6 +98,8 @@ export class AnalysisJobService {
   private readonly events = new EventEmitter();
   /** 작업별 사진 형식 (사진마다 다를 수 있다. DB 에는 첫 장의 형식만 남긴다) */
   private readonly mimes = new Map<string, string[]>();
+  /** 작업별로 다시 시도한 횟수 */
+  private readonly retries = new Map<string, number>();
   private sweepTimer?: ReturnType<typeof setInterval>;
 
   constructor() {
@@ -134,7 +141,7 @@ export class AnalysisJobService {
 
     const pool_ = getKeyPool();
     if (pool_.size === 0) throw aiFailure('not_configured');
-    if (pool_.isExhausted('interactive')) throw aiFailure('quota_exhausted');
+    if (analysisExhausted()) throw aiFailure('quota_exhausted');
 
     const counts = await queryOne<{ pending: number; today: number }>(
       pool,
@@ -186,6 +193,7 @@ export class AnalysisJobService {
 
   private async purgeImages(id: string) {
     this.mimes.delete(id);
+    this.retries.delete(id);
     await this.store.purge(id);
   }
 
@@ -321,14 +329,20 @@ export class AnalysisJobService {
         return;
       }
 
-      // 키가 모두 바빠 시작조차 못 했으면: 이미지를 보관한 채 대기열 앞쪽으로 되돌린다
-      if (!run.result && run.errorCode === 'all_keys_busy' && job.expires_at.getTime() - Date.now() > 15_000) {
-        await query(
+      // 일시적인 장애면: 이미지를 보관한 채 대기열로 되돌려 조금 뒤 다시 한다 (1.5초, 3초, 6초 … 10초 간격)
+      const tried = this.retries.get(id) ?? 0;
+      const delay = Math.min(10_000, 1_500 * 2 ** tried);
+      const retryUntil = job.expires_at.getTime() - this.ttlMs + Math.min(config.analysis.retryWindowSec * 1000, this.ttlMs - 20_000);
+      if (!run.result && TRANSIENT.has(run.errorCode ?? '') && clock.now().getTime() + delay < retryUntil) {
+        const back = await queryOne(
           pool,
-          `UPDATE food_analysis_jobs SET status = 'queued', attempts = attempts + $2 WHERE id = $1 AND status = 'processing'`,
+          `UPDATE food_analysis_jobs SET status = 'queued', attempts = attempts + $2 WHERE id = $1 AND status = 'processing' RETURNING id`,
           [id, run.attempts],
         );
-        setTimeout(() => this.enqueue(id, true), 1_000).unref();
+        if (!back) return; // 그 사이 취소되거나 만료됐다
+        this.retries.set(id, tried + 1);
+        console.info(`[analysis] job=${id} ${run.errorCode} → ${delay / 1000}초 뒤 다시 시도 (${tried + 1}번째)`);
+        setTimeout(() => this.enqueue(id, true), delay).unref();
         return;
       }
 
@@ -364,23 +378,27 @@ export class AnalysisJobService {
   }
 
   /** 확대한 사진을 기다린다: 원본은 지금 파기하고, 그때까지의 결과를 작업에 남긴다 */
-  private async askCloseup(id: string, result: StoredResult, u: Omit<FinishPatch, 'status' | 'result'>) {
+  private async askCloseup(id: string, result: StoredResult, u: Omit<FinishPatch, 'status' | 'result'>, phase: 'first' | 'closeup' = 'first') {
     await this.purgeImages(id);
     const now = clock.now();
     const row = await queryOne<JobRow>(
       pool,
       `UPDATE food_analysis_jobs
           SET status = 'needs_closeup', result = $2, attempts = attempts + $3, model = coalesce($4, model), api_key_id = coalesce($5, api_key_id),
-              tokens_in = $6, tokens_out = $7, latency_ms = $8, image_purged_at = $9, expires_at = $10
+              tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out), latency_ms = coalesce($8, latency_ms),
+              image_purged_at = coalesce(image_purged_at, $9), expires_at = $10
         WHERE id = $1 AND status = 'processing' RETURNING ${COLUMNS}`,
       [id, JSON.stringify(result), u.attempts ?? 0, u.model ?? null, u.keyId ?? null, u.tokensIn ?? null, u.tokensOut ?? null, u.latencyMs ?? null, now, new Date(now.getTime() + CLOSEUP_WAIT_MS)],
     );
-    if (row && row.attempts > 0) await this.logUsage(row.user_id, { status: 'succeeded', ...u, attempts: row.attempts });
+    if (row && (phase === 'first' ? row.attempts > 0 : (u.attempts ?? 0) > 0)) {
+      await this.logUsage(row.user_id, { status: 'succeeded', ...u, attempts: phase === 'first' ? row.attempts : u.attempts });
+    }
     this.events.emit(id);
   }
 
   /**
-   * 확대한 사진을 받아 값을 정하고 작업을 끝낸다. 작업당 한 번만 받는다 (본인 작업이고 needs_closeup 일 때만).
+   * 확대한 사진을 받아 값을 정하고 작업을 끝낸다. 표 하나에 한 번만 받는다 (본인 작업이고 needs_closeup 일 때만).
+   * 서로 다른 제품의 표 2장을 올렸고 둘 다 확대가 필요하면, 첫 표를 정한 뒤 두 번째 표의 사진을 이어서 요청한다.
    * 사진을 디스크에 쓰지 않고 이 요청 안에서 읽은 뒤 버린다. image 가 없으면 그때까지의 값으로 끝낸다.
    */
   async closeup(userId: string, jobId: string, image: AnalysisImage | null): Promise<JobView> {
@@ -409,7 +427,9 @@ export class AnalysisJobService {
         items = items.map((it, i) => (i === pending.item ? r.item : it));
         attempts = r.attempts;
       }
+      const [next, ...rest] = pending?.next ?? [];
       if (ctrl.signal.aborted) await this.finish(jobId, { status: 'canceled', errorCode: 'canceled', attempts });
+      else if (next) await this.askCloseup(jobId, { ...result, items, pending: { ...next, next: rest } }, { attempts }, 'closeup');
       else await this.finish(jobId, { status: 'succeeded', result: { ...result, items }, attempts, latencyMs: Date.now() - started }, 'closeup');
     } catch (err) {
       await this.finish(jobId, { status: 'failed', errorCode: 'internal' });

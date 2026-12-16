@@ -27,6 +27,7 @@ import {
   listCategoryTree,
   loadSessionsForDate,
   MAX_SETS,
+  previousBests,
   unmarkExercisedIfEmpty,
   updateCategory,
   updateExercise,
@@ -171,18 +172,24 @@ workoutsRouter.delete('/exercises/:id', async (req, res) => {
 // -----------------------------------------------------------------------------
 
 /**
+ * bests: 종목마다 그날 전에 든 가장 무거운 세트 → 세트를 적는 화면이 "이전 최대 60kg × 6회" 를 바로 보여 준다.
  * GET /api/workouts/days/:date — 해당 날짜 세션과 세트, 소모 칼로리(burn), 그날의 운동 정리(있으면), 진행 중인 타이머(있으면).
  * 미래 날짜는 403
  */
 workoutsRouter.get('/days/:date', async (req, res) => {
   const { userId } = getAuth(req);
   const date = parseDateParam(req.params.date);
-  const [day, summary, timer] = await Promise.all([loadSessionsForDate(pool, userId, date), getSummary(userId, date), getActiveTimer(userId)]);
+  const [day, summary, timer, bests] = await Promise.all([
+    loadSessionsForDate(pool, userId, date),
+    getSummary(userId, date),
+    getActiveTimer(userId),
+    previousBests(pool, userId, date),
+  ]);
   // burn: 그날의 소모 칼로리와 계산 내역. 저장해 둔 값이 아니라 지금의 기록으로 계산한다 → 타이머를 쓰지 않아도, 기록을 고쳐도 바로 맞는다.
   const burn = await burnOf(userId, date, day.sessions);
   // 운동 정리에 적어 둔 칼로리도 같은 값으로 보여 준다 (공식이 바뀌기 전에 만든 정리와 어긋나지 않게)
   const view = summary && burn ? { ...summary, kcal: burn.kcal } : summary;
-  res.json({ date, today: todayKst(clock.now()), ...day, summary: view, burn, active_timer: timerView(timer) });
+  res.json({ date, today: todayKst(clock.now()), ...day, summary: view, burn, active_timer: timerView(timer), bests });
 });
 
 // -----------------------------------------------------------------------------

@@ -144,6 +144,11 @@ export const config = {
     model: str('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
     thinkingLevel: str('GEMINI_THINKING_LEVEL', 'low'),
     /**
+     * 사진 분석의 대체 모델 (쉼표 구분, 앞에서부터). 기본 모델이 "사용자가 몰려 있다"(503)고 하거나 느리면 같은 요청을 이 모델로 보낸다.
+     * 무료 한도는 모델마다 따로라서 기본 모델의 한도를 쓰지 않는다. (2026-12-16 측정: 3.5-flash-lite 는 12번 중 2번이 503)
+     */
+    fallbackModels: splitKeys(str('GEMINI_FALLBACK_MODELS', 'gemini-3.1-flash-lite,gemini-3.6-flash')),
+    /**
      * 음식 사진의 100g당 영양값을 식약처 자료(data/foods.json)에서 찾아 넣을지. false 면 AI 추정값만 쓴다.
      */
     foodDbLookup: bool('FOOD_DB_LOOKUP', true),
@@ -260,6 +265,11 @@ export const config = {
     workerConcurrency: int('ANALYSIS_WORKER_CONCURRENCY', 0),
     /** 사용자당 동시에 진행 중일 수 있는 분석 작업 수 */
     maxPendingPerUser: int('ANALYSIS_MAX_PENDING_PER_USER', 3),
+    /**
+     * AI 서버의 일시적인 장애(혼잡·끊김·시간 초과)면 이 시간 동안은 실패로 끝내지 않고 사진을 든 채 다시 시도한다.
+     * 화면에는 "분석하는 중"이 이어진다. 이미지 보관 시간(imageTtlSec)보다 짧아야 한다.
+     */
+    retryWindowSec: int('ANALYSIS_RETRY_WINDOW_SEC', 150),
     /** 같은 사진을 다시 올리면 이 시간 안의 기존 결과를 재사용 (AI 호출 절약) */
     dedupWindowSec: int('ANALYSIS_DEDUP_WINDOW_SEC', 600),
     /** 저장하지 않은 분석 결과를 지우기까지의 시간 (식사로 저장하면 그 순간 지운다) */

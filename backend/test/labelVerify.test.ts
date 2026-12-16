@@ -450,3 +450,38 @@ describe('줄마다의 열량과 전체 합계를 함께 맞춘다 (fitToTotals)
     }
   });
 });
+
+describe('서로 다른 제품의 표 2장: 표마다 따로 확인한다', () => {
+  beforeEach(() => __resetGeminiStateForTests());
+  const A: AnalysisImage = { data: Buffer.from('label-a'), mimeType: 'image/jpeg' };
+  const B: AnalysisImage = { data: Buffer.from('label-b'), mimeType: 'image/png' };
+  const LATTE = label({ serving_name: '1회 제공량', per_serving: col(255, 43.4, 12.2, 10.3), bbox: [0.2, 0.3, 0.8, 0.7] });
+  const two = (a: RawLabel, b: RawLabel, over: Array<Record<string, unknown>> = [{}, {}]) => {
+    const row = (l: RawLabel, name: string, x: Record<string, unknown>) => ({ from_label: true, label: l, name, generic_name: null, category: '기타', count: null, grams_each: null, estimated_grams: null, grams_confidence: 'high', reference: null, per_100g: null, ...x });
+    const r = validateFoodAnalysis({ image_type: 'label', image_types: ['label', 'nutrition_screen'], is_food: true, list_total_kcal: null, items: [row(a, '과자', over[0]!), row(b, '라떼', over[1]!)] });
+    if (!r.ok) throw new Error(r.reason);
+    return r.value;
+  };
+
+  it('각 표가 있는 사진을 따로 보내 대조하고, 숫자를 섞지 않는다', async () => {
+    const read = vi.fn(async (image: AnalysisImage) => (image === A ? TRUE_LABEL : LATTE));
+    const verifier = { available: true, read } as unknown as LabelVerifier;
+    const r = await verifyFirstPass(two({ ...MISREAD, image: 1 }, { ...LATTE, image: 2 }), [A, B], { verifier, pool: noBudget(), remainingMs: 20_000 });
+    expect(read.mock.calls.map((c) => c[0])).toEqual([A, B]);
+    expect(r.pending).toBeNull();
+    expect(r.items.map((i) => [i.name, i.nutrition!.kcal, i.verify])).toEqual([['과자', 263, 'resolved_by_evidence'], ['라떼', 255, 'ok']]);
+  });
+
+  it('모델이 사진 번호를 label 이 아니라 source_image 에만 적어도 맞는 사진을 쓴다', async () => {
+    const read = vi.fn(async (image: AnalysisImage) => (image === A ? TRUE_LABEL : LATTE));
+    await verifyFirstPass(two(TRUE_LABEL, LATTE, [{ source_image: 1 }, { source_image: 2 }]), [A, B], { verifier: { available: true, read } as unknown as LabelVerifier, pool: noBudget(), remainingMs: 20_000 });
+    expect(read.mock.calls.map((c) => c[0])).toEqual([A, B]);
+  });
+
+  it('둘 다 갈리면 확대한 사진을 차례로 요청한다', async () => {
+    const other = { ...LATTE, per_serving: col(255, 43.4, 12.2, 10.2) };
+    const read = vi.fn(async () => other);
+    const r = await verifyFirstPass(two({ ...LATTE, image: 1 }, { ...LATTE, image: 2 }), [A, B], { verifier: { available: true, read } as unknown as LabelVerifier, pool: noBudget(), remainingMs: 20_000 });
+    expect(r.pending).toMatchObject({ item: 0, image: 0, next: [{ item: 1, image: 1 }] });
+  });
+});

@@ -314,3 +314,27 @@ describe('종목 목록: 예전에 했던 종목 찾기용 정보', () => {
     expect(after.find((e) => e.name === '런지')).toMatchObject({ last_date: null, session_count: 0 });
   });
 });
+
+describe('이전 최대: 종목마다 그날 전에 든 가장 무거운 세트', () => {
+  const bests = async (u: TestUser, date: string) => (await app.as(u).get(`/workouts/days/${date}`)).body.bests as Record<string, { weight_kg: number | null; reps: number; date: string }>;
+
+  it('가장 무거운 세트(같은 무게면 횟수가 많은 것)를 주고, 그날 한 것과 남의 기록은 넣지 않는다', async () => {
+    const carol = await app.signup('캐롤');
+    const mine = (await app.as(carol).get('/workouts/categories')).body.categories as CategoryNode[];
+    const id = (name: string) => mine.flatMap((c) => c.exercises).find((e) => e.name === name)!.id;
+    const log = (u: TestUser, exercise_id: number, date: string, sets: unknown[]) => app.as(u).post('/workouts/sessions', { exercise_id, date, sets });
+    const squat = id('스쿼트');
+    expect(await bests(carol, '2026-11-20')).toEqual({});
+    await log(carol, squat, '2026-11-10', [{ weight_kg: 60, reps: 5 }, { weight_kg: 60, reps: 6 }, { weight_kg: 50, reps: 12 }]);
+    await log(carol, squat, '2026-11-15', [{ weight_kg: 55, reps: 10 }]);
+    await log(carol, squat, '2026-11-20', [{ weight_kg: 80, reps: 3 }]);
+    await log(bob, exercise('스쿼트').id, '2026-11-10', [{ weight_kg: 200, reps: 1 }]);
+    expect((await bests(carol, '2026-11-20'))[String(squat)]).toEqual({ weight_kg: 60, reps: 6, date: '2026-11-10' });
+    // 지난 날짜를 열면 그날 전의 것만
+    expect(await bests(carol, '2026-11-10')).toEqual({});
+    // 횟수만 적는 종목은 가장 많이 한 횟수
+    const pull = (await app.as(carol).post('/workouts/exercises', { category_id: mine[0]!.id, name: '맨몸 풀업', measure: 'reps' })).body.exercise.id as number;
+    await log(carol, pull, '2026-11-12', [{ reps: 8 }, { reps: 11 }]);
+    expect((await bests(carol, '2026-11-20'))[String(pull)]).toEqual({ weight_kg: null, reps: 11, date: '2026-11-12' });
+  });
+});

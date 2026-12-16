@@ -407,6 +407,11 @@ export class GeminiKeyPool {
         console.error(`[gemini-pool] ${k.label} 키가 유효하지 않거나 권한이 없습니다. 1시간 동안 제외합니다.`);
         this.store?.record(k.id, k.dayKey, { failures: 1 });
         return;
+      case 'overloaded':
+        // 모델이 바쁘거나 느린 것(5xx·정체)은 키의 잘못이 아니다 → 키를 막지 않는다.
+        // (전에는 3번이면 그 키를 60초 막아서, 모델이 잠깐 몰리면 모든 키가 막히고 멀쩡해진 뒤에도 실패했다)
+        this.store?.record(k.id, k.dayKey, { failures: 1 });
+        return;
       case 'upstream_error':
       case 'network':
       case 'stalled':

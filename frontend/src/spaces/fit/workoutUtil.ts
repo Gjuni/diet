@@ -1,4 +1,4 @@
-import type { Exercise, Measure, WorkoutCategory, WorkoutSession, WorkoutSet } from '../../api/types';
+import type { Exercise, Measure, PreviousBest, WorkoutCategory, WorkoutSession, WorkoutSet } from '../../api/types';
 import { fmtDuration, n2 } from '../../lib/format';
 
 /** 유산소 종목이 들어가는 카테고리 이름 (서버의 추천 종목 목록과 같다) */
@@ -67,24 +67,60 @@ export const normalizeName = (text: string) => text.replace(/\s+/g, '').toLowerC
 /** 운동 시간 표기: 분 단위로 반올림하고, 아주 짧아도 1분으로 적는다 */
 export const minutesText = (sec: number) => fmtDuration(Math.max(60, Math.round(sec / 60) * 60));
 
-/** 숫자만 받는 칸의 값 → 정수 (비었으면 null, 숫자가 아니면 NaN) */
-/**
- * 저장을 누르지 않고 시트를 닫을 때(✕ · 바깥 · Esc)의 동작: 적은 것이 있으면 저장하고 닫는다.
- *  - 바뀐 것이 없으면 그냥 닫는다.
- *  - 저장할 수 없는 값이면(빈 칸, 범위 밖) 닫지 않고 무엇이 틀렸는지 보여 준다. 그 상태에서 한 번 더 닫으면 저장하지 않고 닫는다.
- * save 는 저장에 성공하면 true (성공하면 스스로 닫는다).
- */
-export function leaveSaving(opts: { dirty: boolean; busy: boolean; warned: boolean; save: () => Promise<boolean>; close: () => void; warn: () => void }): void {
-  if (opts.busy) return;
-  if (!opts.dirty || opts.warned) return opts.close();
-  void opts.save().then((ok) => {
-    if (!ok) opts.warn();
-  });
+/** 이전 최대 한 줄: '60kg × 6회', 횟수만 적는 종목은 '15회' */
+export const bestText = (b: PreviousBest): string => (b.weight_kg === null ? `${b.reps}회` : `${n2(b.weight_kg)}kg × ${b.reps}회`);
+
+// -----------------------------------------------------------------------------
+// 세트 입력 → 저장할 값
+// -----------------------------------------------------------------------------
+/** 세트 입력 줄 (칸에 적힌 글자 그대로) */
+export interface SetDraft {
+  weight: string;
+  reps: string;
+  min: string;
+  sec: string;
 }
 
-/** 저장할 수 없는 값을 둔 채 닫으려 했을 때 오류 아래에 붙는 말 */
+const toNum = (v: string) => Number(v.replace(',', '.'));
+
+/**
+ * 적은 줄 가운데 저장할 세트만 고른다.
+ *  - **횟수를 적지 않은 세트는 기록하지 않는다** (무게만 적은 줄은 아직 하지 않은 세트다). 시간 종목은 시간을 적지 않은 줄.
+ *  - 횟수는 적었는데 무게가 없거나 값이 범위를 벗어난 줄이 있으면 무엇이 빠졌는지 알려 준다(error). 부르는 쪽은 고칠 때까지 저장을 미룬다.
+ */
+export function setsToSave(measure: Measure, drafts: SetDraft[]): { sets: Array<Record<string, number>>; error: string | null } {
+  const sets: Array<Record<string, number>> = [];
+  let error: string | null = null;
+  drafts.forEach((d, i) => {
+    const bad = (message: string) => {
+      error ??= `${i + 1}세트: ${message}`;
+    };
+    if (measure === 'duration') {
+      if (!d.min.trim() && !d.sec.trim()) return;
+      const total = (d.min.trim() ? toNum(d.min) : 0) * 60 + (d.sec.trim() ? toNum(d.sec) : 0);
+      if (!Number.isInteger(total) || total < 1 || total > 86_400) return bad('시간은 1초 이상 24시간 이하로 적어 주세요.');
+      sets.push({ duration_sec: total });
+      return;
+    }
+    if (!d.reps.trim()) return;
+    const reps = toNum(d.reps);
+    if (!Number.isInteger(reps) || reps < 1 || reps > 1000) return bad('횟수는 1~1000 사이 정수로 적어 주세요.');
+    if (measure === 'reps') {
+      sets.push({ reps });
+      return;
+    }
+    if (!d.weight.trim()) return bad('무게를 적어 주세요.');
+    const weight = toNum(d.weight);
+    if (!(weight > 0 && weight <= 1000)) return bad('무게는 0보다 크고 1000kg 이하로 적어 주세요.');
+    sets.push({ weight_kg: weight, reps });
+  });
+  return { sets, error };
+}
+
+/** 저장하지 못한 것을 둔 채 닫으려 했을 때 오류 아래에 붙는 말 */
 export const LEAVE_HINT = '한 번 더 닫으면 저장하지 않고 닫아요.';
 
+/** 숫자만 받는 칸의 값 → 정수 (비었으면 null, 숫자가 아니면 NaN) */
 export const toInt = (text: string): number | null => {
   const t = text.trim();
   if (t === '') return null;

@@ -1,25 +1,18 @@
 import { useRef, useState } from 'react';
 import { api, errorMessage } from '../../api/client';
-import type { Measure, WorkoutSession } from '../../api/types';
+import type { Measure, PreviousBest, WorkoutSession } from '../../api/types';
 import { BottomSheet, Button, ConfirmButton, Field, IconButton, IconClose, IconPlus, useToast } from '../../design';
+import { SAVE_TEXT, useAutoSave } from '../../lib/autoSave';
 import { isValidTime } from '../../lib/date';
 import { fmtDuration, n0 } from '../../lib/format';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
-import { LEAVE_HINT, leaveSaving, toInt } from './workoutUtil';
+import { useSheetClose } from './useSheetClose';
+import { bestText, LEAVE_HINT, setsToSave, toInt, type SetDraft } from './workoutUtil';
 
-interface Draft {
-  weight: string;
-  reps: string;
-  min: string;
-  sec: string;
-}
+const blank = (): SetDraft => ({ weight: '', reps: '', min: '', sec: '' });
 
-const blank = (): Draft => ({ weight: '', reps: '', min: '', sec: '' });
-const isBlank = (d: Draft) => !d.weight.trim() && !d.reps.trim() && !d.min.trim() && !d.sec.trim();
-const toNum = (v: string) => Number(v.replace(',', '.'));
-
-function draftsOf(session: WorkoutSession): Draft[] {
+function draftsOf(session: WorkoutSession): SetDraft[] {
   return session.sets.map((s) => ({
     weight: s.weight_kg === null ? '' : String(s.weight_kg),
     reps: s.reps === null ? '' : String(s.reps),
@@ -28,43 +21,33 @@ function draftsOf(session: WorkoutSession): Draft[] {
   }));
 }
 
-/** 입력한 줄을 서버 형식으로. 빈 줄은 건너뛰고, 잘못된 줄이 있으면 무엇을 고쳐야 하는지 알려 준다. */
-function toPayload(measure: Measure, drafts: Draft[]): { sets: Array<Record<string, number>>; error: string | null } {
-  const sets: Array<Record<string, number>> = [];
-  for (const [i, d] of drafts.entries()) {
-    if (isBlank(d)) continue;
-    const n = i + 1;
-    if (measure === 'duration') {
-      const total = (toNum(d.min) || 0) * 60 + (toNum(d.sec) || 0);
-      if (!Number.isInteger(total) || total < 1 || total > 86_400) return { sets, error: `${n}세트: 시간은 1초 이상 24시간 이하로 적어 주세요.` };
-      sets.push({ duration_sec: total });
-      continue;
-    }
-    const reps = toNum(d.reps);
-    if (!Number.isInteger(reps) || reps < 1 || reps > 1000) return { sets, error: `${n}세트: 횟수는 1~1000 사이 정수로 적어 주세요.` };
-    if (measure === 'reps') {
-      sets.push({ reps });
-      continue;
-    }
-    const weight = toNum(d.weight);
-    if (!(weight > 0 && weight <= 1000)) return { sets, error: `${n}세트: 무게는 0보다 크고 1000kg 이하로 적어 주세요.` };
-    sets.push({ weight_kg: weight, reps });
-  }
-  if (sets.length === 0) return { sets, error: '세트를 1개 이상 적어 주세요.' };
-  return { sets, error: null };
+/** 서버로 보내는 값 (세트는 전체를 새로 보낸다) */
+interface SessionValue {
+  time: string;
+  memo: string | null;
+  sets: Array<Record<string, number>>;
+  /** 시간으로 적는 종목만: 직접 적은 칼로리. 비웠으면 null → 적어 둔 값을 지운다 */
+  kcal?: number | null;
 }
 
-/** 운동 세션 입력 시트 (추가 / 수정). 수정은 세트 전체를 새로 보낸다. 저장을 누르지 않고 닫아도 적은 것은 저장된다. */
+/**
+ * 운동 세션 입력 시트 (추가 / 수정). 저장 버튼이 없다: 체중 칸처럼 적으면 바로 저장된다.
+ *  - 횟수를 적지 않은 세트는 기록하지 않는다. 처음 저장할 때 기록이 만들어지고, 그 뒤로는 같은 기록을 고친다.
+ *  - 세트 칸 위에 "이전 최대 60kg × 6회": 이 종목에서 그날 전에 든 가장 무거운 세트.
+ */
 export function SessionSheet({
   exercise,
   date,
   session,
+  best,
   kcalPerMin,
   onClose,
 }: {
   exercise: { id: number; name: string; measure: Measure };
   date: string;
   session: WorkoutSession | null;
+  /** 이 종목의 이전 최대. 처음 하는 종목이면 없다 */
+  best?: PreviousBest | null;
   /** 시간으로 적는 종목: 1분의 소모 칼로리 (서버가 내 체중으로 계산). 적은 시간의 소모 칼로리를 미리 보여 준다 */
   kcalPerMin?: number | null;
   onClose: () => void;
@@ -73,70 +56,71 @@ export function SessionSheet({
   const { changed } = useFit();
   const toast = useToast();
   const measure = exercise.measure;
-  const [drafts, setDrafts] = useState<Draft[]>(() => (session ? draftsOf(session) : [blank()]));
+  const [drafts, setDrafts] = useState<SetDraft[]>(() => (session ? draftsOf(session) : [blank()]));
   const [time, setTime] = useState(session?.time_kst ?? (date === today ? nowKst().time : '12:00'));
   const [memo, setMemo] = useState(session?.memo ?? '');
   /** 시간으로 적는 종목만: 기계나 워치에 찍힌 칼로리 (비우면 시간으로 계산한 값을 쓴다) */
   const [kcal, setKcal] = useState(session?.kcal_input == null ? '' : String(session.kcal_input));
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  // 닫을 때 저장할지: 열었을 때와 달라졌는지로 본다 (새 기록은 아무것도 적지 않았으면 그냥 닫는다)
-  const typed = JSON.stringify([drafts, time, memo, kcal]);
-  const opened = useRef(typed).current;
-  const dirty = typed !== opened && !(session === null && drafts.every(isBlank));
-  const [warnedAt, setWarnedAt] = useState<string | null>(null);
-  const warned = warnedAt === typed;
 
-  const update = (i: number, patch: Partial<Draft>) => setDrafts((prev) => prev.map((d, j) => (j === i ? { ...d, ...patch } : d)));
+  const typedKcal = toInt(kcal);
+  const { sets, error: setsError } = setsToSave(measure, drafts);
+  const problem =
+    setsError ??
+    (!isValidTime(time) ? '시각을 다시 입력해 주세요.' : typedKcal !== null && !(typedKcal >= 1 && typedKcal <= 5000) ? '칼로리는 1~5000 사이로 적어 주세요.' : null);
+  const value = ((): SessionValue | null => {
+    // 고칠 것이 남아 있는 동안에는 보내지 않는다 (무게를 고치려고 잠깐 지운 세트가 기록에서 빠지지 않게. 앞서 저장한 것은 그대로다)
+    if (sets.length === 0 || problem) return null;
+    return { time, memo: memo.trim() || null, sets, ...(measure === 'duration' ? { kcal: typedKcal } : {}) };
+  })();
+
+  /** 고치는 중인 기록. 새 기록이면 처음 저장할 때 생긴다 */
+  const savedId = useRef<number | null>(session?.id ?? null);
+  const touched = useRef(false);
+  const opened = useRef(session ? value : null).current;
+  const auto = useAutoSave<SessionValue>(value, {
+    initial: opened,
+    save: async (v) => {
+      if (savedId.current !== null) await api(`/workouts/sessions/${savedId.current}`, { method: 'PATCH', body: v });
+      else {
+        const body = { ...v, exercise_id: exercise.id, date, kcal: v.kcal ?? undefined };
+        savedId.current = (await api<{ session: { id: number } }>('/workouts/sessions', { method: 'POST', body })).session.id;
+      }
+      touched.current = true;
+    },
+  });
+  const [error, setError] = useState<string | null>(null);
+  const { message: saveMessage, warned, leaveField, close } = useSheetClose({
+    auto,
+    problem,
+    typed: JSON.stringify([drafts, time, memo, kcal]),
+    onClose: async () => {
+      // 이 시트에서 새로 만든 기록인데 세트를 모두 지웠다 → 기록도 남기지 않는다
+      if (!session && savedId.current !== null && sets.length === 0) {
+        await api(`/workouts/sessions/${savedId.current}`, { method: 'DELETE' }).catch(() => undefined);
+      }
+      if (touched.current) changed();
+      onClose();
+    },
+  });
+
+  const update = (i: number, patch: Partial<SetDraft>) => setDrafts((prev) => prev.map((d, j) => (j === i ? { ...d, ...patch } : d)));
   // 새 세트는 빈칸으로 만든다 (앞 세트의 값을 가져오지 않는다 — 한 것만 적는다)
   const addSet = () => setDrafts((prev) => (prev.length >= 50 ? prev : [...prev, blank()]));
   const removeSet = (i: number) => setDrafts((prev) => (prev.length === 1 ? [blank()] : prev.filter((_, j) => j !== i)));
 
-  const preview = toPayload(measure, drafts);
-  const volume = preview.sets.reduce((a, s) => a + (s.weight_kg ?? 0) * (s.reps ?? 0), 0);
-  const totalSec = preview.sets.reduce((a, s) => a + (s.duration_sec ?? 0), 0);
-  const typedKcal = toInt(kcal);
+  const volume = sets.reduce((a, x) => a + (x.weight_kg ?? 0) * (x.reps ?? 0), 0);
+  const totalSec = sets.reduce((a, x) => a + (x.duration_sec ?? 0), 0);
   const estimate = measure === 'duration' && kcalPerMin != null && totalSec > 0 ? Math.round((kcalPerMin * totalSec) / 60) : null;
-
-  const save = async (): Promise<boolean> => {
-    const fail = (message: string) => {
-      setError(message);
-      return false;
-    };
-    setError(null);
-    const { sets, error: bad } = toPayload(measure, drafts);
-    if (bad) return fail(bad);
-    if (!isValidTime(time)) return fail('시각을 다시 입력해 주세요.');
-    if (typedKcal !== null && !(typedKcal >= 1 && typedKcal <= 5000)) return fail('칼로리는 1~5000 사이로 적어 주세요.');
-    setBusy(true);
-    try {
-      const memoValue = memo.trim() || null;
-      // 시간으로 적는 종목만 칼로리를 보낸다 (비웠으면 null → 적어 둔 값을 지운다)
-      const kcalValue = measure === 'duration' ? { kcal: typedKcal } : {};
-      if (session) await api(`/workouts/sessions/${session.id}`, { method: 'PATCH', body: { time, memo: memoValue, sets, ...kcalValue } });
-      else await api('/workouts/sessions', { method: 'POST', body: { exercise_id: exercise.id, date, time, memo: memoValue, sets, ...kcalValue } });
-      changed();
-      toast('운동을 저장했어요');
-      onClose();
-      return true;
-    } catch (e) {
-      return fail(errorMessage(e));
-    } finally {
-      setBusy(false);
-    }
-  };
+  const message = error ?? saveMessage;
 
   return (
-    <BottomSheet
-      title={exercise.name}
-      onClose={() => leaveSaving({ dirty, busy, warned, save, close: onClose, warn: () => setWarnedAt(typed) })}
-      footer={
-        <Button variant="primary" block disabled={busy} onClick={() => void save()}>
-          {busy ? '저장하는 중' : '저장'}
-        </Button>
-      }
-    >
-      <div className="sets">
+    <BottomSheet title={exercise.name} onClose={close}>
+      {best && (
+        <p className="best">
+          이전 최대 <b>{bestText(best)}</b>
+        </p>
+      )}
+      <div className="sets" onBlur={leaveField}>
         <div className={`set set-head${measure === 'reps' ? ' set--single' : ''}`} aria-hidden="true">
           <span />
           {measure === 'weight_reps' && <span>무게 (kg)</span>}
@@ -177,10 +161,13 @@ export function SessionSheet({
         <p className="small sub num" aria-live="polite">
           {measure === 'duration'
             ? `${totalSec > 0 ? fmtDuration(totalSec) : '0분'}${typedKcal !== null && Number.isFinite(typedKcal) ? `, 직접 적은 ${n0(typedKcal)}kcal` : estimate !== null ? `, 약 ${n0(estimate)}kcal` : ''}`
-            : `${preview.sets.length}세트${measure === 'weight_reps' ? `, 볼륨 ${n0(volume)}kg` : ''}`}
+            : `${sets.length}세트${measure === 'weight_reps' ? `, 볼륨 ${n0(volume)}kg` : ''}`}
         </p>
       </div>
-      <div className="grid-2">
+      <p className="small sub save-state" role="status">
+        {SAVE_TEXT[auto.status]}
+      </p>
+      <div className="grid-2" onBlur={leaveField}>
         <Field label="시각">
           <input className="input" type="time" value={time} onChange={(e) => setTime(e.target.value)} />
         </Field>
@@ -196,12 +183,12 @@ export function SessionSheet({
       </div>
       {measure === 'duration' && (
         <Field label="메모 (선택)">
-          <input className="input" maxLength={200} value={memo} onChange={(e) => setMemo(e.target.value)} enterKeyHint="done" />
+          <input className="input" maxLength={200} value={memo} onChange={(e) => setMemo(e.target.value)} onBlur={leaveField} enterKeyHint="done" />
         </Field>
       )}
-      {error && (
+      {message && (
         <p className="notice notice--error" role="alert">
-          {error}
+          {message}
           {warned && ` ${LEAVE_HINT}`}
         </p>
       )}

@@ -1179,6 +1179,24 @@
   gap: var(--space-2);
 }
 
+/* 이전 최대 60kg × 6회: 세트 칸 바로 위 한 줄 */
+.best {
+  font-size: var(--font-small);
+  color: var(--color-text-sub);
+}
+
+.best b {
+  font-family: var(--font-figure);
+  font-variant-numeric: tabular-nums;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--color-text);
+}
+
+.save-state {
+  text-align: right;
+}
+
 .set {
   display: grid;
   grid-template-columns: 2.5em 1fr 1fr 44px;

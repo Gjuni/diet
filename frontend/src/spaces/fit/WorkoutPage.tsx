@@ -62,6 +62,8 @@ export function WorkoutPage() {
   const sessions = day.data?.sessions ?? [];
   /** 시간으로 적는 종목의 1분당 소모 칼로리 (세트 입력 시트가 미리 보여 주는 데 쓴다) */
   const kcalPerMin = (exerciseId: number) => categories.flatMap((c) => c.exercises).find((e) => e.id === exerciseId)?.kcal_per_min ?? null;
+  /** 이 종목에서 이 날짜 전에 든 가장 무거운 세트 */
+  const bestOf = (exerciseId: number) => day.data?.bests?.[String(exerciseId)] ?? null;
   const loggedIds = new Set(sessions.map((s) => s.exercise.id));
 
   /** 종목을 골랐을 때: 그날 이미 기록한 종목이면 그 기록을 열어 세트를 더 적게 하고, 아니면 새로 적는다 */
@@ -193,7 +195,7 @@ export function WorkoutPage() {
       </div>
 
       {sheet?.kind === 'new' && (
-        <SessionSheet key={`new-${sheet.exercise.id}`} exercise={sheet.exercise} date={date} session={null} kcalPerMin={sheet.exercise.kcal_per_min ?? kcalPerMin(sheet.exercise.id)} onClose={() => setSheet(null)} />
+        <SessionSheet key={`new-${sheet.exercise.id}`} exercise={sheet.exercise} date={date} session={null} best={bestOf(sheet.exercise.id)} kcalPerMin={sheet.exercise.kcal_per_min ?? kcalPerMin(sheet.exercise.id)} onClose={() => setSheet(null)} />
       )}
       {sheet?.kind === 'edit' && (
         <SessionSheet
@@ -201,6 +203,7 @@ export function WorkoutPage() {
           exercise={sheet.session.exercise}
           date={sheet.session.local_date}
           session={sheet.session}
+          best={bestOf(sheet.session.exercise.id)}
           kcalPerMin={kcalPerMin(sheet.session.exercise.id)}
           onClose={() => setSheet(null)}
         />
