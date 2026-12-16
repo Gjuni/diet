@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MoneyCategory, ScanRow } from '../../api/types';
 import { tallSlices } from '../../lib/image';
-import { batchOf, draftsOf, dropRepeated, inheritDates, problemOf, stripView, sumsOf, typedAmount, withType } from './scanUtil';
+import { alignBoxes, batchOf, draftsOf, dropRepeated, inheritDates, problemOf, stripView, sumsOf, textLines, typedAmount, withType } from './scanUtil';
 
 const D = { today: '2026-12-16', now: '15:30' };
 const row = (over: Partial<ScanRow> = {}): ScanRow => ({ type: 'expense', amount: 5600, sure: true, other: null, title: '스타벅스', memo: '스타벅스 · 라떼', date: '2026-12-15', time: '12:10', day: null, date_unsure: false, category_id: 3, skip: null, box: null, ...over });
@@ -107,6 +107,30 @@ describe('사진', () => {
     expect(0.21 * v.height).toBeGreaterThanOrEqual(v.top);
     expect(0.23 * v.height).toBeLessThanOrEqual(v.top + 44);
     expect(stripView([0.01, 0, 0.1, 0.02], photo, { width: 330, height: 44 })).toMatchObject({ left: 0, top: 0 });
+  });
+  it('밀린 금액의 자리를 사진의 실제 줄에 맞춘다 (바로 아래의 잔액 줄이나 옆줄로 가지 않는다)', async () => {
+    // 금액(높이 16, 진함)과 그 아래 잔액(높이 13, 회색)이 60px 마다 되풀이되고, 날짜 제목 때문에 한 번 더 벌어진다
+    const amounts = [100, 160, 220, 330, 390, 450, 560, 620];
+    const [width, height] = [40, 720];
+    const data = new Uint8ClampedArray(width * height * 4).fill(255);
+    const ink = (top: number, h: number, v: number) => {
+      for (let y = top; y < top + h; y++) for (let x = 8; x < 30; x += 3) data.fill(v, (y * width + x) * 4, (y * width + x) * 4 + 3);
+    };
+    for (const t of amounts) {
+      ink(t, 16, 0);
+      ink(t + 24, 13, 150);
+    }
+    const pixels = { data, width, height };
+    expect(textLines(pixels)).toHaveLength(16);
+    const drift = [0, 2, 3, 22, 20, 24, 38, 36]; // 잰 것과 같은 모양: 날짜 제목을 지날 때마다 더 밀린다
+    const rows = amounts.map((t, i) => row({ box: [0.7, (t + drift[i]!) / height, 0.95, (t + drift[i]! + 16) / height] }));
+    const top = async (list: ScanRow[]) => (await alignBoxes(list, async () => pixels)).map((r) => r.box && Math.round(r.box[1] * height));
+    expect(await top(rows)).toEqual(amounts);
+    expect(await top(rows.map((r, i) => (i === 3 ? { ...r, box: null } : r)))).toEqual(amounts.map((t, i) => (i === 3 ? null : t)));
+    // 줄이 나뉘지 않는 사진(기울어진 사진)이나 한 줄짜리는 알려 준 자리 그대로
+    const solid = { data: new Uint8ClampedArray(width * height * 4).map((_, i) => (i % 8 < 4 ? 0 : 255)), width, height };
+    expect(await alignBoxes(rows, async () => solid)).toEqual(rows);
+    expect(await alignBoxes(rows.slice(0, 1), async () => pixels)).toEqual(rows.slice(0, 1));
   });
   it('이어 붙인 긴 화면 캡처만 나누고, 조각끼리 겹치며 빠진 곳이 없다', () => {
     expect(tallSlices(1170, 2532)).toEqual([[0, 2532]]);

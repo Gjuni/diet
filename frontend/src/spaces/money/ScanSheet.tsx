@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, ApiError, errorMessage } from '../../api/client';
 import type { MoneyScan } from '../../api/types';
 import { BottomSheet, Button, Field, SegmentedControl, useToast } from '../../design';
 import { useTheme } from '../../design/theme';
 import { formatDateKo } from '../../lib/date';
 import { fmtKRW, fmtSigned } from '../../lib/format';
-import { photosForReading, type ReadablePhoto } from '../../lib/image';
+import { columnPixels, photosForReading, type ReadablePhoto } from '../../lib/image';
 import { patient } from '../../lib/patient';
 import { useServerTime } from '../../time/ServerTime';
 import { useMoney } from './MoneyLayout';
 import { CategoryGrid } from './CategoryGrid';
 import { categoryColor, KIND_LABEL } from './moneyUtil';
-import { batchOf, draftsOf, dropRepeated, inheritDates, OUT_LABEL, problemOf, stripView, sumsOf, typedAmount, withType, type Draft } from './scanUtil';
+import { alignBoxes, batchOf, draftsOf, dropRepeated, inheritDates, OUT_LABEL, problemOf, stripView, sumsOf, typedAmount, withType, type Draft } from './scanUtil';
 
 /** 한 번에 읽는 사진 수 (긴 화면 캡처는 나눠서 센다) */
 export const MAX_PHOTOS = 5;
@@ -33,12 +34,29 @@ const settled = (p: Photo) => p.error !== null || p.scan?.status === 'done';
  * 사진에서 가져오기: 영수증 · 통장/카드 내역 · 고정 지출 메모를 읽어 내역의 초안을 만든다.
  *  - 먼저 읽은 결과를 바로 보여 주고(아직 고칠 수 없다), 금액 확인이 끝나면 고치고 저장할 수 있다.
  *  - 줄을 누르면 펼쳐져서 종류·금액·카테고리·날짜·메모를 고친다. 사진의 그 금액 자리를 잘라서 함께 보여 준다.
+ *  - 카테고리는 "수입·지출 추가"와 같은 표에서 고른다. "편집"을 누르면 카테고리 화면에 가 있는 동안 시트를 감춰 두고(hidden), 돌아오면 보던 자리에서 이어진다.
  *  - 확인되지 않은 금액은 사진과 함께 두 값을 보여 주고, 사용자가 누르기 전에는 저장하지 않는다.
  *  - 이미 적은 내역·취소된 거래·겹친 줄은 빼 둔다 ("넣기"로 되돌린다).
  *  - 사진은 메모리에만 있고 시트를 닫으면 버린다. 서버에도 저장하지 않는다.
  */
-export function ScanSheet({ files, fixed, date, onClose, onManual }: { files: File[]; fixed: boolean; date?: string; onClose: () => void; onManual: () => void }) {
-  const { categories, changed } = useMoney();
+export function ScanSheet({
+  files,
+  fixed,
+  date,
+  hidden,
+  onClose,
+  onManual,
+  onEditCategories,
+}: {
+  files: File[];
+  fixed: boolean;
+  date?: string;
+  hidden: boolean;
+  onClose: () => void;
+  onManual: () => void;
+  onEditCategories: () => void;
+}) {
+  const { categories, categoriesReady, changed } = useMoney();
   const { today, nowKst } = useServerTime();
   const toast = useToast();
   const [photos, setPhotos] = useState<Photo[] | null>(null);
@@ -51,6 +69,8 @@ export function ScanSheet({ files, fixed, date, onClose, onManual }: { files: Fi
   const ready = useRef<Piece[] | null>(null);
   const batchId = useRef(uuid());
   const defaults = useRef({ today, now: nowKst().time, date });
+  /** 카테고리를 편집하러 갈 때 보던 자리 */
+  const scrollTop = useRef(0);
 
   // 사진을 준비해 읽는다. 시트를 닫으면 멈추고, 서버에 있는 것도 바로 버리게 한다
   useEffect(() => {
@@ -72,8 +92,12 @@ export function ScanSheet({ files, fixed, date, onClose, onManual }: { files: Fi
         for (;;) {
           ids.add(scan.id);
           if (scan.status === 'failed') return patch(i, { error: scan.error?.message ?? '사진을 읽지 못했어요.', scan: null });
+          if (scan.status === 'done') {
+            // 잘라 보여 줄 금액의 자리를 사진의 실제 줄에 맞춘다 (못 맞추면 알려 준 자리 그대로)
+            const rows = await alignBoxes(scan.rows, (left, right) => columnPixels(photo.blob, left, right)).catch(() => scan.rows);
+            return patch(i, { scan: { ...scan, rows } });
+          }
           patch(i, { scan });
-          if (scan.status === 'done') return;
           const { id, status } = scan;
           ({ scan } = await ask(`/money/scans/${id}?wait=20&seen=${status}`).catch((err: unknown) => {
             // 서버가 그 사이 다시 시작됐다 → 한 번만 처음부터
@@ -132,6 +156,23 @@ export function ScanSheet({ files, fixed, date, onClose, onManual }: { files: Fi
     if (list.length === 1 && problemOf(list[0]!, defaults.current.today)) setOpen(list[0]!.key);
   }, [finished, drafts, photos]);
 
+  // 편집하러 간 사이에 지운 카테고리는 다시 고르게 한다
+  useEffect(() => {
+    if (!categoriesReady) return;
+    const gone = (d: Draft) => d.categoryId !== null && !categories.some((c) => c.id === d.categoryId);
+    setDrafts((list) => (list?.some(gone) ? list.map((d) => (gone(d) ? { ...d, categoryId: null } : d)) : list));
+  }, [categories, categoriesReady, drafts]);
+
+  const sheetBody = () => document.querySelector<HTMLElement>('.sheet__body');
+  const editCategories = () => {
+    scrollTop.current = sheetBody()?.scrollTop ?? 0;
+    onEditCategories();
+  };
+  useLayoutEffect(() => {
+    const el = sheetBody();
+    if (!hidden && el) el.scrollTop = scrollTop.current;
+  }, [hidden]);
+
   const preview = useMemo(() => (drafts ? null : (photos ?? []).flatMap((p, i) => (p.scan ? draftsOf(p.scan.rows, i, defaults.current) : []))), [drafts, photos]);
   const rows = drafts ?? preview ?? [];
   const sums = sumsOf(rows);
@@ -173,6 +214,7 @@ export function ScanSheet({ files, fixed, date, onClose, onManual }: { files: Fi
   const allFailed = unreadable || (finished && failed.length === photos.length);
   const doing = photos?.some((p) => p.scan?.status === 'checking') ? '금액을 확인하는 중' : '사진을 읽는 중';
 
+  if (hidden) return null;
   return (
     <BottomSheet
       title="사진에서 가져오기"
@@ -259,6 +301,7 @@ export function ScanSheet({ files, fixed, date, onClose, onManual }: { files: Fi
                 today={today}
                 onToggle={() => setOpen((k) => (k === d.key ? null : d.key))}
                 onChange={(next) => change(d.key, next)}
+                onEditCategories={editCategories}
               />
             ))}
           </ul>
@@ -284,6 +327,7 @@ function ScanItem({
   today,
   onToggle,
   onChange,
+  onEditCategories,
 }: {
   draft: Draft;
   photo: Photo | null;
@@ -294,6 +338,7 @@ function ScanItem({
   today: string;
   onToggle: () => void;
   onChange: (next: (d: Draft) => Draft) => void;
+  onEditCategories: () => void;
 }) {
   const { resolved } = useTheme();
   const isFixed = d.type === 'fixed';
@@ -385,15 +430,20 @@ function ScanItem({
           ) : (
             <>
               {options.length > 0 ? (
-                <CategoryGrid key={d.type} label="카테고리" options={options} value={d.categoryId} onChange={(id) => set({ categoryId: id })} />
+                <CategoryGrid key={d.type} label="카테고리" options={options} value={d.categoryId} onChange={(id) => set({ categoryId: id })} onEdit={onEditCategories} />
               ) : (
-                <p className="small">{KIND_LABEL[d.type as 'income' | 'expense']} 카테고리가 없어요.</p>
+                <p className="small">
+                  {KIND_LABEL[d.type as 'income' | 'expense']} 카테고리가 없어요.{' '}
+                  <Link to="/money/settings" onClick={onEditCategories}>
+                    카테고리 만들기
+                  </Link>
+                </p>
               )}
               <WhenAndMemo draft={d} today={today} onSet={set} />
             </>
           )}
           {problem && <p className="field__error">{problem}</p>}
-          <Button variant="ghost" size="sm" onClick={() => set({ out: 'removed' })}>
+          <Button variant="ghost" size="sm" className="scan__remove" onClick={() => set({ out: 'removed' })}>
             이 내역 빼기
           </Button>
         </div>

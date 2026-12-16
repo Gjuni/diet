@@ -14,7 +14,7 @@ type Editing = { mode: 'new'; kind: MoneyKind } | { mode: 'edit'; category: Mone
 
 /** 카테고리와 색 관리. 지운 카테고리는 지난 기록에 이름이 그대로 남는다. 고정 지출은 목록과 따로 아래 칸에 있다. */
 export function MoneySettingsPage() {
-  const { categories, categoriesReady, reloadCategories } = useMoney();
+  const { categories, categoriesReady, reloadCategories, resumeScan } = useMoney();
   const toast = useToast();
   const { resolved } = useTheme();
   const [kind, setKind] = useState<MoneyKind>('expense');
@@ -56,6 +56,11 @@ export function MoneySettingsPage() {
         </Link>
         <h1 className="grow">카테고리</h1>
       </div>
+      {resumeScan && (
+        <Button variant="primary" block onClick={resumeScan}>
+          가져오던 내역으로 돌아가기
+        </Button>
+      )}
       <SegmentedControl
         label="종류"
         block

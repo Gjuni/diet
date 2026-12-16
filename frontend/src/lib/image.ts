@@ -188,6 +188,26 @@ export async function photosForReading(file: Blob): Promise<ReadablePhoto[]> {
   }
 }
 
+/** 사진의 세로 띠 [왼쪽, 오른쪽] (0~1) 의 픽셀. 금액이 적힌 열에서 글자 줄을 찾을 때 쓴다 */
+export async function columnPixels(photo: Blob, left: number, right: number): Promise<ImageData> {
+  const bitmap = await createImageBitmap(photo);
+  try {
+    const x = Math.max(0, Math.floor(left * bitmap.width));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.min(bitmap.width, Math.ceil(right * bitmap.width)) - x);
+    canvas.height = bitmap.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('canvas 를 사용할 수 없습니다.');
+    ctx.drawImage(bitmap, -x, 0);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    canvas.width = 0;
+    canvas.height = 0;
+    return pixels;
+  } finally {
+    bitmap.close();
+  }
+}
+
 /** 표 영역 둘레에 두는 여백 (사진 대비 비율) */
 const CROP_MARGIN = 0.05;
 

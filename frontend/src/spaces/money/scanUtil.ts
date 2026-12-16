@@ -149,20 +149,125 @@ export function typedAmount(text: string, current: number): number {
   return n <= 100_000_000_000 ? n : current;
 }
 
+// ---------------------------------------------------------------------------
+// 금액의 자리 바로잡기: 모델이 알려 주는 자리는 긴 목록의 아래로 갈수록 한 줄까지 밀린다 → 옆줄의 금액을 잘라 보여 주게 된다
+// ---------------------------------------------------------------------------
+type Box = NonNullable<ScanRow['box']>;
+export interface TextLine {
+  top: number;
+  bottom: number;
+  /** 바탕과 가장 크게 다른 정도 (회색으로 작게 적힌 잔액과 금액을 나눈다) */
+  dark: number;
+}
+
+/** 금액이 적힌 열의 픽셀에서 글자가 있는 줄들 (px) */
+export function textLines({ data, width, height }: Pick<ImageData, 'data' | 'width' | 'height'>): TextLine[] {
+  const spread = new Uint8Array(height);
+  for (let y = 0; y < height; y++) {
+    let low = 255;
+    let high = 0;
+    for (let i = y * width * 4, end = i + width * 4; i < end; i += 4) {
+      const l = (data[i]! * 77 + data[i + 1]! * 150 + data[i + 2]! * 29) >> 8;
+      if (l < low) low = l;
+      if (l > high) high = l;
+    }
+    spread[y] = high - low;
+  }
+  const ink = Math.max(24, spread.reduce((a, b) => Math.max(a, b), 0) * 0.25);
+  const lines: TextLine[] = [];
+  let top = -1;
+  let dark = 0;
+  for (let y = 0; y <= height; y++) {
+    if (y < height && spread[y]! > ink) {
+      if (top < 0) [top, dark] = [y, 0];
+      dark = Math.max(dark, spread[y]!);
+    } else if (top >= 0) {
+      if (y - top >= 6) lines.push({ top, bottom: y, dark });
+      top = -1;
+    }
+  }
+  return lines;
+}
+
+/**
+ * 목록의 줄마다 사진에서 실제로 그 금액이 적힌 줄을 찾는다. 첫 줄의 자리는 정확하므로 그 줄과 닮은(높이·진하기) 줄들을 위에서부터 차례로 짝짓는다.
+ * 가까울수록, 첫 줄과 닮을수록 좋고, 금액처럼 생긴 줄을 건너뛰면 나쁘다 → 전체에서 가장 좋은 짝. 찾지 못한 줄은 null.
+ * 기운 사진처럼 줄이 나뉘지 않으면 전체가 null 이다 (모델이 알려 준 자리를 그대로 쓴다).
+ */
+export function snapRows(boxes: Box[], lines: TextLine[], height: number): Array<[number, number] | null> | null {
+  const [n, m] = [boxes.length, lines.length];
+  if (n < 2 || m < 2) return null;
+  const middle = boxes.map((b) => ((b[1] + b[3]) / 2) * height);
+  const sorted = (list: number[]) => list.sort((a, b) => a - b);
+  const gaps = sorted(middle.slice(1).map((v, i) => v - middle[i]!).filter((g) => g > 0));
+  const pitch = gaps[gaps.length >> 1];
+  if (!pitch) return null;
+  const center = lines.map((l) => (l.top + l.bottom) / 2);
+  const first = center.reduce((best, c, j) => (Math.abs(c - middle[0]!) < Math.abs(center[best]! - middle[0]!) ? j : best), 0);
+  const size = lines[first]!.bottom - lines[first]!.top;
+  const said = sorted(boxes.map((b) => (b[3] - b[1]) * height))[n >> 1]!;
+  if (Math.abs(center[first]! - middle[0]!) > pitch * 0.35 || size > said * 2.2) return null;
+  const like = lines.map((l) => {
+    const shades = [l.dark, lines[first]!.dark];
+    return Math.max(0, 1 - Math.abs((l.bottom - l.top) / size - 1) / 0.15) * (0.5 + (0.5 * Math.min(...shades)) / Math.max(...shades));
+  });
+  const pair = (i: number, j: number) => {
+    const far = Math.abs(center[j]! - middle[i]!) / pitch;
+    return far > 1.3 ? Infinity : far + 0.6 * (1 - like[j]!);
+  };
+  const skip = (j: number) => 0.5 * like[j]!;
+  const LOST = 1.2;
+  const best = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n; i >= 0; i--) {
+    for (let j = m; j >= 0; j--) {
+      if (i === n && j === m) continue;
+      best[i]![j] = Math.min(
+        i < n ? LOST + best[i + 1]![j]! : Infinity,
+        j < m ? skip(j) + best[i]![j + 1]! : Infinity,
+        i < n && j < m ? pair(i, j) + best[i + 1]![j + 1]! : Infinity,
+      );
+    }
+  }
+  const out = new Array<[number, number] | null>(n).fill(null);
+  for (let i = 0, j = 0; i < n && j < m; ) {
+    if (best[i]![j] === pair(i, j) + best[i + 1]![j + 1]!) {
+      out[i++] = [lines[j]!.top, lines[j]!.bottom];
+      j++;
+    } else if (best[i]![j] === skip(j) + best[i]![j + 1]!) j++;
+    else i++;
+  }
+  return out;
+}
+
+/** 읽은 줄들의 금액 자리를 사진의 실제 줄에 맞춘다. column: 사진의 세로 띠를 픽셀로 돌려주는 함수 */
+export async function alignBoxes(rows: ScanRow[], column: (left: number, right: number) => Promise<Pick<ImageData, 'data' | 'width' | 'height'>>): Promise<ScanRow[]> {
+  const at = rows.flatMap((r, i) => (r.box ? [i] : []));
+  const boxes = at.map((i) => rows[i]!.box!);
+  if (boxes.length < 2) return rows;
+  const pixels = await column(Math.min(...boxes.map((b) => b[0])), Math.max(...boxes.map((b) => b[2])));
+  const snapped = snapRows(boxes, textLines(pixels), pixels.height);
+  if (!snapped) return rows;
+  return rows.map((r, i) => {
+    const line = snapped[at.indexOf(i)];
+    return r.box && line ? { ...r, box: [r.box[0], line[0] / pixels.height, r.box[2], line[1] / pixels.height] } : r;
+  });
+}
+
 /**
  * 금액 글자 둘레만 잘라 보이기 위한 값: 사진을 몇 배로 그리고 어디를 왼쪽 위에 둘지 (px).
- * 글자 높이가 19px 쯤 되게 키우되, 사진이 칸보다 좁아지지는 않게 한다. 금액의 오른쪽 끝이 칸의 오른쪽에 온다.
+ * 글자 높이가 19px 쯤 되게 키우되, 사진이 칸보다 좁아지지는 않게 한다. 금액의 오른쪽 끝이 칸의 80% 자리에 온다:
+ * 모델이 알려 주는 자리는 왼쪽으로 밀리기도 해서, 끝에 바싹 붙이면 마지막 숫자가 잘린다.
  */
 export function stripView(box: NonNullable<ScanRow['box']>, photo: { width: number; height: number }, strip: { width: number; height: number }) {
   const [x0, y0, x1, y1] = box;
   const textH = Math.max(1, (y1 - y0) * photo.height);
   const textW = Math.max(1, (x1 - x0) * photo.width);
-  const scale = Math.max(strip.width / photo.width, Math.min(19 / textH, (strip.width * 0.8) / textW));
+  const scale = Math.max(strip.width / photo.width, Math.min(19 / textH, (strip.width * 0.7) / textW));
   const clamp = (v: number, size: number, room: number) => Math.min(Math.max(0, v), Math.max(0, size - room));
   return {
     width: photo.width * scale,
     height: photo.height * scale,
-    left: clamp(x1 * photo.width * scale - strip.width * 0.94, photo.width * scale, strip.width),
+    left: clamp(x1 * photo.width * scale - strip.width * 0.8, photo.width * scale, strip.width),
     top: clamp(((y0 + y1) / 2) * photo.height * scale - strip.height / 2, photo.height * scale, strip.height),
   };
 }

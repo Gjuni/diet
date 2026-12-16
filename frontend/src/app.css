@@ -147,8 +147,23 @@
   opacity: 0.55;
 }
 
+/* 펼친 내역: 바탕색 대신 굵은 테두리로 위아래 내역과 나눈다 */
 .scan.is-open {
-  background: var(--color-accent-weak);
+  border: 2px solid var(--color-control-border);
+  border-radius: var(--radius-sm);
+}
+
+.scan.is-open + .scan {
+  border-top-color: transparent;
+}
+
+.scan.is-open > .scan__head {
+  margin-bottom: var(--space-3);
+  border-bottom: 1px solid var(--color-border);
+}
+
+.scan__remove {
+  color: var(--color-text-sub);
 }
 
 .scan__ask,
