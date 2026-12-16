@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MoneyCategory, ScanRow } from '../../api/types';
 import { tallSlices } from '../../lib/image';
-import { alignBoxes, batchOf, draftsOf, dropRepeated, inheritDates, problemOf, stripView, sumsOf, textLines, typedAmount, withType } from './scanUtil';
+import { alignBoxes, applyReread, batchOf, draftsOf, dropRepeated, inheritDates, pickReread, problemOf, rowBand, stripView, sumsOf, textLines, typedAmount, withType } from './scanUtil';
 
 const D = { today: '2026-12-16', now: '15:30' };
 const row = (over: Partial<ScanRow> = {}): ScanRow => ({ type: 'expense', amount: 5600, sure: true, other: null, title: '스타벅스', memo: '스타벅스 · 라떼', date: '2026-12-15', time: '12:10', day: null, date_unsure: false, category_id: 3, skip: null, box: null, ...over });
@@ -124,13 +124,58 @@ describe('사진', () => {
     expect(textLines(pixels)).toHaveLength(16);
     const drift = [0, 2, 3, 22, 20, 24, 38, 36]; // 잰 것과 같은 모양: 날짜 제목을 지날 때마다 더 밀린다
     const rows = amounts.map((t, i) => row({ box: [0.7, (t + drift[i]!) / height, 0.95, (t + drift[i]! + 16) / height] }));
-    const top = async (list: ScanRow[]) => (await alignBoxes(list, async () => pixels)).map((r) => r.box && Math.round(r.box[1] * height));
+    const top = async (list: ScanRow[]) => (await alignBoxes(list, async () => pixels)).rows.map((r) => r.box && Math.round(r.box[1] * height));
+    const gaps = async (list: ScanRow[]) => (await alignBoxes(list, async () => pixels)).gaps.map((g) => Math.round(g[0] * height));
     expect(await top(rows)).toEqual(amounts);
     expect(await top(rows.map((r, i) => (i === 3 ? { ...r, box: null } : r)))).toEqual(amounts.map((t, i) => (i === 3 ? null : t)));
     // 줄이 나뉘지 않는 사진(기울어진 사진)이나 한 줄짜리는 알려 준 자리 그대로
     const solid = { data: new Uint8ClampedArray(width * height * 4).map((_, i) => (i % 8 < 4 ? 0 : 255)), width, height };
-    expect(await alignBoxes(rows, async () => solid)).toEqual(rows);
-    expect(await alignBoxes(rows.slice(0, 1), async () => pixels)).toEqual(rows.slice(0, 1));
+    expect(await alignBoxes(rows, async () => solid)).toEqual({ rows, gaps: [] });
+    expect(await alignBoxes(rows.slice(0, 1), async () => pixels)).toEqual({ rows: rows.slice(0, 1), gaps: [] });
+    // 빠뜨린 거래의 자리: 모두 읽었으면 없고(잔액 줄은 걸리지 않는다), 가운데나 맨 아래를 빠뜨렸으면 그 자리
+    expect(await gaps(rows)).toEqual([]);
+    expect(await gaps(rows.filter((_, i) => i !== 4))).toEqual([390]);
+    expect(await gaps(rows.slice(0, 7))).toEqual([620]);
+  });
+  it('다시 읽을 줄: 윗줄의 금액 아래부터 그 금액 조금 아래까지 (날짜·이름이 들어온다)', () => {
+    const boxes: Array<[number, number]> = [[0.38, 0.4], [0.55, 0.57], [0.72, 0.74]];
+    const [top, bottom] = rowBand(boxes, [0.895, 0.915]);
+    expect(top).toBeGreaterThan(0.74);
+    expect(top).toBeLessThan(0.8);
+    expect(bottom).toBeGreaterThan(0.93);
+    expect(bottom).toBeLessThan(0.97);
+    expect(rowBand(boxes.slice(1), [0.38, 0.4])[1]).toBeLessThan(0.5); // 아랫줄까지 들어가지 않는다
+  });
+  it('다시 읽은 금액은 넣되 늘 확인을 받고, 사용자가 고치거나 지운 줄은 건드리지 않는다', () => {
+    const list = draftsOf([row({ title: '김민수', time: '19:18', box: [0.7, 0.5, 0.9, 0.52] }), row({ title: '쿠팡', amount: null, sure: false, time: '17:05', category_id: null, box: [0.7, 0.9, 0.9, 0.92] })], 0, D);
+    const read = { ...draftsOf([row({ title: '쿠팡', amount: 24680, sure: true, time: '17:05', category_id: 7, box: [0.7, 0.9, 0.9, 0.92] })], 0, D)[0]!, key: '0-1' };
+    const again = { draft: read, closeUp: 'blob:x', missed: false };
+    expect(applyReread(list, again)[1]).toMatchObject({ amount: 24680, sure: false, categoryId: 7, closeUp: 'blob:x', out: null });
+    expect(applyReread(list, { ...again, draft: { ...read, out: 'duplicate' } })[1]!.out).toBe('duplicate');
+    expect(applyReread([list[0]!, { ...list[1]!, amount: 9000, sure: true }], again)[1]).toMatchObject({ amount: 9000, sure: true });
+    expect(applyReread(list.slice(0, 1), again)).toHaveLength(1); // 그 사이 지운 줄
+    // 빠뜨린 자리에서 찾은 것은 새 줄로, 이미 있는 줄을 또 읽은 것이면 넣지 않는다
+    const missed = { draft: { ...read, key: '0-g0' }, closeUp: 'blob:y', missed: true };
+    expect(applyReread(list.slice(0, 1), missed).map((d) => [d.name, d.amount, d.sure])).toEqual([['김민수', 5600, true], ['쿠팡', 24680, false]]);
+    expect(applyReread(list, missed)[1]).toMatchObject({ key: '0-1', amount: 24680, sure: false, closeUp: 'blob:y' }); // 금액도 자리도 못 적은 줄을 채운다
+    const done = [list[0]!, { ...list[1]!, amount: 24680, sure: true }];
+    expect(applyReread(done, missed)).toEqual(done);
+    // 잘라 낸 사진에 시각이 안 들어왔어도, 겹친 다른 사진의 줄이어도 같은 거래면 또 넣지 않는다
+    const untimed = { ...missed, draft: { ...missed.draft, time: '12:00', timed: false } };
+    expect(applyReread(done, untimed)).toEqual(done);
+    const inOther = done.map((d) => ({ ...d, photo: 1 }));
+    expect(applyReread(inOther, missed)).toEqual(inOther);
+    // 같은 가게·같은 금액이라도 시각이 다르면 다른 거래다
+    expect(applyReread([list[0]!, { ...done[1]!, time: '09:10' }], missed)).toHaveLength(3);
+    expect(applyReread(list, { ...missed, draft: { ...missed.draft, name: '', amount: 0 } })).toEqual(list);
+  });
+  it('다시 읽은 결과에서 그 줄을 고른다', () => {
+    const want = { name: '쿠팡', time: '17:05', timed: true };
+    const other = row({ title: '김민수', time: '19:18' });
+    expect(pickReread([other, row({ title: '쿠팡', time: null })], want)?.title).toBe('쿠팡');
+    expect(pickReread([other, row({ title: '구팡', time: '17:05' })], want)?.title).toBe('구팡');
+    expect(pickReread([other], want)).toBe(other);
+    expect(pickReread([], want)).toBeNull();
   });
   it('이어 붙인 긴 화면 캡처만 나누고, 조각끼리 겹치며 빠진 곳이 없다', () => {
     expect(tallSlices(1170, 2532)).toEqual([[0, 2532]]);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blurWidth } from './image';
+import { blurWidth, deepen } from './image';
 
 const W = 640;
 const H = 320;
@@ -23,6 +23,25 @@ function paper({ sigma = 0, noise = 0, ink = 30, sheet = 230, strokes = true } =
   }
   return out;
 }
+
+describe('흐린 글자를 진하게 (deepen)', () => {
+  const gray = (...vs: number[]) => Uint8ClampedArray.from(vs.flatMap((v) => [v, v, v, 255]));
+  const first = (d: Uint8ClampedArray) => [...d].filter((_, i) => i % 4 === 0);
+  it('흰 바탕의 옅은 회색은 눈에 띄게 어두워지고 흰색은 그대로다', () => {
+    const d = gray(255, 255, 255, 235, 30);
+    deepen(d);
+    expect(first(d).slice(0, 3)).toEqual([255, 255, 255]);
+    expect(first(d)[3]).toBeLessThan(140);
+    expect(first(d)[4]).toBe(0);
+    expect(d[3]).toBe(255);
+  });
+  it('어두운 화면에서는 반대로 옅은 글자가 밝아진다', () => {
+    const d = gray(0, 0, 0, 25, 0);
+    deepen(d);
+    expect(first(d)[0]).toBe(0);
+    expect(first(d)[3]).toBeGreaterThan(100);
+  });
+});
 
 describe('글자가 번진 폭 (blurWidth)', () => {
   it('또렷하면 1px 안팎, 번질수록 커진다', () => {

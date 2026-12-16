@@ -150,6 +150,23 @@ describe('두 모델이 읽은 것 맞춰 보기 (mergeScans)', () => {
   });
   it('돈의 기록이 없는 사진이면 아무것도 만들지 않는다', () => expect(mergeScans(scan('none', [row()]), null, TODAY)).toEqual([]));
 
+  it('버튼에 가려진 금액: 하나라도 흐리다고 했으면 같아도 묻고, 못 읽은 줄도 빠뜨리지 않는다', () => {
+    const seen = row({ title: '쿠팡', amount_text: '-24,680원', clear: false, time: '17:05' });
+    const none = { ...seen, amount_text: null };
+    const top = row({ title: '김민수', amount_text: '-20,000원' });
+    const st = (...rows: RawRow[]) => scan('statement', rows);
+    expect(mergeScans(st(top, seen), st(top, { ...seen, clear: true }), TODAY, true)[1]).toMatchObject({ amount: 24680, sure: false });
+    expect(mergeScans(st(top, none), st(top, seen), TODAY, true)[1]).toMatchObject({ amount: 24680, sure: false }); // 한쪽만 읽었으면 그 값을 보여 준다
+    for (const other of [none, seen]) expect(mergeScans(st(top), st(top, other), TODAY, true).map((r) => r.title)).toEqual(['김민수', '쿠팡']);
+    expect(mergeScans(st(top), st(top, { ...none, title: null }), TODAY, true)).toHaveLength(1);
+    // 둘 다 못 읽었다고 한 줄 때문에 느린 모델을 기다리지 않는다 (앱이 그 줄만 다시 읽힌다)
+    expect(agreement(st(top, none), st(top, none), TODAY, true)).toBe('same');
+    expect(agreement(st(top, seen), st(top, seen), TODAY, true)).toBe('same');
+    expect(agreement(st(top, none), st(top, seen), TODAY, true)).toBe('same');
+    expect(agreement(st(top), st(top, none), TODAY, true)).toBe('same');
+    expect(agreement(st(top), st(top, { ...seen, clear: true }), TODAY, true)).toBeNull(); // 또렷한 줄을 빠뜨렸으면 더 기다린다
+    expect(agreement(st(top, seen), st(top, seen), TODAY, false)).toBeNull();
+  });
   it('흐린 사진: 둘이 같아도 검산이 맞아야 확정한다', () => {
     const one = scan('receipt', [row({ amount_text: '24,500원' })]);
     expect(mergeScans(one, one, TODAY, false)[0]).toMatchObject({ amount: 24500, sure: false });
@@ -214,7 +231,7 @@ describe('모델을 부르는 순서 (readWithModels)', () => {
   it('기본 모델과 대조 모델들을 함께 부르고, 먼저 끝난 것을 미리 알린다. 기본 모델이 답하면 대조와 맞춰 끝낸다', async () => {
     const { read, calls } = reader({ main: [30, S], spare: [5, S], c1: [5, S], c2: [5_000, S] });
     const onFirst = vi.fn();
-    const r = await readWithModels(MODELS, read, { onFirst, timing: T, judge: same });
+    const r = await readWithModels(MODELS, read, { onFirst, timing: { ...T, spareAfterMs: 2_000, totalMs: 3_000 }, judge: same });
     expect(calls).toEqual(['main', 'c1', 'c2']); // 제때 끝나면 예비는 부르지 않는다
     expect(onFirst).toHaveBeenCalledTimes(1);
     expect(r).toMatchObject({ mainModel: 'main', attempts: 2 });
@@ -223,8 +240,8 @@ describe('모델을 부르는 순서 (readWithModels)', () => {
   it('대조 모델 둘이 사진 전체를 똑같이 읽었으면 기본 모델을 기다리지 않는다', async () => {
     const { read } = reader({ main: [5_000, S], spare: [5_000, S], c1: [5, S], c2: [15, S] });
     const t = Date.now();
-    expect(await readWithModels(MODELS, read, { timing: T, judge: same })).toMatchObject({ mainModel: 'c1' });
-    expect(Date.now() - t).toBeLessThan(T.namesMs);
+    expect(await readWithModels(MODELS, read, { timing: { ...T, namesMs: 2_000, giveUpMainMs: 2_000, soloMs: 3_000, totalMs: 4_000 }, judge: same })).toMatchObject({ mainModel: 'c1' });
+    expect(Date.now() - t).toBeLessThan(1_000);
   });
   it('금액은 같고 이름이나 시각만 다르면 정해 둔 만큼만 더 기다린다', async () => {
     const { read } = reader({ main: [5_000, S], spare: [5_000, S], c1: [5, S], c2: [5, S] });
@@ -237,8 +254,8 @@ describe('모델을 부르는 순서 (readWithModels)', () => {
     const other = scan('receipt', [row({ amount_text: '9,000원' })]);
     const { read, calls } = reader({ main: [5_000, S], spare: [10, S], c1: [2, other], c2: [2, S] });
     const t = Date.now();
-    const r = await readWithModels(MODELS, read, { timing: T, judge: (a, b) => (a === b ? 'same' : null) });
-    expect(Date.now() - t).toBeLessThan(T.spareAfterMs + 20);
+    const r = await readWithModels(MODELS, read, { timing: { ...T, spareAfterMs: 2_000, giveUpMainMs: 3_000, totalMs: 4_000 }, judge: (a, b) => (a === b ? 'same' : null) });
+    expect(Date.now() - t).toBeLessThan(1_000);
     expect(calls).toEqual(['main', 'c1', 'c2', 'spare']);
     expect(r).toMatchObject({ mainModel: 'spare', main: S, check: S });
   });
@@ -290,6 +307,11 @@ describe('이미 적은 내역인지, 메모', () => {
     expect(isSameRecord({ ...r, amount: 5700 }, past)).toBe(false);
     expect(isSameRecord({ ...r, date: '2026-12-14' }, past)).toBe(false);
     expect(isSameRecord({ ...r, type: 'income' }, past)).toBe(false);
+  });
+  it('금액을 읽지 못한 줄은 같은 날 같은 시각에 이름이 비슷하면 같은 것이다', () => {
+    expect(isSameRecord({ ...r, amount: null, time: '12:00' }, past)).toBe(true);
+    expect(isSameRecord({ ...r, amount: null }, past)).toBe(false);
+    expect(isSameRecord({ ...r, amount: null, time: '12:00', title: '투썸플레이스' }, past)).toBe(false);
   });
   it('고정 지출에서 나온 기록은 빠져나간 날이 사흘까지 달라도 같은 것이다', () => {
     const fixed = { ...past, memo: '넷플릭스', amount: 17000, fixed_id: 3 };
@@ -385,6 +407,14 @@ describe('API', () => {
     expect(sharp).toMatchObject({ status: 'done', blurry: false, rows: [expect.objectContaining({ amount: 86717, sure: true })] });
   });
 
+  it('한 줄만 잘라 다시 보내면(row=1) 빠른 대조 모델로 읽는다', async () => {
+    answer = () => scan('receipt', [row({ title: '쿠팡', amount_text: '-24,680원', clear: false, time: '17:05' })]);
+    const s = await finish(alice, (await upload(alice, PNG, '&row=1')).body.scan.id);
+    expect(sent.map((x) => x.model)).toEqual(['m-check']);
+    expect(sent[0]!.body).toContain('한 줄만 잘라');
+    expect(s.rows).toEqual([expect.objectContaining({ amount: 24680, sure: false, time: '17:05' })]);
+  });
+
   it('남의 사진은 볼 수 없고, 버리면 바로 없어진다', async () => {
     answer = () => scan('receipt', [row()]);
     const id = (await upload(alice)).body.scan.id as string;
@@ -429,6 +459,15 @@ describe('API', () => {
     expect(await count()).toBe(3); // 2건 + 이미 지난 5일의 월세
     expect((await a.get('/money/fixed')).body.items).toHaveLength(1);
     expect((await a.post('/money/batch', { batch_id: crypto.randomUUID() })).status).toBe(400);
+  });
+
+  it('금액이 가려진 줄도 이미 적은 내역이면 빼 두고, 적어 둔 금액을 보여 준다', async () => {
+    const cats = (await app.as(bob).get('/money/categories')).body.categories as Array<{ id: number; kind: string }>;
+    const made = await app.call('POST', '/money/records', { token: bob.token, body: { kind: 'expense', category_id: cats.find((c) => c.kind === 'expense')!.id, amount: 24680, memo: '쿠팡', occurred_at: '2026-12-12T08:05:00Z' } });
+    expect(made.status).toBe(201);
+    answer = () => scan('statement', [row({ title: '쿠팡', amount_text: null, clear: false, day: 12, time: '17:05' }), row({ title: '김민수', amount_text: '-20,000원', day: 14 })]);
+    const s = await finish(bob, (await upload(bob, PNG, '&blur=0.9')).body.scan.id);
+    expect(s.rows.map((r) => [r.title, r.amount, r.skip])).toEqual([['쿠팡', 24680, 'duplicate'], ['김민수', 20000, null]]);
   });
 
   it('이미 적은 내역은 빼 두고, 같은 가게는 전에 고른 카테고리를 따른다', async () => {

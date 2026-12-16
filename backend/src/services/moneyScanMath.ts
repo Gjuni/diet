@@ -228,6 +228,8 @@ export interface ScanRow {
   amount: number | null;
   /** 금액(과 수입·지출)이 확인됐다. false 면 사용자가 눈으로 확인해야 저장된다 */
   sure: boolean;
+  /** 읽은 모델이 모두 "가려졌거나 흐리다"고 한 금액. 더 기다려도 확정되지 않는다 → 앱이 그 줄만 크게 보여 주고 확인받는다 */
+  hidden: boolean;
   /** 확인되지 않았을 때 다른 모델이 읽은 금액 */
   other: number | null;
   date: string | null;
@@ -326,12 +328,16 @@ export function mergeScans(main: RawScan, check: RawScan | null, today: string, 
 
     let amount = r.amount;
     let sure: boolean;
-    // 흐린 사진: 둘이 같고 검산까지 맞아야 확정한다
-    if (agree) sure = (legible === false ? mine || theirs : r.raw.clear || o.raw.clear || mine) && !(chainWorks && link?.mark === 'broken');
+    // 흐린 사진이거나, 하나라도 "이 금액은 흐리다"고 했으면(버튼에 가려 비쳐 보이는 숫자) 둘이 같아도 검산까지 맞아야 확정한다
+    if (agree) sure = (mine || theirs || (legible !== false && r.raw.clear && o.raw.clear)) && !(chainWorks && link?.mark === 'broken');
     else if (o !== null && o.amount !== null && mine !== theirs) {
       amount = mine ? r.amount : o.amount;
       sure = legible !== false;
-    } else sure = o === null || o.amount === null ? mine && legible !== false : false;
+    } else {
+      // 하나만 읽었으면 그 값을 보여 주고 확인을 받는다
+      amount = r.amount ?? o?.amount ?? null;
+      sure = (o === null || o.amount === null) && mine && legible !== false;
+    }
 
     // 수입인지 지출인지도 금액만큼 중요하다: 잔액이 늘었으면 수입, 줄었으면 지출
     let type = r.raw.type;
@@ -349,6 +355,7 @@ export function mergeScans(main: RawScan, check: RawScan | null, today: string, 
       goods_count: main.kind === 'receipt' ? r.raw.goods_count : null,
       amount,
       sure: sure && amount !== null,
+      hidden: !r.raw.clear && (o === null || !o.raw.clear),
       other: o !== null && o.amount !== null && o.amount !== amount ? o.amount : r.amount !== amount ? r.amount : null,
       date: fixed ? null : (r.date ?? (printed ? null : (o?.date ?? null))),
       time: fixed ? null : (r.time ?? o?.time ?? null),
@@ -366,11 +373,11 @@ export function mergeScans(main: RawScan, check: RawScan | null, today: string, 
     const seen = new Set(pairs);
     let added = 0;
     b.forEach((o, j) => {
-      if (seen.has(j) || o.amount === null) return;
+      if (seen.has(j) || (o.amount === null && !o.raw.title)) return;
       const before = pairs.reduce((at, p, i) => (p >= 0 && p < j ? i + 1 : at), 0);
       const fixed = o.raw.type === 'fixed';
       rows.splice(before + added, 0, {
-        type: o.raw.type, title: o.raw.title, goods: [], goods_count: null, amount: o.amount, sure: false, other: null,
+        type: o.raw.type, title: o.raw.title, goods: [], goods_count: null, amount: o.amount, sure: false, hidden: !o.raw.clear, other: null,
         date: o.date, time: fixed ? null : o.time, day: fixed ? dayOf(o) : null, date_unsure: false,
         category: fixed ? null : o.raw.category, canceled: o.raw.canceled, box: boxOf(o.raw.box),
       });
@@ -404,16 +411,20 @@ export function isLegible(blur: number | null, reads: RawScan[]): boolean | null
 /**
  * 따로 읽은 두 답이 사진 전체에서 같은가 (같으면 느린 모델을 더 기다리지 않는다).
  * same: 모든 금액이 확정되고 이름·날짜·시각까지 같다 / money: 금액과 날짜는 확정됐지만 이름이나 시각이 다르다 / null: 아니다
+ * "가려졌거나 흐리다"고 한 줄(hidden)은 한쪽이 못 읽었거나 빠뜨렸어도 따지지 않는다: 더 기다리지 않고, 앱이 그 줄만 크게 잘라 다시 읽히고 사용자에게 확인받는다.
  */
 export function agreement(a: RawScan, b: RawScan, today: string, legible: boolean | null): 'same' | 'money' | null {
   const empty = (s: RawScan) => s.kind === 'none' || s.rows.length === 0;
   if (empty(a) && empty(b)) return 'same';
-  if (a.kind !== b.kind || a.rows.length !== b.rows.length) return null;
+  if (a.kind !== b.kind) return null;
   const rows = mergeScans(a, b, today, legible);
-  if (rows.length !== a.rows.length || rows.some((r) => !r.sure || r.date_unsure)) return null;
-  const alike = a.rows.every((r, i) => {
-    const [x, y] = [readOf(r, today), readOf(b.rows[i]!, today)];
-    return similar(r.title, b.rows[i]!.title) >= 0.6 && x.date === y.date && x.time === y.time && r.canceled === b.rows[i]!.canceled;
+  const settled = (r: ScanRow) => (r.sure || (r.hidden && legible !== false)) && !r.date_unsure;
+  if (rows.length !== Math.max(a.rows.length, b.rows.length) || !rows.every(settled)) return null;
+  const [x, y] = [a.rows.map((r) => readOf(r, today)), b.rows.map((r) => readOf(r, today))];
+  const alike = pairRows(x.map(pairable), y.map(pairable)).every((j, i) => {
+    if (j < 0) return true; // 한쪽만 본 줄은 위에서 가려진 줄로 확인했다
+    const [p, q] = [x[i]!, y[j]!];
+    return similar(p.raw.title, q.raw.title) >= 0.6 && p.date === q.date && p.time === q.time && p.raw.canceled === q.raw.canceled;
   });
   return alike ? 'same' : 'money';
 }

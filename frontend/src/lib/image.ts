@@ -188,6 +188,42 @@ export async function photosForReading(file: Blob): Promise<ReadablePhoto[]> {
   }
 }
 
+/**
+ * 사진에서 가로 띠 [위, 아래] (0~1) 만 잘라 흐린 글자를 진하게 만든다 → JPEG.
+ * 은행 앱의 "맨 위로" 버튼처럼 반투명한 것에 가려 옅게 비치는 숫자가 눈으로도 읽힐 만큼 또렷해진다.
+ */
+export async function darkenedBand(photo: Blob, top: number, bottom: number): Promise<Blob> {
+  const bitmap = await createImageBitmap(photo);
+  try {
+    const y = Math.max(0, Math.floor(top * bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = Math.max(1, Math.min(bitmap.height, Math.ceil(bottom * bitmap.height)) - y);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('canvas 를 사용할 수 없습니다.');
+    ctx.drawImage(bitmap, 0, -y);
+    const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    deepen(pixels.data);
+    ctx.putImageData(pixels, 0, 0);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    canvas.width = 0;
+    canvas.height = 0;
+    if (!blob) throw new Error('이미지를 변환하지 못했습니다.');
+    return blob;
+  } finally {
+    bitmap.close();
+  }
+}
+
+/** 바탕색과의 작은 차이를 크게 벌린다. 밝은 화면은 옅은 회색을 어둡게, 어두운 화면은 옅은 회색을 밝게 */
+export function deepen(data: Uint8ClampedArray): void {
+  let sum = 0;
+  for (let i = 1; i < data.length; i += 4) sum += data[i]!;
+  const dark = sum / (data.length / 4) < 110;
+  const curve = Uint8ClampedArray.from({ length: 256 }, (_, v) => (dark ? 255 * (1 - (1 - v / 255) ** 6) : 255 * (v / 255) ** 8));
+  for (let i = 0; i < data.length; i++) if (i % 4 < 3) data[i] = curve[data[i]!]!;
+}
+
 /** 사진의 세로 띠 [왼쪽, 오른쪽] (0~1) 의 픽셀. 금액이 적힌 열에서 글자 줄을 찾을 때 쓴다 */
 export async function columnPixels(photo: Blob, left: number, right: number): Promise<ImageData> {
   const bitmap = await createImageBitmap(photo);

@@ -10,7 +10,7 @@ import { aiFailure, aiFailureInfo, type AnalysisImage } from './foodAnalysis.js'
 import { GeminiError, type GeminiDeps } from './gemini.js';
 import { GeminiKeyPool } from './geminiKeyPool.js';
 import { listCategories, type CategoryRow } from './moneyService.js';
-import { agreement, isLegible, mergeScans, similar, type RawScan, type RowType, type ScanRow } from './moneyScanMath.js';
+import { agreement, isLegible, mergeScans, parseWon, similar, type RawScan, type RowType, type ScanRow } from './moneyScanMath.js';
 import { readLedgerPhoto, type CategoryNames } from './moneyScanRead.js';
 
 /**
@@ -60,6 +60,8 @@ interface Scan extends ScanView {
   userId: string;
   /** 앱이 잰 번짐의 폭 (사진 높이 = 1000). 재지 않는 이전 버전의 앱이면 null */
   blur: number | null;
+  /** 한 줄만 잘라 다시 읽는 중 */
+  oneRow: boolean;
   sha: string;
   ctrl: AbortController;
 }
@@ -68,7 +70,7 @@ interface Scan extends ScanView {
 const KEEP_MS = 15 * 60_000;
 const MAX_RUNNING = 3;
 const MAX_WAITING = 20;
-const MAX_PER_USER = 6;
+const MAX_PER_USER = 10;
 const NOTHING = { code: 'NO_AMOUNT', message: '사진에서 금액을 찾지 못했어요. 다른 사진을 쓰거나 직접 적어 주세요.' };
 
 // -----------------------------------------------------------------------------
@@ -101,6 +103,9 @@ export interface Timing {
   totalMs: number;
 }
 const timing = (): Timing => ({ spareAfterMs: 3_000, namesMs: 10_000, giveUpMainMs: 20_000, soloMs: 30_000, graceMs: 8_000, totalMs: config.gemini.money.timeoutMs });
+
+/** 한 줄만 다시 읽을 때: 사용자가 늘 확인하므로 빠른 모델 하나의 답이면 되고, 곧 오는 답이 있으면 함께 보여 준다 */
+const rowTiming = (): Timing => ({ spareAfterMs: 60_000, namesMs: 60_000, giveUpMainMs: 3_000, soloMs: 3_000, graceMs: 1_500, totalMs: 18_000 });
 
 export interface Reading {
   main: RawScan | null;
@@ -263,6 +268,8 @@ const minutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.sl
 
 /** 이미 적은 내역인가: 같은 날·같은 금액이면서 이름이 비슷하거나 시각이 가깝다. 고정 지출에서 나온 기록은 실제로 빠져나간 날이 며칠 다를 수 있다 */
 export function isSameRecord(row: Pick<ScanRow, 'type' | 'amount' | 'date' | 'time' | 'title'>, past: Pick<PastRecord, 'kind' | 'amount' | 'memo' | 'local_date' | 'occurred_at' | 'fixed_id'>): boolean {
+  // 금액이 가려져 읽지 못한 줄: 같은 날 같은 시각에 이름이 비슷하면 같은 것이다
+  if (row.amount === null) return row.type === past.kind && row.date === past.local_date && row.time !== null && minutes(row.time) === minutes(toKstTime(past.occurred_at)) && similar(row.title, headOf(past.memo)) >= 0.4;
   if (row.type !== past.kind || row.amount !== past.amount || !row.date) return false;
   const alike = similar(row.title, headOf(past.memo)) >= 0.4;
   if (past.local_date !== row.date) return past.fixed_id !== null && alike && Math.abs(diffDays(past.local_date, row.date)) <= 3;
@@ -286,12 +293,15 @@ export async function toViews(db: Db, userId: string, rows: ScanRow[], cats: Cat
   const used = new Set<number>();
   return rows.map((r) => {
     let duplicate = false;
+    /** 금액이 가려져 못 읽었는데 이미 적은 내역이면 그 기록의 금액을 보여 준다 */
+    let amount = r.amount;
     if (r.type === 'fixed') duplicate = fixed.some((f) => similar(f.name, r.title) >= 0.7);
     else if (!r.canceled) {
       const twin = past.find((p) => !used.has(p.id) && isSameRecord(r, p));
       if (twin) {
         used.add(twin.id);
         duplicate = true;
+        amount ??= twin.amount;
       }
     }
     // 카테고리: 전에 같은 가게를 적을 때 고른 것이 먼저, 없으면 AI 가 목록에서 고른 것
@@ -299,7 +309,7 @@ export async function toViews(db: Db, userId: string, rows: ScanRow[], cats: Cat
     const named = cats.find((c) => c.kind === r.type && !c.is_fixed && c.name === r.category);
     return {
       type: r.type,
-      amount: r.amount,
+      amount,
       sure: r.sure,
       other: r.other,
       title: r.title ? clip(r.title, r.type === 'fixed' ? 20 : 60) : null,
@@ -354,8 +364,8 @@ export class MoneyScanService {
     this.events.emit(id);
   }
 
-  async submit(userId: string, image: AnalysisImage, opts: { fixedHint: boolean; blur: number | null }): Promise<ScanView> {
-    const { fixedHint, blur } = opts;
+  async submit(userId: string, image: AnalysisImage, opts: { fixedHint: boolean; blur: number | null; oneRow?: boolean }): Promise<ScanView> {
+    const { fixedHint, blur, oneRow = false } = opts;
     const poolFor = this.deps.poolOf ?? poolOf;
     const { main, spare, checks } = this.models;
     if (poolFor(main).size === 0) throw aiFailure('not_configured');
@@ -367,12 +377,13 @@ export class MoneyScanService {
     const busy = mine.filter((s) => !FINAL.has(s.status)).length;
     if (busy >= MAX_PER_USER || this.waiting.length >= MAX_WAITING) throw aiFailure('all_keys_busy');
     const used = await queryOne<{ n: number }>(pool, `SELECT count(*)::int AS n FROM ai_usage_logs WHERE user_id = $1 AND kind = 'money_scan' AND local_date = $2`, [userId, todayKst(clock.now())]);
-    if ((used?.n ?? 0) + busy >= config.gemini.money.dailyLimit) {
+    // 이미 받은 사진의 가려진 줄을 다시 읽는 것은 막지 않는다
+    if (!oneRow && (used?.n ?? 0) + busy >= config.gemini.money.dailyLimit) {
       throw tooManyRequests(`가계부 사진은 하루 ${config.gemini.money.dailyLimit}장까지 읽을 수 있어요. 오늘은 직접 적어 주세요.`, 'AI_DAILY_LIMIT');
     }
     if ([main, ...(spare ? [spare] : []), ...checks].every((m) => poolFor(m).isExhausted('interactive'))) throw aiFailure('quota_exhausted');
 
-    const s: Scan = { id: crypto.randomUUID(), userId, sha, blur, status: 'reading', kind: null, rows: [], blurry: false, error: null, ctrl: new AbortController() };
+    const s: Scan = { id: crypto.randomUUID(), userId, sha, blur, oneRow, status: 'reading', kind: null, rows: [], blurry: false, error: null, ctrl: new AbortController() };
     this.scans.set(s.id, s);
     const photo: AnalysisImage = { mimeType: image.mimeType, data: Buffer.from(image.data) }; // 업로드 버퍼는 요청이 끝나면 지워진다
     void this.run(s, photo, fixedHint).finally(() => photo.data.fill(0));
@@ -397,19 +408,24 @@ export class MoneyScanService {
       const of = (kind: CategoryRow['kind']) => cats.filter((c) => c.kind === kind && !c.is_fixed).map((c) => c.name);
       const names: CategoryNames = { income: of('income'), expense: of('expense') };
       const legible = (...reads: RawScan[]) => isLegible(s.blur, reads);
+      const all = this.models;
       r = await readWithModels(
-        this.models,
+        s.oneRow && all.checks.length > 0 ? { main: all.checks[0]!, spare: null, checks: all.checks.slice(1) } : all,
         (model, o) =>
-          readLedgerPhoto(photo, { model, pool: poolFor(model), names, deadlineMs: o.deadlineMs, fixedHint }, {
+          readLedgerPhoto(photo, { model, pool: poolFor(model), names, deadlineMs: o.deadlineMs, fixedHint, oneRow: s.oneRow }, {
             ...this.deps.gemini,
             signal: o.signal,
             // 기본·예비 모델: 답이 늦다고 끊고 다시 보내면 하루 20번뿐인 한도만 준다 → 기다리고, 늦으면 다른 모델이 대신한다.
             // 대조 모델: 붐빈다(503)고 하면 잠깐 쉬고 여러 번 다시 묻는다 (한도가 넉넉하다)
-            tuning: { hedgeAfterMs: 0, ...(o.senior ? { firstByteTimeoutMs: o.deadlineMs, stallTimeoutMs: o.deadlineMs, maxLaunches: 3, acquireWaitMs: 2_000 } : { maxLaunches: 6 }), ...this.deps.gemini?.tuning },
+            tuning: { hedgeAfterMs: 0, ...(o.senior && !s.oneRow ? { firstByteTimeoutMs: o.deadlineMs, stallTimeoutMs: o.deadlineMs, maxLaunches: 3, acquireWaitMs: 2_000 } : { maxLaunches: 6 }), ...this.deps.gemini?.tuning },
+          }).then((got) => {
+            // 한 줄만 다시 읽을 때는 금액이 답이다. 못 읽었다는 답이면 답으로 치지 않고 다른 모델을 마저 기다린다
+            const unread = s.oneRow && !got.scan?.rows.some((r) => parseWon(r.amount_text) !== null);
+            return unread ? { ...got, scan: null } : got;
           }),
         {
           signal: s.ctrl.signal,
-          timing: this.deps.timing,
+          timing: this.deps.timing ?? (s.oneRow ? rowTiming() : undefined),
           // 또렷한지 재지 않은 사진(이전 버전의 앱)은 기본 모델을 기다린다
           judge: (a, b) => (s.blur === null ? null : agreement(a, b, today, legible(a, b))),
           onFirst: (scan) => {
