@@ -10,6 +10,7 @@ import { useServerTime } from '../time/ServerTime';
 
 /**
  * 홈(대시보드): 오늘 하루를 두 장으로 요약한다 (짠 = 쓴 돈, 핏 = 먹고 움직인 것).
+ * 장마다 버튼은 하나이고, 누르면 그 공간의 달력으로 간다.
  * 숫자는 각 공간 화면과 같은 집계에서 나온다 (GET /api/home/today).
  * 자료가 늦게 올 때만 화면 가운데에 공책과 덤벨의 로딩 화면이 보인다.
  */
@@ -35,9 +36,6 @@ export function HomePage() {
             <span className="tag tag--accent">
               <IconCoin size={16} />짠
             </span>
-            <ButtonLink to="/money/calendar" variant="ghost" size="sm">
-              달력 보기
-            </ButtonLink>
           </div>
           <div>
             <h2 className="sub" style={{ fontWeight: 500 }}>
@@ -62,9 +60,6 @@ export function HomePage() {
             <span className="tag tag--accent">
               <IconDumbbell size={16} />핏
             </span>
-            <ButtonLink to={`/fit/day/${today}`} variant="ghost" size="sm">
-              오늘 기록 보기
-            </ButtonLink>
           </div>
           <div className="stack stack--tight">
             <div>
@@ -98,14 +93,9 @@ export function HomePage() {
               value={h.fit.latest_weight_kg === null ? '기록 없음' : `${n1(h.fit.latest_weight_kg)}kg`}
             />
           </Rows>
-          <div className="grid-2">
-            <ButtonLink to="/fit/meal/new" variant="primary">
-              식단 기록
-            </ButtonLink>
-            <ButtonLink to="/fit/workout" variant="secondary">
-              운동 기록
-            </ButtonLink>
-          </div>
+          <ButtonLink to="/fit/calendar" variant="primary" block>
+            식단·운동 기록
+          </ButtonLink>
         </Card>
       )}
     </>
