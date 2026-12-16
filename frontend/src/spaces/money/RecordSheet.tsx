@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../api/client';
 import type { FixedExpense, MoneyKind, MoneyRecord } from '../../api/types';
-import { appendDigits, BottomSheet, Button, ConfirmButton, dropLastDigit, Field, IconCamera, IconImage, NumberPad, SegmentedControl, SwipeToDelete, useToast } from '../../design';
+import { appendDigits, BottomSheet, Button, ConfirmButton, dropLastDigit, Field, IconImage, NumberPad, SegmentedControl, SwipeToDelete, useToast } from '../../design';
 import { formatDateKo, isValidTime, kstIso } from '../../lib/date';
 import { useServerTime } from '../../time/ServerTime';
 import { FixedExpenseRow, useFixedExpenses, useRemoveFixed } from './FixedExpenses';
@@ -20,7 +20,7 @@ type Tab = MoneyKind | 'fixed';
  * 수입·지출 입력 시트 (추가 / 수정).
  *  - 종류는 지출, 카테고리는 마지막에 쓴 것이 미리 골라져 있다 → 금액만 누르고 저장하면 된다.
  *  - 금액은 숫자판으로 넣는다 (OS 키보드를 띄우지 않아 시트가 가려지지 않는다). 금액은 항상 원 단위 정수.
- *  - 금액을 치기 전에는 금액 줄의 왼쪽에 "촬영"과 "앨범"이 있다: 영수증·통장 내역·고정 지출 메모를 읽어 온다 (ScanSheet).
+ *  - 금액을 치기 전에는 금액 줄의 왼쪽에 "이미지 불러오기"가 있다: 영수증·통장 내역·고정 지출 메모를 읽어 온다 (ScanSheet).
  *    금액을 치기 시작하면 그 자리가 "지우기"로 바뀐다 → 자리가 늘지 않고, 손으로 적는 순서도 그대로다.
  *  - 날짜·시각·메모는 접어 둔다. 대부분은 "지금"이라 손댈 필요가 없다.
  *  - 고정 지출(매달 나가는 돈)은 자주 적는 것이 아니라서 카테고리 줄에 섞지 않고 맨 위의 셋째 칸으로 뒀다.
@@ -60,8 +60,7 @@ export function RecordSheet({
   const [busy, setBusy] = useState(false);
 
   const isFixed = tab === 'fixed';
-  const cameraInput = useRef<HTMLInputElement>(null);
-  const albumInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
   const canScan = !record && !item && amount === 0;
   const onPhotos = (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -165,9 +164,7 @@ export function RecordSheet({
         ]}
       />
 
-      {/* 기기의 카메라를 쓴다: 앱 안 카메라(동영상 화면)보다 글자가 훨씬 또렷하다 */}
-      <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={onPhotos} />
-      <input ref={albumInput} type="file" accept="image/*" multiple hidden onChange={onPhotos} />
+      <input ref={imageInput} type="file" accept="image/*" multiple hidden onChange={onPhotos} />
 
       {isFixed && (
         <div className="grid-2">
@@ -189,16 +186,10 @@ export function RecordSheet({
       <div>
         <div className={`amount ${kind}`} aria-live="polite">
           {canScan && (
-            <span className="amount__photo">
-              <button type="button" onClick={() => cameraInput.current?.click()} aria-label="영수증이나 내역 촬영">
-                <IconCamera size={20} />
-                촬영
-              </button>
-              <button type="button" onClick={() => albumInput.current?.click()} aria-label="앨범에서 영수증이나 내역 고르기">
-                <IconImage size={20} />
-                앨범
-              </button>
-            </span>
+            <button type="button" className="amount__photo" onClick={() => imageInput.current?.click()}>
+              <IconImage size={20} />
+              이미지 불러오기
+            </button>
           )}
           {amount > 0 && (
             <button type="button" className="amount__clear" onClick={() => setAmount(0)}>
