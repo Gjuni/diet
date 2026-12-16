@@ -1,6 +1,6 @@
 import { isUniqueViolation, query, queryOne, type Db } from '../db.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
-import { addDays, addMonths, monthRange, todayKst, toKstTime, weekStartOf, type StatRange } from '../lib/time.js';
+import { addDays, addMonths, monthRange, toKstTime, weekStartOf, type StatRange } from '../lib/time.js';
 import { nextCategoryColor, type MoneyKind } from './defaults.js';
 
 /**
@@ -22,8 +22,6 @@ export interface CategoryRow {
   deleted_at: Date | null;
   /** "고정 지출" 카테고리 (사용자마다 하나, 지울 수 없다) */
   is_fixed: boolean;
-  /** 최근 90일 동안 이 카테고리로 적은 기록 수 (목록을 읽을 때만 있다) */
-  uses?: number;
 }
 
 export interface RecordRow {
@@ -50,7 +48,7 @@ const RECORD_SELECT = `
     JOIN money.categories c ON c.id = r.category_id`;
 
 export function serializeCategory(c: CategoryRow) {
-  return { id: c.id, kind: c.kind, name: c.name, color: c.color, sort_order: c.sort_order, is_fixed: c.is_fixed, uses: c.uses ?? 0 };
+  return { id: c.id, kind: c.kind, name: c.name, color: c.color, sort_order: c.sort_order, is_fixed: c.is_fixed };
 }
 
 export function serializeRecord(r: RecordRow) {
@@ -81,12 +79,33 @@ const totalsOf = (income: number, expense: number): Totals => ({ income, expense
 export async function listCategories(db: Db, userId: string): Promise<CategoryRow[]> {
   return query<CategoryRow>(
     db,
-    `SELECT ${CATEGORY_COLUMNS}, coalesce(u.uses, 0) AS uses
-       FROM money.categories
-       LEFT JOIN (SELECT category_id, count(*)::int AS uses FROM money.records WHERE user_id = $1 AND local_date > $2 GROUP BY category_id) u ON u.category_id = id
+    `SELECT ${CATEGORY_COLUMNS} FROM money.categories
       WHERE user_id = $1 AND deleted_at IS NULL
       ORDER BY kind, sort_order, id`,
-    [userId, addDays(todayKst(), -90)],
+    [userId],
+  );
+}
+
+/**
+ * 카테고리 순서 바꾸기: ids 를 앞에서부터 놓는다. 카테고리가 많으면 앞의 것만 지출·수입을 적는 화면에 바로 보인다.
+ * ids 에 없는 카테고리(그 사이 다른 기기에서 만든 것)는 원래 순서대로 그 뒤에 남는다.
+ */
+export async function reorderCategories(db: Db, userId: string, kind: MoneyKind, ids: number[]): Promise<void> {
+  const rows = await query<{ id: number }>(
+    db,
+    `SELECT id FROM money.categories WHERE user_id = $1 AND kind = $2 AND deleted_at IS NULL ORDER BY sort_order, id FOR UPDATE`,
+    [userId, kind],
+  );
+  const own = rows.map((r) => r.id);
+  const first = [...new Set(ids)];
+  if (first.some((id) => !own.includes(id))) throw notFound('카테고리를 찾을 수 없습니다.');
+  const order = [...first, ...own.filter((id) => !first.includes(id))];
+  await query(
+    db,
+    `UPDATE money.categories c SET sort_order = o.pos
+       FROM unnest($2::bigint[], $3::int[]) AS o(id, pos)
+      WHERE c.id = o.id AND c.user_id = $1`,
+    [userId, order, order.map((_, i) => i)],
   );
 }
 

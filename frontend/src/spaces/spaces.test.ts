@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { onAxis, weightAxis } from './fit/weightAxis';
 import type { WorkoutSession } from '../api/types';
+import { fitTabs } from './fit/FitLayout';
 import { clockText } from './fit/WorkoutTimer';
 import { choseong, findExerciseByName, matchScore, sessionLine, setGroups, setText, suggestExercises } from './fit/workoutUtil';
-import { CATEGORY_PALETTE, categoryColor, contrast, dayListScroll, MAX_MY_COLORS, myColors, pickColor, visibleCategories } from './money/moneyUtil';
+import { CATEGORY_PALETTE, categoryColor, contrast, dayListScroll, fitColors, MAX_MY_COLORS, moveItem, myColors, pickColor, visibleCategories } from './money/moneyUtil';
 
 describe('카테고리 색', () => {
   it('어두운 테마에서는 같은 색상의 어두운 바탕용 단계로 바뀐다', () => {
@@ -35,6 +36,20 @@ describe('직접 추가한 카테고리 색', () => {
   it('카테고리에 쓰는 색과 이 기기에서 추가한 색을 겹치지 않게 보여 준다. 기본 6색은 빼고', () => {
     expect(myColors(['#F47230', '#5aa9e6', null, '#5AA9E6'], null, ['#AA66CC', '#5AA9E6', '#00B894'])).toEqual(['#5AA9E6', '#AA66CC']);
   });
+  it('지운 색은 카테고리에 쓰고 있어도 나오지 않는다. 지금 고치는 카테고리의 색이면 보인다', () => {
+    expect(myColors(['#5AA9E6', '#AA66CC'], null, [], ['#5AA9E6'])).toEqual(['#AA66CC']);
+    expect(myColors(['#5AA9E6', '#AA66CC'], '#5AA9E6', [], ['#5AA9E6'])).toEqual(['#5AA9E6', '#AA66CC']);
+  });
+  it('계속 추가해도 정해 둔 수를 넘지 않는다', () => {
+    let list: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const hex = `#00${(16 + i).toString(16).toUpperCase()}FF`;
+      list = fitColors(pickColor(list, null, hex).list, ['#0010FF'], hex);
+    }
+    expect(list).toHaveLength(MAX_MY_COLORS);
+    expect(list[0]).toBe('#0010FF'); // 쓰고 있는 색은 남는다
+    expect(list.at(-1)).toBe('#002DFF');
+  });
   it('자리가 모자라면 쓰지 않는 오래된 색부터 뺀다. 쓰고 있는 색과 지금 색은 남는다', () => {
     const saved = Array.from({ length: MAX_MY_COLORS }, (_, i) => `#0000${(16 + i).toString(16).toUpperCase()}`);
     const list = myColors(['#ABCDEF', '#FEDCBA'], '#FEDCBA', saved);
@@ -60,19 +75,30 @@ describe('직접 추가한 카테고리 색', () => {
   });
 });
 
-describe('카테고리가 많을 때 접어서 보여 주는 것', () => {
-  const list = Array.from({ length: 12 }, (_, i) => ({ id: i + 1, uses: [0, 9, 0, 3, 0, 1, 0, 7, 0, 0, 5, 2][i] }));
-  const ids = (selected: number | null, max: number) => visibleCategories(list, selected, max).map((c) => c.id);
-  it('자주 쓰는 것을 고르되 원래 순서대로 보여 준다', () => {
-    expect(ids(null, 5)).toEqual([2, 4, 8, 11, 12]);
+describe('지출을 적을 때 접어서 보여 주는 카테고리', () => {
+  const list = Array.from({ length: 12 }, (_, i) => ({ id: i + 1 }));
+  const ids = (selected: number | null) => visibleCategories(list, selected, 4).map((c) => c.id);
+  it('정해 둔 순서의 앞 4개. 지금 고른 것이 뒤에 있으면 마지막 자리에 보인다', () => {
+    expect(ids(null)).toEqual([1, 2, 3, 4]);
+    expect(ids(2)).toEqual([1, 2, 3, 4]);
+    expect(ids(9)).toEqual([1, 2, 3, 9]);
+    expect(visibleCategories(list.slice(0, 3), 3, 4)).toHaveLength(3);
   });
-  it('쓴 적이 없으면 앞에서부터 채운다. 다 들어가면 모두 보인다', () => {
-    expect(visibleCategories(list.map((c) => ({ id: c.id })), null, 3).map((c) => c.id)).toEqual([1, 2, 3]);
-    expect(ids(null, 12)).toHaveLength(12);
+  it('순서 옮기기', () => {
+    expect(moveItem(['가', '나', '다', '라'], 3, 0)).toEqual(['라', '가', '나', '다']);
+    expect(moveItem(['가', '나', '다', '라'], 0, 2)).toEqual(['나', '다', '가', '라']);
   });
-  it('지금 고른 것은 자주 쓰지 않아도 보인다', () => {
-    expect(ids(9, 5)).toEqual([2, 4, 8, 9, 11]);
-    expect(ids(4, 5)).toEqual([2, 4, 8, 11, 12]);
+});
+
+describe('핏 하단 탭: 지난 날짜를 보다가 누르면 그 날짜로 열린다', () => {
+  const to = (path: string) => fitTabs(path, '2026-12-16').map((t) => t.to);
+  it('지난 날짜의 기록 화면에서만 날짜를 넘긴다', () => {
+    expect(to('/fit/day/2026-12-10')).toEqual(['/fit/calendar', '/fit/workout?date=2026-12-10', '/fit/meal/new?date=2026-12-10', '/fit/stats']);
+    for (const p of ['/fit/day/2026-12-16', '/fit/day/2026-12-20', '/fit/day/abc', '/fit/calendar', '/fit/workout']) expect(to(p)).toEqual(['/fit/calendar', '/fit/workout', '/fit/meal/new', '/fit/stats']);
+  });
+  it('날짜가 붙어도 지금 화면의 탭이 켜진다', () => {
+    const on = (path: string) => fitTabs(path, '2026-12-16').findIndex((t) => (t.match ? t.match(path) : path === t.to));
+    expect(['/fit/day/2026-12-10', '/fit/workout', '/fit/meal/new', '/fit/stats'].map(on)).toEqual([0, 1, 2, 3]);
   });
 });
 

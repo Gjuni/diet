@@ -15,8 +15,10 @@ import {
   listCategories,
   listRecords,
   MAX_AMOUNT,
+  MAX_CATEGORIES_PER_KIND,
   moneyStats,
   monthCalendar,
+  reorderCategories,
   serializeCategory,
   serializeRecord,
   updateCategory,
@@ -41,6 +43,7 @@ const amount = z
 const memo = z.string().trim().max(100, { message: '메모는 100자 이하여야 합니다.' }).nullable().optional();
 
 const createCategorySchema = z.object({ kind, name: categoryName, color: color.nullable().optional() });
+const orderSchema = z.object({ kind, ids: z.array(numericId).min(1).max(MAX_CATEGORIES_PER_KIND) });
 const patchCategorySchema = z
   .object({
     name: categoryName.optional(),
@@ -90,6 +93,14 @@ moneyRouter.post('/categories', async (req, res) => {
   const body = parse(createCategorySchema, req.body);
   const category = await withTransaction((db) => createCategory(db, userId, body));
   res.status(201).json({ category: serializeCategory(category) });
+});
+
+/** PUT /api/money/categories/order — 순서 바꾸기 (ids: 앞에서부터) */
+moneyRouter.put('/categories/order', async (req, res) => {
+  const { userId } = getAuth(req);
+  const body = parse(orderSchema, req.body);
+  await withTransaction((db) => reorderCategories(db, userId, body.kind, body.ids));
+  res.json({ categories: (await listCategories(pool, userId)).map(serializeCategory) });
 });
 
 moneyRouter.patch('/categories/:id', async (req, res) => {

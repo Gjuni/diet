@@ -65,58 +65,83 @@ function visibleOn(hex: string, theme: 'light' | 'dark'): string {
   return hex;
 }
 
-/**
- * 지출을 적을 때 접어서 보여 줄 카테고리: 자주 쓰는 것부터 max 개. 순서는 원래 순서 그대로다 (자주 쓴다고 자리가 바뀌면 손이 헷갈린다).
- * 지금 고른 것은 자주 쓰지 않아도 항상 보인다.
- */
-export function visibleCategories<T extends { id: number; uses?: number }>(list: T[], selected: number | null, max: number): T[] {
-  if (list.length <= max) return list;
-  const top = [...list].sort((a, b) => (b.uses ?? 0) - (a.uses ?? 0) || list.indexOf(a) - list.indexOf(b)).slice(0, max);
+/** 지출을 적을 때 접어서 보여 줄 카테고리: 정해 둔 순서의 앞에서부터 max 개. 지금 고른 것은 뒤에 있어도 마지막 자리에 보인다 */
+export function visibleCategories<T extends { id: number }>(list: T[], selected: number | null, max: number): T[] {
+  const front = list.slice(0, max);
   const current = list.find((c) => c.id === selected);
-  if (current && !top.includes(current)) top[max - 1] = current;
-  return list.filter((c) => top.includes(c));
+  return current && !front.includes(current) ? [...front.slice(0, max - 1), current] : front;
+}
+
+/** 목록에서 from 번째를 to 번째로 옮긴다 */
+export function moveItem<T>(list: T[], from: number, to: number): T[] {
+  const next = [...list];
+  const [it] = next.splice(from, 1);
+  if (it !== undefined) next.splice(to, 0, it);
+  return next;
 }
 
 // ---------------------------------------------------------------------------
 // 직접 추가한 색
 // ---------------------------------------------------------------------------
-/** 기본 6색 뒤에 보여 주는 내 색의 수 ("+" 까지 18칸 = 360px 화면에서 세 줄) */
-export const MAX_MY_COLORS = 11;
+/** 추가한 색은 7개까지 (기본 6색과 "+" 까지 아이폰에서 두 줄). 넘으면 쓰지 않는 오래된 색부터 빠진다 */
+export const MAX_MY_COLORS = 7;
 const MY_COLORS_KEY = 'jjanfit.money.myColors';
+/** 지운 색: 카테고리에 쓰고 있어도 고르는 칸에는 다시 나오지 않는다 */
+const HIDDEN_COLORS_KEY = 'jjanfit.money.hiddenColors';
 const isPreset = (c: string) => (CATEGORY_PALETTE as readonly string[]).includes(c);
 
-function readMyColors(): string[] {
+function readColors(key: string): string[] {
   try {
-    const v = JSON.parse(localStorage.getItem(MY_COLORS_KEY) ?? '[]') as unknown;
+    const v = JSON.parse(localStorage.getItem(key) ?? '[]') as unknown;
     return Array.isArray(v) ? v.filter((c): c is string => typeof c === 'string' && /^#[0-9A-F]{6}$/.test(c)) : [];
   } catch {
     return [];
   }
 }
 
-/** 추가한 색을 이 기기에 남긴다 (카테고리에 쓴 색은 서버에도 있으므로 다른 기기에서도 보인다) */
-export function rememberMyColors(colors: string[]): void {
-  if (colors.length === 0) return;
+function writeColors(key: string, colors: string[]): void {
   try {
-    const old = readMyColors().filter((c) => !colors.includes(c));
-    localStorage.setItem(MY_COLORS_KEY, JSON.stringify([...old, ...colors].slice(-MAX_MY_COLORS)));
+    localStorage.setItem(key, JSON.stringify(colors));
   } catch {
     // 저장소를 쓸 수 없으면 기억하지 않는다.
   }
 }
 
-/**
- * 내 색: 카테고리에 쓰고 있는 색 + 이 기기에서 추가한 색 (기본 6색은 빼고, 추가한 순서대로).
- * 자리가 모자라면 쓰지 않는 오래된 색부터 뺀다. 지금 이 카테고리의 색(current)은 항상 남긴다.
- */
-export function myColors(used: ReadonlyArray<string | null>, current: string | null, saved: string[] = readMyColors()): string[] {
-  const inUse = [...new Set(used.filter((c): c is string => c !== null).map((c) => c.toUpperCase()))].filter((c) => !isPreset(c));
-  const list = [...new Set([...inUse, ...saved])].filter((c) => !isPreset(c));
-  while (list.length > MAX_MY_COLORS) {
-    const spare = list.findIndex((c) => c !== current && !inUse.includes(c));
-    list.splice(spare >= 0 ? spare : list.findIndex((c) => c !== current), 1);
+/** 추가한 색을 이 기기에 남긴다 (카테고리에 쓴 색은 서버에도 있으므로 다른 기기에서도 보인다) */
+export function rememberMyColors(colors: string[]): void {
+  if (colors.length === 0) return;
+  writeColors(MY_COLORS_KEY, [...readColors(MY_COLORS_KEY).filter((c) => !colors.includes(c)), ...colors].slice(-MAX_MY_COLORS));
+  writeColors(HIDDEN_COLORS_KEY, readColors(HIDDEN_COLORS_KEY).filter((c) => !colors.includes(c)));
+}
+
+/** 추가한 색을 지운다. 이 색을 쓰는 다른 카테고리의 색은 바뀌지 않는다 */
+export function forgetMyColor(color: string): void {
+  writeColors(MY_COLORS_KEY, readColors(MY_COLORS_KEY).filter((c) => c !== color));
+  writeColors(HIDDEN_COLORS_KEY, [...readColors(HIDDEN_COLORS_KEY).filter((c) => c !== color), color].slice(-50));
+}
+
+const inUseColors = (used: ReadonlyArray<string | null>) => [...new Set(used.filter((c): c is string => c !== null).map((c) => c.toUpperCase()))].filter((c) => !isPreset(c));
+
+/** 자리가 모자라면 쓰지 않는 오래된 색부터 뺀다. 지금 색(current)은 항상 남긴다 */
+export function fitColors(list: string[], used: ReadonlyArray<string | null>, current: string | null): string[] {
+  const inUse = inUseColors(used);
+  const out = [...list];
+  while (out.length > MAX_MY_COLORS) {
+    const spare = out.findIndex((c) => c !== current && !inUse.includes(c));
+    out.splice(spare >= 0 ? spare : out.findIndex((c) => c !== current), 1);
   }
-  return list;
+  return out;
+}
+
+/** 내 색: 카테고리에 쓰고 있는 색 + 이 기기에서 추가한 색 (기본 6색과 지운 색은 빼고). 지금 이 카테고리의 색은 지웠어도 보인다 */
+export function myColors(
+  used: ReadonlyArray<string | null>,
+  current: string | null,
+  saved: string[] = readColors(MY_COLORS_KEY),
+  hidden: string[] = readColors(HIDDEN_COLORS_KEY),
+): string[] {
+  const list = [...new Set([...inUseColors(used), ...saved])].filter((c) => !isPreset(c) && (c === current || !hidden.includes(c)));
+  return fitColors(list, used, current);
 }
 
 /**

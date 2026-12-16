@@ -11,13 +11,6 @@ import { KIND_LABEL, readLastCategory, rememberLastCategory } from './moneyUtil'
 import { useMoney } from './MoneyLayout';
 
 const MAX_AMOUNT = 100_000_000_000;
-// 큰 금액부터 (5만 → 1만 → 5천 → 1천)
-const QUICK = [
-  [50_000, '+5만'],
-  [10_000, '+1만'],
-  [5_000, '+5천'],
-  [1_000, '+1천'],
-] as const;
 const DAYS = Array.from({ length: 31 }, (_, i) => i + 1);
 
 /** 시트 맨 위에서 고르는 칸. 고정 지출은 카테고리 줄에 두지 않고 여기에 따로 둔다 */
@@ -25,7 +18,7 @@ type Tab = MoneyKind | 'fixed';
 
 /**
  * 수입·지출 입력 시트 (추가 / 수정).
- *  - 지출 1건은 탭 3번이면 된다: ＋ → 빠른 금액(+1만) → 저장. 종류는 지출, 카테고리는 마지막에 쓴 것이 미리 골라져 있다.
+ *  - 종류는 지출, 카테고리는 마지막에 쓴 것이 미리 골라져 있다 → 금액만 누르고 저장하면 된다.
  *  - 금액은 숫자판으로 넣는다 (OS 키보드를 띄우지 않아 시트가 가려지지 않는다). 금액은 항상 원 단위 정수.
  *  - 날짜·시각·메모는 접어 둔다. 대부분은 "지금"이라 손댈 필요가 없다.
  *  - 고정 지출(매달 나가는 돈)은 자주 적는 것이 아니라서 카테고리 줄에 섞지 않고 맨 위의 셋째 칸으로 뒀다.
@@ -181,6 +174,11 @@ export function RecordSheet({
 
       <div>
         <div className={`amount ${kind}`} aria-live="polite">
+          {amount > 0 && (
+            <button type="button" className="amount__clear" onClick={() => setAmount(0)}>
+              지우기
+            </button>
+          )}
           <span className="amount__sign" aria-hidden="true">
             {kind === 'income' ? '+' : '−'}
           </span>
@@ -189,16 +187,6 @@ export function RecordSheet({
           <span className="sr-only">
             {isFixed ? '고정 지출' : KIND_LABEL[kind]} {amount.toLocaleString('ko-KR')}원
           </span>
-        </div>
-        <div className="quick" role="group" aria-label="빠른 금액 더하기">
-          {QUICK.map(([q, label]) => (
-            <button key={q} type="button" className="quick__btn" onClick={() => setAmount((a) => Math.min(MAX_AMOUNT, a + q))}>
-              {label}
-            </button>
-          ))}
-          <button type="button" className="quick__btn quick__btn--clear" onClick={() => setAmount(0)} disabled={amount === 0}>
-            지우기
-          </button>
         </div>
       </div>
 

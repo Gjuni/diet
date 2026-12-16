@@ -127,6 +127,13 @@ export const IconSearch = (p: IconProps) => (
   </Svg>
 );
 
+/** 순서를 바꾸는 손잡이 */
+export const IconGrip = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 8.5h14M5 12h14M5 15.5h14" />
+  </Svg>
+);
+
 export const IconEdit = (p: IconProps) => (
   <Svg {...p}>
     <path d="M4.5 19.5l1-4L16 5a2 2 0 0 1 2.8 0l.2.2a2 2 0 0 1 0 2.8L8.5 18.5z" />

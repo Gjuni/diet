@@ -24,38 +24,19 @@
 }
 
 /* 빠른 금액 더하기 */
-.quick {
-  display: flex;
-  gap: 6px;
-  padding-top: var(--space-2);
-}
-
-.quick__btn {
-  flex: 1;
-  min-height: 44px;
-  padding: 0 4px;
-  border: 1px solid var(--color-control-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface);
-  font-family: var(--font-figure);
-  font-variant-numeric: tabular-nums;
-  font-size: 16px;
-  font-weight: 500;
-  white-space: nowrap;
-  touch-action: manipulation;
-}
-
-.quick__btn--clear {
+/* 적은 금액을 한 번에 지운다 (금액이 있을 때만, 금액 줄의 왼쪽) */
+.amount__clear {
+  align-self: center;
   flex: none;
-  padding: 0 var(--space-3);
-  border-color: transparent;
+  min-height: 44px;
+  margin: -4px auto -4px 0;
+  padding: 0 var(--space-3) 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-sub);
   font-family: var(--font-sans);
   font-size: var(--font-small);
-  color: var(--color-text-sub);
-}
-
-.quick__btn:disabled {
-  opacity: 0.4;
+  font-weight: 500;
 }
 
 /* 카테고리 고르기: 5칸씩 맞춘 표 (옆으로 밀지 않는다) */
@@ -194,6 +175,60 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+/* "이 색 삭제"가 나타나도 아래 칸이 밀리지 않게 높이를 잡아 둔다 */
+.swatches__head {
+  min-height: 36px;
+}
+
+/* 손잡이로 순서를 바꾸는 목록 */
+.sortable__row {
+  display: flex;
+  align-items: stretch;
+  background: var(--color-surface);
+}
+
+.sortable__row > .list-item {
+  flex: 1;
+  min-width: 0;
+  padding-right: 0;
+}
+
+.grip {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 52px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-sub);
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.is-sorting {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.is-sorting .sortable__row {
+  transition: transform 140ms ease;
+}
+
+.is-sorting .sortable__row.is-held {
+  position: relative;
+  z-index: 1;
+  border-radius: 12px;
+  box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
+  transition: none;
+}
+
+.is-held .grip {
+  cursor: grabbing;
 }
 
 /* 색 칸들과 "+" 가 한 줄로 이어지게 한다 (읽어 주는 묶음은 색 칸들뿐) */

@@ -14,7 +14,7 @@ import { EditItemSheet, MealCard } from './MealCard';
 import { minutesText, sessionLine } from './workoutUtil';
 
 
-/** 일별 상세: 섭취 요약, 체중, 식사, 운동 세션 */
+/** 일별 상세: 섭취 요약, 체중, 식사, 운동 세션. 추가는 하단 탭(운동·식단)으로 한다 — 이 화면에서 누르면 보고 있던 날짜로 열린다(FitLayout) */
 export function FitDayPage() {
   const { date } = useParams();
   const { today } = useServerTime();
@@ -70,12 +70,7 @@ export function FitDayPage() {
           <WeightCard key={d} date={d} serverValue={day.data.daily_log.weight_kg} />
 
           <section className="stack stack--tight" aria-label="식사">
-            <div className="split">
-              <h2>식사</h2>
-              <ButtonLink to={`/fit/meal/new?date=${d}`} variant="ghost" size="sm">
-                식사 추가
-              </ButtonLink>
-            </div>
+            <h2>식사</h2>
             {day.data.meals.length === 0 ? (
               <Card>
                 <EmptyState title="아직 기록한 식사가 없어요">사진 한 장이면 칼로리와 탄단지를 적어 드려요.</EmptyState>
@@ -86,12 +81,7 @@ export function FitDayPage() {
           </section>
 
           <section className="stack stack--tight" aria-label="운동 기록">
-            <div className="split">
-              <h2>운동 기록</h2>
-              <ButtonLink to={`/fit/workout?date=${d}`} variant="ghost" size="sm">
-                운동 기록하기
-              </ButtonLink>
-            </div>
+            <h2>운동 기록</h2>
             <Card flush>
               {workouts.loading ? (
                 <Loading />

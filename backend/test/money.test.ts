@@ -78,21 +78,30 @@ describe('가계부 카테고리', () => {
   });
 });
 
-describe('카테고리마다 최근에 쓴 횟수', () => {
-  it('최근 90일의 본인 기록만 센다 (지출을 적을 때 자주 쓰는 것을 먼저 보여 준다)', async () => {
-    const a = app.as(alice);
-    const uses = async (u: TestUser) => Object.fromEntries((await app.as(u).get('/money/categories')).body.categories.filter((c: Category) => c.kind === 'expense').map((c: Category & { uses: number }) => [c.name, c.uses]));
-    const before = await uses(alice);
-    const ids: number[] = [];
-    for (const day of ['2026-11-20', '2026-11-01', '2026-08-01']) {
-      const r = await a.post('/money/records', { kind: 'expense', category_id: cat('교통비'), amount: 1500, occurred_at: kst(day, '09:00') });
-      ids.push(r.body.record.id);
-    }
-    const after = await uses(alice);
-    expect(after['교통비'] - before['교통비']).toBe(2); // 8월 1일은 90일이 넘었다
-    expect(after['식비']).toBe(before['식비']);
-    expect(Object.values(await uses(bob)).every((n) => n === 0)).toBe(true);
-    for (const id of ids) await a.del(`/money/records/${id}`);
+describe('카테고리 순서', () => {
+  const names = async (u: TestUser, kind = 'expense') => (await app.as(u).get('/money/categories')).body.categories.filter((c: Category & { is_fixed: boolean }) => c.kind === kind && !c.is_fixed).map((c: Category) => c.name);
+
+  it('보낸 순서대로 앞에 놓인다. 보내지 않은 것은 원래 순서대로 뒤에 남고, 새 카테고리는 맨 뒤에 붙는다', async () => {
+    const u = await app.signup('순서');
+    const a = app.as(u);
+    const list: Category[] = (await a.get('/money/categories')).body.categories.filter((c: Category) => c.kind === 'expense');
+    const id = (n: string) => list.find((c) => c.name === n)!.id;
+    expect(await names(u)).toEqual(['식비', '교통비', '쇼핑', '카페']);
+    const r = await a.put('/money/categories/order', { kind: 'expense', ids: [id('카페'), id('식비')] });
+    expect(r.status).toBe(200);
+    expect(await names(u)).toEqual(['카페', '식비', '교통비', '쇼핑']);
+    await a.post('/money/categories', { kind: 'expense', name: '의료' });
+    expect((await names(u)).at(-1)).toBe('의료');
+    expect(await names(u, 'income')).toEqual(['용돈', '월급']);
+  });
+
+  it('남의 카테고리·다른 종류·빈 목록은 받지 않고, 순서도 그대로다', async () => {
+    const b = app.as(bob);
+    const before = await names(alice);
+    expect((await b.put('/money/categories/order', { kind: 'expense', ids: [cat('카페')] })).status).toBe(404);
+    expect((await app.as(alice).put('/money/categories/order', { kind: 'income', ids: [cat('카페')] })).status).toBe(404);
+    expect((await app.as(alice).put('/money/categories/order', { kind: 'expense', ids: [] })).status).toBe(400);
+    expect(await names(alice)).toEqual(before);
   });
 });
 

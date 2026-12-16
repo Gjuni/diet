@@ -45,7 +45,7 @@ export function MealNewPage() {
   const [params] = useSearchParams();
   const paramDate = params.get('date') ?? undefined;
   const date = isValidDate(paramDate) && paramDate <= today ? paramDate : today;
-  /** 그날 기록 화면의 "식사 추가"로 들어온 경우: 저장하면 그 화면으로 돌아간다 */
+  /** 지난 날짜의 기록 화면에서 "식단" 탭으로 들어온 경우: 저장하면 그 화면으로 돌아간다 */
   const fromDayPage = isValidDate(paramDate) && paramDate <= today;
 
   const day = useApi<DayResponse>(paths.day(date), [revision]);
