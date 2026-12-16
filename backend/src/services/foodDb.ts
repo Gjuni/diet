@@ -102,6 +102,8 @@ function dice(a: Set<string>, b: Set<string>): number {
 export class FoodDb {
   private readonly items: Indexed[];
   private readonly exact = new Map<string, Indexed>();
+  /** 기본 이름 → 세부 종류들: "짬뽕" → [짬뽕_차돌박이 (차돌박이), 짬뽕_삼선 (삼선) …] */
+  private readonly variants = new Map<string, Array<{ it: Indexed; parts: string[] }>>();
 
   constructor(entries: FoodDbEntry[]) {
     this.items = entries.map((entry) => {
@@ -116,6 +118,13 @@ export class FoodDb {
       if (!cur || (strong && !cur.keys.includes(key)) || (strong === cur.keys.includes(key) && it.rank < cur.rank)) this.exact.set(key, it);
     };
     for (const it of this.items) for (const k of it.keys) put(k, it, true);
+    for (const it of this.items) {
+      const [base, ...parts] = it.entry.name.replace(/\([^)]*\)/g, ' ').split('_').map(nameKey).filter(Boolean);
+      if (!base || parts.length === 0) continue;
+      const list = this.variants.get(base) ?? [];
+      list.push({ it, parts });
+      this.variants.set(base, list);
+    }
     // 낱말 순서만 다른 이름: "김밥_참치" ↔ "참치김밥" (낱말 2~3개일 때만)
     for (const it of this.items) {
       for (const s of spellings(it.entry.name)) {
@@ -133,6 +142,27 @@ export class FoodDb {
   /** 이름이 같은 음식. 없으면 null */
   findExact(name: string): FoodDbEntry | null {
     return this.exact.get(nameKey(name))?.entry ?? null;
+  }
+
+  /**
+   * 세부 종류: "차돌짬뽕"(흔한 이름 "짬뽕") → "짬뽕_차돌박이". 흔한 이름으로 뭉뚱그리면 차돌짬뽕(88kcal)에 짬뽕(58kcal)의 값이 들어간다.
+   * 자료의 세부 낱말이 모두 이름에 있어야 한다 (줄여 쓴 말은 앞부분이 같으면 된다: 차돌 ↔ 차돌박이).
+   */
+  findVariant(name: string, generic: string): FoodDbEntry | null {
+    const key = nameKey(name);
+    const base = nameKey(generic);
+    const at = key.indexOf(base);
+    if (base.length < 2 || at < 0 || key === base) return null;
+    const extra = key.slice(0, at) + key.slice(at + base.length);
+    const score = (part: string) => (part === extra || (part.length >= 2 && key.includes(part)) ? part.length : extra.length >= 2 && part.startsWith(extra) ? extra.length : 0);
+    let best: { it: Indexed; score: number } | null = null;
+    for (const { it, parts } of this.variants.get(base) ?? []) {
+      const scores = parts.map(score);
+      if (scores.some((s) => s === 0)) continue;
+      const total = scores.reduce((a, b) => a + b, 0);
+      if (!best || total > best.score || (total === best.score && it.rank < best.it.rank)) best = { it, score: total };
+    }
+    return best?.it.entry ?? null;
   }
 
   /**

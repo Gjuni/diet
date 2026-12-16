@@ -44,9 +44,11 @@ describe('표 안의 근거로 하는 검산 (서버 계산)', () => {
     expect(labelRisks(label({ serving_grams: 30, per_serving: col(120, 15, 2, 5.5), check: check({ sugar_g: 21 }) }))).toContain('sugar_gt_carbs');
     expect(labelRisks(label({ serving_grams: 30, per_serving: col(120, 15, 2, 5.5), check: check({ sat_fat_g: 5, trans_fat_g: 2 }) }))).toContain('satfat_gt_fat');
     expect(labelRisks({ ...TRUE_LABEL, legible: false })).toEqual(['not_legible']);
-    // 표가 사진의 1.3% → 글자가 작아 잘못 읽기 쉽다 (3% 는 괜찮다)
+    // 표가 사진의 4% 보다 작으면 글자가 작아 잘못 읽기 쉽다. 같은 표의 영역을 AI 가 1.8%, 2.3% 로 다르게 적은 일이 있었다 → 둘 다 걸려야 한다
     expect(labelRisks({ ...TRUE_LABEL, bbox: [0.4, 0.4, 0.53, 0.5] })).toEqual(['small_area']);
-    expect(labelRisks({ ...TRUE_LABEL, bbox: [0.4, 0.4, 0.6, 0.55] })).toEqual([]);
+    expect(labelRisks({ ...TRUE_LABEL, bbox: [0.63, 0.58, 0.79, 0.69] })).toEqual(['small_area']);
+    expect(labelRisks({ ...TRUE_LABEL, bbox: [0.58, 0.58, 0.79, 0.69] })).toEqual(['small_area']);
+    expect(labelRisks({ ...TRUE_LABEL, bbox: [0.3, 0.3, 0.6, 0.55] })).toEqual([]);
   });
 
   it('표 위치 좌표: 숫자 4개, 각 0~1, 오른쪽 > 왼쪽, 아래 > 위. 벗어나면 쓰지 않는다', () => {

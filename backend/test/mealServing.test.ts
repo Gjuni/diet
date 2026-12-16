@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { query, queryOne } from '../src/db.js';
 import { clock } from '../src/lib/time.js';
-import { applyPersonalHistory, getAnalysisJobs } from '../src/services/analysisJobs.js';
+import { getAnalysisJobs } from '../src/services/analysisJobs.js';
 import { ANALYSIS_VERSION, validateFoodAnalysis } from '../src/services/foodAnalysis.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { answerChunks, errorResponse, sse } from './helpers/fakeGemini.js';
@@ -166,7 +166,7 @@ async function insertJob(userId: string, status: string, result: unknown): Promi
 }
 
 describe('분석 결과로 저장할 때', () => {
-  it('AI 원본은 서버가 작업 결과에서 붙인다 (이름·먹은 양·읽은 숫자·자료·검증 상태만). 클라이언트가 보낸 원본은 받지 않는다', async () => {
+  it('AI 원본은 서버가 작업 결과에서 붙인다 (이름·먹은 양·읽은 숫자·보여 준 값·보이던 재료·자료·검증 상태만). 클라이언트가 보낸 원본은 받지 않는다', async () => {
     const jobId = await insertJob(alice.id, 'succeeded', analysed());
     const view = (await app.as(alice).get(`/meals/analyze/${jobId}`)).body.job;
     // 화면으로는 AI 원본과 검증 기록이 나가지 않는다
@@ -187,7 +187,7 @@ describe('분석 결과로 저장할 때', () => {
     });
     expect(res.status).toBe(201);
     const rows = await query<{ name: string; ai_raw: Record<string, unknown> | null }>(db, `SELECT name, ai_raw FROM meal_items WHERE meal_id = $1 ORDER BY position`, [res.body.meal.id]);
-    expect(Object.keys(rows[0]!.ai_raw!).sort()).toEqual(['estimated_grams', 'food_db', 'label', 'name', 'verify']);
+    expect(Object.keys(rows[0]!.ai_raw!).sort()).toEqual(['estimated_grams', 'food_db', 'label', 'name', 'shown', 'verify', 'visible']);
     expect(rows[0]!.ai_raw).toMatchObject({ name: '미숫가루라떼', verify: 'ok', label: { per_serving: { kcal: 255 } } });
     expect(JSON.stringify(rows[0]!.ai_raw)).not.toMatch(/injected|사진 속 메모/);
     expect(rows[1]!.ai_raw).toBeNull();
@@ -209,38 +209,6 @@ describe('분석 결과로 저장할 때', () => {
     expect((await save(bob, '17:00', [latte()], { source: 'ai', analysis_job_id: mine })).body.error.code).toBe('INVALID_ANALYSIS_JOB');
     const waiting = await insertJob(alice.id, 'needs_closeup', { ...analysed(), pending: null });
     expect((await save(alice, '17:10', [latte()], { source: 'ai', analysis_job_id: waiting })).body.error.code).toBe('INVALID_ANALYSIS_JOB');
-  });
-});
-
-describe('개인 기록 재사용: 전에 먹은 양을 고쳐 저장한 음식은 그 값이 기본값이 된다', () => {
-  const guessed = (name: string) => {
-    const r = validateFoodAnalysis({
-      image_type: 'food',
-      is_food: true,
-      list_total_kcal: null,
-      items: [{ from_label: false, label: null, name, generic_name: name, category: '음료', count: null, grams_each: null, estimated_grams: 300, grams_confidence: 'medium', reference: '컵', per_100g: { carbs: 5, protein: 3, fat: 3 } }],
-    });
-    if (!r.ok) throw new Error(r.reason);
-    return r.value.items;
-  };
-
-  it('본인이 고쳐 저장한 g 과 값을 쓴다. 다른 사람의 기록, AI 가 적은 그대로 저장한 기록은 쓰지 않는다', async () => {
-    // 앨리스: 구내 카페 라떼를 355g 으로 고쳐 저장 (직접 입력 = 사용자가 정한 값)
-    await save(alice, '18:00', [{ name: '구내카페 라떼', category: '음료', grams: 355, per_100g: { carbs: 4.5, protein: 3.1, fat: 3.4 } }]);
-    // 밥: 같은 이름을 500g 으로 저장
-    await save(bob, '18:00', [{ name: '구내카페 라떼', category: '음료', grams: 500, per_100g: { carbs: 9, protein: 1, fat: 1 } }]);
-    // 앨리스: AI 가 추정한 g 을 고치지 않고 저장한 음식 (grams_source = ai)
-    await save(alice, '18:10', [{ name: '아메리카노', category: '음료', grams: 410, grams_source: 'ai', per_100g: { carbs: 0.4, protein: 0, fat: 0 } }], { source: 'ai' });
-
-    const [latte] = await applyPersonalHistory(db, alice.id, guessed('구내카페 라떼'));
-    expect(latte).toMatchObject({ estimated_grams: 355, grams_confidence: 'high', per_100g: { carbs: 4.5, protein: 3.1, fat: 3.4 } });
-    expect(latte!.nutrition!.kcal).toBe(216.9); // 탄 16 · 단 11 · 지 12.1
-    const [americano] = await applyPersonalHistory(db, alice.id, guessed('아메리카노'));
-    expect(americano).toMatchObject({ estimated_grams: 300, grams_confidence: 'medium' });
-    const [bobs] = await applyPersonalHistory(db, bob.id, guessed('구내카페 라떼'));
-    expect(bobs!.estimated_grams).toBe(500);
-    const [nobody] = await applyPersonalHistory(db, alice.id, guessed('처음 먹는 음료'));
-    expect(nobody!.estimated_grams).toBe(300);
   });
 });
 

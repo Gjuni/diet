@@ -176,9 +176,39 @@ describe('먹은 양: 자료의 1인분을 사전값으로 쓴다', () => {
     expect(unknown.nutrition).not.toBeNull();
   });
 
-  it('보이는 이름이 자료에 없으면 흔한 이름으로 찾는다 (이름은 보이는 대로 둔다)', async () => {
+  it('보이는 이름이 자료에 없으면 흔한 이름으로 찾는다 (이름은 보이는 대로 둔다). 같은 음식은 아니므로 "비슷한 이름"으로 다룬다', async () => {
     const r = await fill(item('꽃게백김밥', { ai_raw: { name: '꽃게백김밥', generic_name: '김밥' } }));
-    expect(r).toMatchObject({ name: '꽃게백김밥', db: { name: '김밥', matched: 'name' }, per_100g: { kcal: 140 } });
+    expect(r).toMatchObject({ name: '꽃게백김밥', db: { name: '김밥', matched: 'similar' }, per_100g: { kcal: 140 } });
+    // 사진에서 본 추정(꽃게가 든 김밥)이 있으면 반씩 섞는다: 140 과 176 → 158
+    const per = { carbs: 20, protein: 10, fat: 6.2 };
+    const m = await fill(item('꽃게백김밥', { per_100g: per, ai_raw: { name: '꽃게백김밥', generic_name: '김밥', per_100g: per } }));
+    expect(m.per_100g).toMatchObject({ carbs: 20, protein: 7.4, kcal: 157.9 });
+  });
+});
+
+describe('미세하게 다른 음식: 차돌짬뽕에 짬뽕의 값을 넣지 않는다', () => {
+  const seen = (name: string, generic: string, per = { carbs: 10, protein: 5, fat: 4 }) => item(name, { per_100g: per, ai_raw: { name, generic_name: generic, per_100g: per } });
+
+  it('저장소의 자료에서 세부 종류를 찾는다 (줄여 쓴 말, 낱말 순서가 달라도)', () => {
+    const db = getFoodDb();
+    const find = (name: string, generic: string) => db.findVariant(name, generic)?.name ?? null;
+    expect(find('차돌짬뽕', '짬뽕')).toBe('짬뽕_차돌박이');
+    expect(find('차돌박이 짬뽕', '짬뽕')).toBe('짬뽕_차돌박이');
+    expect(find('굴짬뽕', '짬뽕')).toBe('짬뽕_굴');
+    expect(find('꽃게백짬뽕', '짬뽕')).toBe('짬뽕_백짬뽕');
+    // 자료에 없는 세부 종류는 억지로 고르지 않는다
+    expect(find('고기짬뽕', '짬뽕')).toBeNull();
+    expect(find('짬뽕', '짬뽕')).toBeNull();
+  });
+
+  it('AI 를 더 부르지 않고 차돌박이 짬뽕의 값을 쓴다 (사진의 추정과 반씩)', async () => {
+    const fetchImpl = vi.fn();
+    const [plain, beef] = await fillFromFoodDb([seen('짬뽕', '짬뽕'), seen('차돌짬뽕', '짬뽕')], getFoodDb(), { pool: new GeminiKeyPool(['k1']), fetchImpl }, 10_000, usage());
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(plain!.db).toMatchObject({ name: '짬뽕', matched: 'name' });
+    expect(beef!.db).toMatchObject({ name: '짬뽕_차돌박이', matched: 'similar' });
+    expect(beef!.per_100g.kcal!).toBeGreaterThan(plain!.per_100g.kcal! * 1.2);
+    expect(beef!.per_100g.fat).toBeGreaterThan(plain!.per_100g.fat * 1.5);
   });
 });
 

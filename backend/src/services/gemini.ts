@@ -102,6 +102,8 @@ export interface GeminiRequest {
   maxOutputTokens?: number;
   /** 온도 (0 = 같은 입력이면 같은 답). 없으면 모델 기본값 */
   temperature?: number;
+  /** 사진을 보는 요청: 사진 전용 모델(config.gemini.photoModel)에 먼저 묻는다 */
+  photo?: boolean;
   systemPrompt: string;
   parts: GeminiPart[];
   responseSchema: Record<string, unknown>;
@@ -146,6 +148,8 @@ export interface GeminiDeps {
   pool?: GeminiKeyPool;
   /** 대체 모델. 생략하면: pool 을 따로 준 요청(코치·테스트)은 없음, 사진 분석은 설정의 대체 모델 */
   fallbacks?: GeminiRoute[];
+  /** 사진을 보는 요청이 먼저 가는 길 (기본: 설정의 photoModel) */
+  photoRoutes?: GeminiRoute[];
   tuning?: Partial<GeminiTuning>;
   /** 호출자가 취소할 때 (예: 사용자가 분석 작업을 취소) */
   signal?: AbortSignal;
@@ -219,6 +223,19 @@ export function getKeyPool(): GeminiKeyPool {
 }
 
 let sharedFallbacks: GeminiRoute[] | null = null;
+let sharedPhoto: GeminiRoute[] | null = null;
+
+/** 사진을 보는 요청이 먼저 가는 길. 한도가 기본 모델과 따로라서 사용량도 따로 센다 (한도가 찬 키는 초기화될 때까지 건너뛴다) */
+function getPhotoRoutes(): GeminiRoute[] {
+  if (!sharedPhoto) {
+    const g = config.gemini;
+    sharedPhoto =
+      config.isTest || g.photoModel === 'off' || g.photoModel === g.model
+        ? []
+        : [{ model: g.photoModel, pool: new GeminiKeyPool(g.apiKeys, { maxConcurrentPerKey: g.maxConcurrencyPerKey, batchReserveRatio: g.batchReserveRatio, quotaTimeZone: g.quotaTimeZone, maxQueue: g.maxQueue }) }];
+  }
+  return sharedPhoto;
+}
 
 /**
  * 사진 분석의 대체 모델들. 키는 기본 모델과 같지만 한도는 모델마다 따로이므로 사용량도 모델마다 센다
@@ -230,7 +247,7 @@ export function getFallbackRoutes(): GeminiRoute[] {
     sharedFallbacks = config.isTest
       ? []
       : g.fallbackModels
-          .filter((m) => m !== g.model)
+          .filter((m) => m !== g.model && m !== g.photoModel)
           .map((model) => ({
             model,
             pool: new GeminiKeyPool(g.apiKeys, { maxConcurrentPerKey: g.maxConcurrencyPerKey, batchReserveRatio: g.batchReserveRatio, quotaTimeZone: g.quotaTimeZone, maxQueue: g.maxQueue }),
@@ -597,8 +614,9 @@ function startAttempt(
 // -----------------------------------------------------------------------------
 export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): Promise<GeminiResult> {
   const pool = deps.pool ?? getKeyPool();
-  // 갈 수 있는 길: 기본 모델 → 대체 모델들. 모델을 정해 둔 요청(코치)과 키 풀을 따로 준 요청에는 대체 모델이 없다
+  // 갈 수 있는 길: (사진이면 사진 전용 모델 →) 기본 모델 → 대체 모델들. 모델을 정해 둔 요청(코치)과 키 풀을 따로 준 요청에는 대체 모델이 없다
   const routes: GeminiRoute[] = [
+    ...(req.photo ? (deps.photoRoutes ?? (deps.pool || req.model ? [] : getPhotoRoutes())) : []),
     { model: req.model ?? config.gemini.model, pool },
     ...(deps.fallbacks ?? (deps.pool || req.model ? [] : getFallbackRoutes())),
   ];
@@ -797,6 +815,7 @@ export function __resetGeminiStateForTests() {
   sharedPool = null;
   sharedCoachPool = null;
   sharedFallbacks = null;
+  sharedPhoto = null;
   overloadedUntil.clear();
   retiredUntil.clear();
 }

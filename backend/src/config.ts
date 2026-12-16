@@ -144,6 +144,11 @@ export const config = {
     model: str('GEMINI_MODEL', 'gemini-3.5-flash-lite'),
     thinkingLevel: str('GEMINI_THINKING_LEVEL', 'low'),
     /**
+     * 사진을 보는 요청에만 먼저 쓰는 모델. Lite 보다 이름·개수를 잘 맞히지만 무료 한도가 프로젝트당 하루 20번이다
+     * → 글자만 보내는 요청(자료 맞추기)과 코치에는 쓰지 않는다. 한도가 찼거나 5초 안에 답이 없으면 기본 모델이 이어받는다. off 면 쓰지 않는다.
+     */
+    photoModel: str('GEMINI_PHOTO_MODEL', 'gemini-3.5-flash'),
+    /**
      * 사진 분석의 대체 모델 (쉼표 구분, 앞에서부터). 기본 모델이 "사용자가 몰려 있다"(503)고 하거나 느리면 같은 요청을 이 모델로 보낸다.
      * 무료 한도는 모델마다 따로라서 기본 모델의 한도를 쓰지 않는다. (2026-12-16 측정: 3.5-flash-lite 는 12번 중 2번이 503)
      */

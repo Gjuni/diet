@@ -266,3 +266,50 @@ describe('대체 모델: 모델이 붐비면(503) 다른 모델로 보낸다', (
     expect(err.attempts).toBeGreaterThan(3);
   });
 });
+
+describe('사진 전용 모델: 하루 한도가 적은 모델을 사진에만 먼저 쓴다', () => {
+  const modelOf = (url: string) => /models\/([^:]+):/.exec(url)![1]!;
+  const daily = () =>
+    errorResponse(429, {
+      message: 'quota', status: 'RESOURCE_EXHAUSTED',
+      details: [{ '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: [{ quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier' }] }],
+    });
+  const setup = (answer: (model: string, init: RequestInit) => Response | Promise<Response>, over: Partial<typeof tuning> = {}) => {
+    const asked: string[] = [];
+    const deps = {
+      pool: new GeminiKeyPool(KEYS), photoRoutes: [{ model: 'photo-a', pool: new GeminiKeyPool(KEYS) }], tuning: { ...tuning, ...over },
+      fetchImpl: async (url: string, init: RequestInit) => {
+        asked.push(modelOf(url));
+        return answer(modelOf(url), init);
+      },
+    };
+    return { asked, deps };
+  };
+  const good = (init: RequestInit) => sse(answerChunks({ ok: true }), init.signal);
+
+  it('사진을 보는 요청만 사진 전용 모델로 간다. 글자만 보내는 요청은 그 한도를 쓰지 않는다', async () => {
+    const { asked, deps } = setup((_m, init) => good(init));
+    expect((await generateJson({ ...REQ, photo: true }, deps)).model).toBe('photo-a');
+    await generateJson(REQ, deps);
+    expect(asked[0]).toBe('photo-a');
+    expect(asked[1]).not.toBe('photo-a');
+    expect(asked).toHaveLength(2);
+  });
+
+  it('하루 한도가 찼으면 바로 기본 모델이 이어받고, 다 찬 뒤에는 묻지도 않는다', async () => {
+    const { asked, deps } = setup((m, init) => (m === 'photo-a' ? daily() : good(init)));
+    for (let i = 0; i < KEYS.length; i++) expect((await generateJson({ ...REQ, photo: true }, deps)).model).not.toBe('photo-a');
+    expect(asked.filter((m) => m === 'photo-a')).toHaveLength(KEYS.length); // 키마다 한 번씩만 거절당한다
+    asked.length = 0;
+    await generateJson({ ...REQ, photo: true }, deps);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).not.toBe('photo-a');
+  });
+
+  it('사진 전용 모델이 답하지 않으면 정해 둔 시간 뒤 기본 모델에도 함께 물어 먼저 온 답을 쓴다', async () => {
+    const { asked, deps } = setup((m, init) => (m === 'photo-a' ? new Promise<Response>((_r, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))) : good(init)), { hedgeAfterMs: 30 });
+    const r = await generateJson({ ...REQ, photo: true }, deps);
+    expect(r.model).not.toBe('photo-a');
+    expect(asked).toHaveLength(2);
+  });
+});

@@ -3,7 +3,6 @@ import { EventEmitter } from 'node:events';
 import { config } from '../config.js';
 import { pool, query, queryOne, type Db } from '../db.js';
 import { HttpError, notFound, tooManyRequests } from '../lib/errors.js';
-import { itemNutrition, normalizePer100, isValidPer100 } from '../lib/nutrition.js';
 import { clock, todayKst } from '../lib/time.js';
 import {
   ANALYSIS_VERSION,
@@ -15,6 +14,7 @@ import {
   type AnalyzedItem,
   type FoodAnalysis,
 } from './foodAnalysis.js';
+import { loadFoodMemory, withUserGrams } from './foodMemory.js';
 import { analysisExhausted, getKeyPool } from './gemini.js';
 import { TempImageStore } from './tempImageStore.js';
 import { verifyCloseup, verifyFirstPass, type PendingCloseup } from './verifyLabel.js';
@@ -322,7 +322,9 @@ export class AnalysisJobService {
         return;
       }
       const deadlineAt = Date.now() + Math.min(config.gemini.timeoutMs, job.expires_at.getTime() - Date.now());
-      const run = await runFoodAnalysis(images, { signal: ctrl.signal, deadlineMs: deadlineAt - Date.now() });
+      // 이 사용자가 전에 정확히 알게 된 음식 (기록에서 찾는다. 없거나 실패하면 빈 목록)
+      const memory = await loadFoodMemory(pool, job.user_id);
+      const run = await runFoodAnalysis(images, { signal: ctrl.signal, deadlineMs: deadlineAt - Date.now(), memory: memory.foods });
 
       if (ctrl.signal.aborted) {
         await this.finish(id, { status: 'canceled', errorCode: 'canceled', attempts: run.attempts });
@@ -364,7 +366,7 @@ export class AnalysisJobService {
         await this.finish(id, { status: 'canceled', errorCode: 'canceled', attempts: run.attempts });
         return;
       }
-      const items = await applyPersonalHistory(pool, job.user_id, checked.items);
+      const items = withUserGrams(checked.items, memory.grams);
       const result: StoredResult = { ...run.result, items };
       const latencyMs = Date.now() - now.getTime();
       if (checked.pending) await this.askCloseup(id, { ...result, pending: checked.pending }, { ...usage, latencyMs });
@@ -574,45 +576,6 @@ export class AnalysisJobService {
     for (const c of this.running.values()) c.abort();
     this.mimes.clear();
     await this.store.purgeAll();
-  }
-}
-
-/**
- * 같은 이름의 음식을 전에 사용자가 먹은 양을 고쳐 저장했다면, 그 g 과 값을 기본값으로 쓴다
- * (같은 카페 음료, 같은 구내식당 메뉴). 반드시 그 사용자의 기록만 본다 (최근 90일). 영양성분을 읽은 항목은 건드리지 않는다.
- */
-export async function applyPersonalHistory(db: Db, userId: string, items: AnalyzedItem[]): Promise<AnalyzedItem[]> {
-  const names = [...new Set(items.filter((i) => !i.from_label && i.amount_unit === 'g').map((i) => i.name))];
-  if (names.length === 0) return items;
-  try {
-    const rows = await query<{ name: string; grams: number; carbs: number; protein: number; fat: number; kcal: number | null }>(
-      db,
-      `SELECT DISTINCT ON (mi.name) mi.name, mi.grams, mi.carbs_per_100g AS carbs, mi.protein_per_100g AS protein, mi.fat_per_100g AS fat, mi.kcal_per_100g AS kcal
-         FROM meal_items mi JOIN meals m ON m.id = mi.meal_id
-        WHERE m.user_id = $1 AND mi.grams_source = 'user' AND mi.amount_unit = 'g' AND mi.grams IS NOT NULL
-          AND m.eaten_at > $2 AND mi.name IN (${names.map((_, i) => `$${i + 3}`).join(', ')})
-        ORDER BY mi.name, m.eaten_at DESC`,
-      [userId, new Date(clock.now().getTime() - 90 * 86_400_000), ...names],
-    );
-    const mine = new Map(rows.map((r) => [r.name, r]));
-    return items.map((item) => {
-      const r = !item.from_label && item.amount_unit === 'g' ? mine.get(item.name) : undefined;
-      if (!r) return item;
-      const per100 = normalizePer100({ carbs: Number(r.carbs), protein: Number(r.protein), fat: Number(r.fat), kcal: r.kcal === null ? null : Number(r.kcal) });
-      if (!isValidPer100(per100)) return item;
-      const grams = Number(r.grams);
-      return {
-        ...item,
-        estimated_grams: grams,
-        grams_confidence: 'high' as const,
-        per_100g: per100,
-        nutrition: itemNutrition(grams, per100),
-        ai_raw: { ...item.ai_raw, personal: true },
-      };
-    });
-  } catch (err) {
-    console.error('[analysis] 개인 기록 조회 실패:', (err as Error).message);
-    return items;
   }
 }
 
