@@ -17,7 +17,7 @@ import {
 import { loadFoodMemory, withUserGrams } from './foodMemory.js';
 import { analysisExhausted, getKeyPool } from './gemini.js';
 import { TempImageStore } from './tempImageStore.js';
-import { verifyCloseup, verifyFirstPass, type PendingCloseup } from './verifyLabel.js';
+import { verifyCloseup, verifyFirstPass, type PendingCloseup, type VerifyTally } from './verifyLabel.js';
 
 /**
  * 사진 분석 작업(job)
@@ -64,7 +64,7 @@ interface JobRow {
 const COLUMNS = `id, user_id, status, image_mime, image_count, result, error_code, error_message, attempts, expires_at`;
 
 /** 클라이언트에 보내는 항목: AI 원본과 검증 기록은 서버에만 둔다 */
-type PublicItem = Omit<AnalyzedItem, 'ai_raw' | 'verify'>;
+type PublicItem = Omit<AnalyzedItem, 'ai_raw' | 'verify' | 'compared'>;
 
 export interface JobView {
   id: string;
@@ -90,6 +90,11 @@ interface FinishPatch {
 }
 
 const verifyOf = (r: StoredResult | null | undefined): string | null => r?.items.find((i) => i.from_label && i.verify)?.verify ?? null;
+/** 영양성분을 읽은 항목을 모두 검증 모델과 대조했으면 model, 하나라도 서버 검산만 했으면 server */
+const verifyByOf = (r: StoredResult | null | undefined): 'model' | 'server' | null => {
+  const labels = r?.items.filter((i) => i.from_label && i.verify) ?? [];
+  return labels.length === 0 ? null : labels.every((i) => i.compared) ? 'model' : 'server';
+};
 
 export class AnalysisJobService {
   readonly store: TempImageStore;
@@ -214,7 +219,7 @@ export class AnalysisJobService {
               is_food: r.result.is_food,
               image_types: r.result.image_types,
               model: r.result.model,
-              items: r.result.items.map(({ ai_raw: _raw, verify: _verify, ...rest }) => rest),
+              items: r.result.items.map(({ ai_raw: _raw, verify: _verify, compared: _compared, ...rest }) => rest),
             }
           : null,
       closeup: pending ? { image: pending.image, bbox: pending.bbox } : null,
@@ -361,7 +366,9 @@ export class AnalysisJobService {
       }
 
       // 영양성분을 읽은 결과는 값이 정해진 뒤에 화면에 내보낸다 (먼저 보여 주고 나중에 바꾸지 않는다)
-      const checked = await verifyFirstPass(run.result, images, { signal: ctrl.signal, remainingMs: deadlineAt - Date.now() });
+      const tally: VerifyTally = { calls: 0, failed: 0 };
+      const checked = await verifyFirstPass(run.result, images, { signal: ctrl.signal, remainingMs: deadlineAt - Date.now(), tally });
+      await this.logVerifyCalls(id, tally);
       if (ctrl.signal.aborted) {
         await this.finish(id, { status: 'canceled', errorCode: 'canceled', attempts: run.attempts });
         return;
@@ -388,9 +395,9 @@ export class AnalysisJobService {
       `UPDATE food_analysis_jobs
           SET status = 'needs_closeup', result = $2, attempts = attempts + $3, model = coalesce($4, model), api_key_id = coalesce($5, api_key_id),
               tokens_in = coalesce($6, tokens_in), tokens_out = coalesce($7, tokens_out), latency_ms = coalesce($8, latency_ms),
-              image_purged_at = coalesce(image_purged_at, $9), expires_at = $10
+              image_purged_at = coalesce(image_purged_at, $9), expires_at = $10, verify = $11, verify_by = $12
         WHERE id = $1 AND status = 'processing' RETURNING ${COLUMNS}`,
-      [id, JSON.stringify(result), u.attempts ?? 0, u.model ?? null, u.keyId ?? null, u.tokensIn ?? null, u.tokensOut ?? null, u.latencyMs ?? null, now, new Date(now.getTime() + CLOSEUP_WAIT_MS)],
+      [id, JSON.stringify(result), u.attempts ?? 0, u.model ?? null, u.keyId ?? null, u.tokensIn ?? null, u.tokensOut ?? null, u.latencyMs ?? null, now, new Date(now.getTime() + CLOSEUP_WAIT_MS), verifyOf(result), verifyByOf(result)],
     );
     if (row && (phase === 'first' ? row.attempts > 0 : (u.attempts ?? 0) > 0)) {
       await this.logUsage(row.user_id, { status: 'succeeded', ...u, attempts: phase === 'first' ? row.attempts : u.attempts });
@@ -425,7 +432,9 @@ export class AnalysisJobService {
       let attempts = 0;
       const target = pending ? items[pending.item] : undefined;
       if (image && pending && target) {
-        const r = await verifyCloseup(target, pending, image, { signal: ctrl.signal, remainingMs: config.verify.closeupTimeoutMs });
+        const tally: VerifyTally = { calls: 0, failed: 0 };
+        const r = await verifyCloseup(target, pending, image, { signal: ctrl.signal, remainingMs: config.verify.closeupTimeoutMs, tally });
+        await this.logVerifyCalls(jobId, tally);
         items = items.map((it, i) => (i === pending.item ? r.item : it));
         attempts = r.attempts;
       }
@@ -463,6 +472,14 @@ export class AnalysisJobService {
     ).catch((err: Error) => console.error('[analysis] usage log 실패:', err.message));
   }
 
+  /** 검증 모델을 부른 횟수를 작업에 더한다 (그 사이 취소된 작업이어도 부른 것은 부른 것이다) */
+  private async logVerifyCalls(id: string, t: VerifyTally) {
+    if (t.calls === 0) return;
+    await query(pool, `UPDATE food_analysis_jobs SET verify_calls = verify_calls + $2, verify_failed = verify_failed + $3 WHERE id = $1`, [id, t.calls, t.failed]).catch(
+      (err: Error) => console.error('[analysis] 검증 모델 호출 기록 실패:', err.message),
+    );
+  }
+
   /**
    * 작업 종료: ① 이미지 파기 → ② 결과만 저장 (image_purged_at 기록) → ③ 사용량 기록 / 대기자 깨우기.
    * phase = closeup 이면 1차 분석의 사용량은 이미 기록했으므로, 다시 읽느라 Gemini 를 더 불렀을 때만 기록한다.
@@ -478,7 +495,7 @@ export class AnalysisJobService {
           SET status = $2, result = $3, error_code = $4, error_message = $5,
               attempts = attempts + $6, model = coalesce($7, model), api_key_id = coalesce($8, api_key_id),
               tokens_in = coalesce($9, tokens_in), tokens_out = coalesce($10, tokens_out), latency_ms = coalesce($11, latency_ms),
-              finished_at = $12, image_purged_at = coalesce(image_purged_at, $12), verify = $13
+              finished_at = $12, image_purged_at = coalesce(image_purged_at, $12), verify = $13, verify_by = $14
         WHERE id = $1 AND status IN ('queued', 'processing', 'needs_closeup')
         RETURNING ${COLUMNS}`,
       [
@@ -495,6 +512,7 @@ export class AnalysisJobService {
         p.latencyMs ?? null,
         now,
         verifyOf(result),
+        verifyByOf(result),
       ],
     );
     if (row && (phase === 'first' ? row.attempts > 0 : (p.attempts ?? 0) > 0)) {

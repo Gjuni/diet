@@ -216,6 +216,8 @@ CREATE INDEX IF NOT EXISTS login_failures_window_idx ON login_failures (window_s
 --   needs_closeup : 읽은 숫자가 갈려서 표 영역을 확대한 사진을 기다리는 중 (원본은 이미 파기했다)
 --   result        : 식사로 저장하면 그 순간 비운다. 저장하지 않은 결과는 일일 정리에서 24시간 뒤 비운다.
 --   verify        : 영양성분을 읽은 값이 어떻게 확정됐는지 (관리자 화면의 비율 집계용)
+--   verify_by     : model = 검증 모델이 읽은 값과 대조했다 / server = 서버 검산(과 Gemini)만으로 확인했다
+--   verify_calls / verify_failed : 이 분석에서 검증 모델을 부른 횟수와 그중 대조할 숫자를 얻지 못한 횟수
 --   prompt_version: 프롬프트·후처리의 판. 판이 다른 이전 결과는 같은 사진이어도 다시 쓰지 않는다.
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS food_analysis_jobs (
@@ -230,6 +232,9 @@ CREATE TABLE IF NOT EXISTS food_analysis_jobs (
   image_purged_at  timestamptz,
   prompt_version   smallint,
   verify           text,
+  verify_by        text,
+  verify_calls     smallint    NOT NULL DEFAULT 0,
+  verify_failed    smallint    NOT NULL DEFAULT 0,
   result           jsonb,
   error_code       text,
   error_message    text,
@@ -261,6 +266,9 @@ CREATE TABLE IF NOT EXISTS food_analysis_jobs (
 ALTER TABLE food_analysis_jobs ADD COLUMN IF NOT EXISTS image_count    smallint NOT NULL DEFAULT 1;
 ALTER TABLE food_analysis_jobs ADD COLUMN IF NOT EXISTS prompt_version smallint;
 ALTER TABLE food_analysis_jobs ADD COLUMN IF NOT EXISTS verify         text;
+ALTER TABLE food_analysis_jobs ADD COLUMN IF NOT EXISTS verify_by      text;
+ALTER TABLE food_analysis_jobs ADD COLUMN IF NOT EXISTS verify_calls   smallint NOT NULL DEFAULT 0;
+ALTER TABLE food_analysis_jobs ADD COLUMN IF NOT EXISTS verify_failed  smallint NOT NULL DEFAULT 0;
 ALTER TABLE food_analysis_jobs DROP CONSTRAINT IF EXISTS food_analysis_jobs_status;
 ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_status
   CHECK (status IN ('queued', 'processing', 'needs_closeup', 'succeeded', 'failed', 'canceled', 'expired'));
@@ -275,6 +283,10 @@ ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_image_count CHE
 ALTER TABLE food_analysis_jobs DROP CONSTRAINT IF EXISTS food_analysis_jobs_verify;
 ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_verify
   CHECK (verify IS NULL OR verify IN ('ok', 'resolved_by_evidence', 'resolved_by_closeup', 'resolved_by_gemini', 'unresolved'));
+ALTER TABLE food_analysis_jobs DROP CONSTRAINT IF EXISTS food_analysis_jobs_verify_by;
+ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_verify_by CHECK (verify_by IS NULL OR verify_by IN ('model', 'server'));
+ALTER TABLE food_analysis_jobs DROP CONSTRAINT IF EXISTS food_analysis_jobs_verify_calls;
+ALTER TABLE food_analysis_jobs ADD CONSTRAINT food_analysis_jobs_verify_calls CHECK (verify_failed >= 0 AND verify_calls >= verify_failed);
 
 CREATE INDEX IF NOT EXISTS food_analysis_jobs_user_date_idx ON food_analysis_jobs (user_id, local_date);
 CREATE INDEX IF NOT EXISTS food_analysis_jobs_user_sha_idx  ON food_analysis_jobs (user_id, image_sha256, created_at DESC);

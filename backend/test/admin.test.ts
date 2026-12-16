@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { config } from '../src/config.js';
-import { pool, queryOne } from '../src/db.js';
+import { pool, query, queryOne } from '../src/db.js';
 import { formatStoredPassword, hashPassword, parseStoredPassword, verifyPassword } from '../src/lib/password.js';
-import { clock } from '../src/lib/time.js';
+import { addDays, clock } from '../src/lib/time.js';
 import { base32Encode, totpCode } from '../src/lib/totp.js';
 import { __resetAdminGuardForTests, adminLogin } from '../src/services/adminService.js';
 import { startTestApp, type TestUser } from './helpers/testApp.js';
@@ -126,6 +126,35 @@ describe('관리자 화면의 자료', () => {
     expect(r.body.ai.limits_per_user).toMatchObject({ analyze: 50 });
     expect(r.body.ai.keys[0]).toMatchObject({ name: '사진 분석 키 1', requests: 0, exhausted: false });
     expect(JSON.stringify(r.body)).not.toContain('test-key');
+  });
+
+  it('영양성분 검증: 모델과 대조한 것과 서버 검산만 한 것을 나누고, 부른 횟수는 DB 에서 센다 (재시작해도 남는다)', async () => {
+    const today = (await app.as(alice).get('/time')).body.kst_date as string;
+    const job = (date: string, status: string, verify: string | null, by: string | null, calls: number, failed: number) =>
+      query(
+        pool,
+        `INSERT INTO food_analysis_jobs (user_id, local_date, status, image_sha256, image_bytes, image_mime, image_purged_at, finished_at, expires_at, verify, verify_by, verify_calls, verify_failed)
+         VALUES ($1, $2, $3, $4, 1000, 'image/jpeg', now(), now(), now() + interval '1 minute', $5, $6, $7, $8)`,
+        [alice.id, date, status, 'a'.repeat(64), verify, by, calls, failed],
+      );
+    await job(today, 'succeeded', 'ok', 'model', 1, 0);
+    await job(today, 'succeeded', 'resolved_by_evidence', 'model', 1, 0);
+    await job(today, 'succeeded', 'resolved_by_gemini', 'model', 2, 0);
+    await job(today, 'succeeded', 'ok', 'server', 0, 0); // 메뉴 목록
+    await job(today, 'succeeded', 'ok', 'server', 1, 1); // 모델이 답하지 않았다
+    await job(today, 'succeeded', 'ok', null, 0, 0); // 기록하기 전의 분석
+    await job(today, 'canceled', null, null, 1, 0); // 부른 뒤에 취소했다
+    await job(addDays(today, -1), 'succeeded', 'ok', 'model', 1, 0); // 어제
+    const v = (await admin('GET', '/overview')).body.ai.label_verify;
+    expect(v.model).toMatch(/:free$/);
+    expect(v.paused_until).toBeNull();
+    expect(v.calls_today).toEqual({ calls: 6, failed: 1 });
+    expect(v.labels_today).toEqual({
+      compared: { total: 3, ok: 1, by_evidence: 1, by_closeup: 1, unresolved: 0 },
+      server_only: { total: 2, ok: 2, by_evidence: 0, by_closeup: 0, unresolved: 0 },
+      unrecorded: 1,
+    });
+    await query(pool, `DELETE FROM food_analysis_jobs WHERE user_id = $1`, [alice.id]);
   });
 
   it('가입한 계정을 본다: 상태, 기록 수', async () => {

@@ -174,6 +174,7 @@ describe('분석 결과로 저장할 때', () => {
     expect(view.result.items[0]).toMatchObject({ name: '미숫가루라떼', amount_unit: 'serving', nutrition: { kcal: 255 } });
     expect(view.result.items[0]).not.toHaveProperty('ai_raw');
     expect(view.result.items[0]).not.toHaveProperty('verify');
+    expect(view.result.items[0]).not.toHaveProperty('compared');
 
     const res = await app.as(alice).post('/meals', {
       eaten_at: at('15:00'),
@@ -233,9 +234,10 @@ describe('확대한 사진을 기다리는 작업 (needs_closeup)', () => {
     const done = await app.call('POST', `/meals/analyze/${jobId}/closeup`, { token: alice.token });
     expect(done.status).toBe(200);
     expect(done.body.job).toMatchObject({ status: 'succeeded', closeup: null, result: { items: [{ name: '미숫가루라떼', nutrition: { kcal: 255 } }] } });
-    const row = await queryOne<{ result: Record<string, unknown>; verify: string }>(db, `SELECT result, verify FROM food_analysis_jobs WHERE id = $1`, [jobId]);
+    const row = await queryOne<{ result: Record<string, unknown>; verify: string; verify_by: string }>(db, `SELECT result, verify, verify_by FROM food_analysis_jobs WHERE id = $1`, [jobId]);
     expect(row!.result).not.toHaveProperty('pending');
     expect(row!.verify).toBe('ok');
+    expect(row!.verify_by).toBe('server');
     // 두 번째 요청: 이미 끝난 작업이므로 다시 읽지 않고 같은 결과를 돌려준다
     expect((await app.call('POST', `/meals/analyze/${jobId}/closeup`, { token: alice.token })).body.job.status).toBe('succeeded');
   });

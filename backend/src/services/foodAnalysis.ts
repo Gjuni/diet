@@ -272,6 +272,8 @@ export interface AnalyzedItem {
   /** 기본 먹은 양 기준 섭취량 */
   nutrition: MacroTotals | null;
   verify: VerifyStatus | null;
+  /** 검증 모델이 읽은 값과 대조했다 (없으면 서버 검산만 했다) */
+  compared?: boolean;
   /** AI 가 답한 원본 항목 (서버가 다시 계산하거나 저장할 때 쓴다. 클라이언트로는 보내지 않는다) */
   ai_raw: Record<string, unknown>;
 }

@@ -79,6 +79,12 @@ export interface VerifierOptions {
   prompt?: () => string;
 }
 
+/** 분석 1건에서 검증 모델을 부른 횟수와 그중 대조할 숫자를 얻지 못한 횟수 (작업에 남겨 관리자 화면에서 센다) */
+export interface VerifyTally {
+  calls: number;
+  failed: number;
+}
+
 export interface VerifierStatus {
   /** 키와 무료 모델이 설정되어 있는가 */
   configured: boolean;
@@ -89,7 +95,9 @@ export interface VerifierStatus {
   reason: OffReason | null;
   changed_at: string | null;
   model: string;
-  /** 오늘(UTC) 검증 모델을 부른 횟수와 결과 */
+  /** 모든 키가 오늘 무료 한도를 다 썼으면 다시 쓸 수 있는 시각 */
+  paused_until: string | null;
+  /** 이 프로세스가 오늘(UTC) 검증 모델을 부른 횟수와 결과 (재시작하면 0 부터. 관리자 화면은 DB 의 기록을 쓴다) */
   today: { calls: number; ok: number; failed: number };
 }
 
@@ -161,6 +169,9 @@ export class LabelVerifier {
 
   status(): VerifierStatus {
     this.rollDay();
+    const now = this.now();
+    const live = this.keys.filter((k) => !k.disabled);
+    const paused = this.configured && live.length > 0 && live.every((k) => k.skipUntil > now);
     return {
       configured: this.configured,
       mode: this.configured ? this.mode : 'gemini_only',
@@ -168,6 +179,7 @@ export class LabelVerifier {
       reason: this.reason,
       changed_at: this.changedAt === null ? null : new Date(this.changedAt).toISOString(),
       model: this.opts.model,
+      paused_until: paused ? new Date(Math.min(...live.map((k) => k.skipUntil))).toISOString() : null,
       today: { calls: this.counters.calls, ok: this.counters.ok, failed: this.counters.failed },
     };
   }
@@ -226,13 +238,19 @@ export class LabelVerifier {
    * 사진 한 장에서 영양성분의 숫자만 읽는다. 쓸 수 없거나 실패하면 null (그 사진은 검증을 건너뛴다).
    * 오류 로그에는 상태 코드와 메시지만 남긴다 (키·요청 헤더·사진은 남기지 않는다).
    */
-  async read(image: AnalysisImage, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<RawLabel | null> {
+  async read(image: AnalysisImage, opts: { timeoutMs?: number; signal?: AbortSignal; tally?: VerifyTally } = {}): Promise<RawLabel | null> {
     if (!this.available) return null;
+    /** 대조할 숫자를 얻지 못했다 (한도 거절·키 오류, 답은 왔지만 숫자를 하나도 읽지 못한 것도 센다) */
+    const missed = () => {
+      if (opts.tally) opts.tally.failed += 1;
+      return null;
+    };
     const now = this.now();
     const key = this.usableKey(now)!;
     if (this.mode === 'gemini_only') this.lastProbeAt = now;
     this.rollDay();
     this.counters.calls += 1;
+    if (opts.tally) opts.tally.calls += 1;
     const timeout = AbortSignal.timeout(Math.max(1_000, Math.min(this.opts.timeoutMs, opts.timeoutMs ?? this.opts.timeoutMs)));
     try {
       const res = await this.fetchImpl(`${this.opts.apiBase}/chat/completions`, {
@@ -261,7 +279,7 @@ export class LabelVerifier {
       const text = await readCapped(res, MAX_RESPONSE_BYTES);
       if (text === null) {
         this.failed();
-        return null;
+        return missed();
       }
       let body: { error?: { code?: number; message?: string }; choices?: Array<{ message?: { content?: unknown } }> } = {};
       try {
@@ -274,22 +292,22 @@ export class LabelVerifier {
         const message = String(body.error?.message ?? '').slice(0, 200);
         console.warn(`[verify] 검증 모델 응답 ${errStatus}: ${message}`);
         this.httpFailed(errStatus, message, key);
-        return null;
+        return missed();
       }
       const content = body.choices?.[0]?.message?.content;
       const parsed = rawLabelSchema.safeParse(typeof content === 'string' ? JSON.parse(jsonText(content)) : content);
       if (!parsed.success || !parsed.data) {
         this.failed();
-        return null;
+        return missed();
       }
       this.succeeded();
       const label = parsed.data as RawLabel;
-      return hasNumbers(label) ? label : null;
+      return hasNumbers(label) ? label : missed();
     } catch (err) {
       if (opts.signal?.aborted) return null; // 사용자가 취소했다: 실패로 세지 않는다
       console.warn(`[verify] 검증 모델 호출 실패: ${err instanceof Error ? err.name : 'error'}`);
       this.failed();
-      return null;
+      return missed();
     }
   }
 
@@ -350,6 +368,8 @@ export interface PendingCloseup {
 
 export interface VerifyDeps extends GeminiDeps {
   verifier?: LabelVerifier;
+  /** 검증 모델을 부른 횟수를 여기에 더한다 */
+  tally?: VerifyTally;
 }
 
 /** 영양성분만 찍힌 사진인가 (검증 모델에 보내도 되는 사진) */
@@ -413,7 +433,7 @@ async function verifyOne(
 
   const other =
     image && labelOnly && verifier.available && deps.remainingMs > 3_000
-      ? await verifier.read(image, { timeoutMs: deps.remainingMs - 500, signal: deps.signal })
+      ? await verifier.read(image, { timeoutMs: deps.remainingMs - 500, signal: deps.signal, tally: deps.tally })
       : null;
 
   const risks = labelRisks(first);
@@ -422,10 +442,11 @@ async function verifyOne(
 
   if (other) {
     const r = resolveReadings(first, other);
-    if (diffReadings(first, other).length === 0) return { item: { ...item, verify: 'ok' }, pending: null };
-    if (r.undecided.length === 0 && !(distrust && bbox)) return { item: withLabel(item, r.label, 'resolved_by_evidence'), pending: null };
+    const compared = true;
+    if (diffReadings(first, other).length === 0) return { item: { ...item, verify: 'ok', compared }, pending: null };
+    if (r.undecided.length === 0 && !(distrust && bbox)) return { item: { ...withLabel(item, r.label, 'resolved_by_evidence'), compared }, pending: null };
     const undecided = r.undecided.map((d) => d.field);
-    return { item: withLabel(item, r.label, 'unresolved'), pending: bbox ? { item: index, image: imageIndex, bbox, first: r.label, other, undecided, distrust } : null };
+    return { item: { ...withLabel(item, r.label, 'unresolved'), compared }, pending: bbox ? { item: index, image: imageIndex, bbox, first: r.label, other, undecided, distrust } : null };
   }
 
   // 검증 모델을 쓰지 못한 사진: 서버 검산에서 신호가 있을 때만 확대해서 다시 읽는다
@@ -500,7 +521,8 @@ export async function verifyCloseup(
   const run = { attempts: 0 };
   const deadlineAt = Date.now() + deps.remainingMs;
   const left = () => deadlineAt - Date.now();
-  const byVerifier = verifier.available && left() > 3_000 ? await verifier.read(closeup, { timeoutMs: left() - 500, signal: deps.signal }) : null;
+  const byVerifier = verifier.available && left() > 3_000 ? await verifier.read(closeup, { timeoutMs: left() - 500, signal: deps.signal, tally: deps.tally }) : null;
+  const compared = item.compared === true || byVerifier !== null;
 
   if (!pending.other || pending.distrust) {
     const again = byVerifier ?? (await geminiRecheck(closeup, [], deps, left() - 500, run));
@@ -511,7 +533,7 @@ export async function verifyCloseup(
     let label: RawLabel = { ...r.label, serving_name: again.serving_name ?? pending.first.serving_name };
     for (const d of r.undecided) if (d.a === null) label = set(label, d.field, d.b);
     const status: VerifyStatus = !changed ? 'ok' : byVerifier ? 'resolved_by_closeup' : 'resolved_by_gemini';
-    return { item: withLabel(item, label, status), attempts: run.attempts };
+    return { item: { ...withLabel(item, label, status), compared }, attempts: run.attempts };
   }
 
   let label = pending.first;
@@ -542,5 +564,5 @@ export async function verifyCloseup(
     const c = (byVerifier ? get(byVerifier, field) : null) ?? (byGemini ? get(byGemini, field) : null);
     if (c !== null) label = set(label, field, c);
   }
-  return { item: withLabel(item, label, status), attempts: run.attempts };
+  return { item: { ...withLabel(item, label, status), compared }, attempts: run.attempts };
 }

@@ -240,7 +240,7 @@ export async function overview() {
   const today = todayKst(now);
   const weekAgo = addDays(today, -6);
 
-  const [disk, dbSize, tables, counts, users, byKind, daily, errors, topUsers, keyRows, verifyRows] = await Promise.all([
+  const [disk, dbSize, tables, counts, users, byKind, daily, errors, topUsers, keyRows, verifyRows, verifyCalls] = await Promise.all([
     diskOf(process.cwd()),
     tryQuery<{ bytes: number }>(`SELECT pg_database_size(current_database()) AS bytes`),
     tryQuery<{ name: string; bytes: number }>(
@@ -297,15 +297,32 @@ export async function overview() {
          FROM gemini_key_usage WHERE usage_date = $1`,
       [quotaDayKey(now.getTime(), config.gemini.quotaTimeZone)],
     ),
-    // 영양성분을 읽은 분석이 어떻게 확정됐는지 (오늘)
-    query<{ verify: string; n: number }>(
+    // 영양성분을 읽은 분석이 어떻게 확정됐는지 (오늘). verify_by 가 없는 것은 그것을 기록하기 전의 분석이다
+    query<{ verify: string; verify_by: 'model' | 'server' | null; n: number }>(
       pool,
-      `SELECT verify, count(*)::int AS n FROM food_analysis_jobs WHERE local_date = $1 AND verify IS NOT NULL GROUP BY verify`,
+      `SELECT verify, verify_by, count(*)::int AS n FROM food_analysis_jobs
+        WHERE local_date = $1 AND status = 'succeeded' AND verify IS NOT NULL GROUP BY verify, verify_by`,
+      [today],
+    ),
+    // 오늘 검증 모델을 부른 횟수: 작업마다 남긴 기록을 더한다 (서버를 다시 시작해도 남는다)
+    queryOne<{ calls: number; failed: number }>(
+      pool,
+      `SELECT coalesce(sum(verify_calls), 0)::int AS calls, coalesce(sum(verify_failed), 0)::int AS failed FROM food_analysis_jobs WHERE local_date = $1`,
       [today],
     ),
   ]);
   const verifier = getLabelVerifier().status();
-  const verified = (k: string) => verifyRows.find((r) => r.verify === k)?.n ?? 0;
+  const verifiedBy = (by: 'model' | 'server' | null) => {
+    const rows = verifyRows.filter((r) => r.verify_by === by);
+    const n = (...kinds: string[]) => rows.filter((r) => kinds.includes(r.verify)).reduce((s, r) => s + r.n, 0);
+    return {
+      total: rows.reduce((s, r) => s + r.n, 0),
+      ok: n('ok'),
+      by_evidence: n('resolved_by_evidence'),
+      by_closeup: n('resolved_by_closeup', 'resolved_by_gemini'),
+      unresolved: n('unresolved'),
+    };
+  };
 
   // 키는 지문(앞 12자리)으로만 기록돼 있다 → 설정의 몇 번째 키인지 맞춰 이름을 붙인다. 키 자체는 내보내지 않는다
   const pools: Array<[string, string[]]> = [
@@ -367,21 +384,20 @@ export async function overview() {
       keys,
       recent_failures: errors.map((e) => ({ at: e.at, label: KIND_LABEL[e.kind] ?? e.kind, error_code: e.error_code })),
       top_users_today: topUsers,
-      /** 영양성분 검증: 지금 방식(muse = 다른 모델로 대조, gemini_only = Gemini 만으로), 오늘 검증 모델을 부른 횟수, 오늘 표 사진의 확정 방식 */
+      /**
+       * 영양성분 검증: 지금 방식(muse = 다른 모델로 대조, gemini_only = Gemini 만으로)과 검증 모델, 오늘 부른 횟수,
+       * 오늘의 표 사진을 "검증 모델과 대조한 것 / 서버 검산만 한 것(메뉴 목록 등)"으로 나눈 확정 방식
+       */
       label_verify: {
         configured: verifier.configured,
         mode: verifier.mode,
         fixed: verifier.fixed,
         reason: verifier.reason,
         changed_at: verifier.changed_at,
-        calls_today: verifier.today,
-        labels_today: {
-          ok: verified('ok'),
-          resolved_by_evidence: verified('resolved_by_evidence'),
-          resolved_by_closeup: verified('resolved_by_closeup'),
-          resolved_by_gemini: verified('resolved_by_gemini'),
-          unresolved: verified('unresolved'),
-        },
+        model: verifier.model,
+        paused_until: verifier.paused_until,
+        calls_today: verifyCalls ?? { calls: 0, failed: 0 },
+        labels_today: { compared: verifiedBy('model'), server_only: verifiedBy('server'), unrecorded: verifiedBy(null).total },
       },
     },
   };

@@ -163,6 +163,31 @@ describe('검증 모델 호출', () => {
   });
 });
 
+describe('검증 모델을 부른 기록 (관리자 화면에서 센다)', () => {
+  it('부른 횟수와 숫자를 얻지 못한 횟수를 작업마다 남긴다. 한도 거절·키 오류, 숫자를 하나도 읽지 못한 답도 실패로 센다', async () => {
+    const answers = [() => reply(TRUE_LABEL), () => reply(label({})), () => fail(429, 'Rate limit exceeded: free-models-per-min'), () => reply({ nonsense: true, per_serving: 'x' }), () => fail(401, 'No auth')];
+    const v = verifierWith((async () => answers.shift()!()) as unknown as typeof fetch);
+    const tally = { calls: 0, failed: 0 };
+    expect(await v.read(IMAGE, { tally })).not.toBeNull();
+    expect(tally).toEqual({ calls: 1, failed: 0 });
+    for (let i = 0; i < 4; i++) expect(await v.read(IMAGE, { tally })).toBeNull();
+    expect(tally).toEqual({ calls: 5, failed: 4 });
+    // 쓸 수 있는 키가 없으면 부르지 않으므로 세지 않는다
+    await v.read(IMAGE, { tally });
+    expect(tally).toEqual({ calls: 5, failed: 4 });
+  });
+
+  it('하루 무료 한도를 다 쓰면 언제 다시 쓸 수 있는지 알려 준다', async () => {
+    const clock = { t: Date.UTC(2026, 11, 15, 3) };
+    const v = verifierWith((async () => fail(429, 'Rate limit exceeded: free-models-per-day')) as unknown as typeof fetch, {}, clock);
+    expect(v.status().paused_until).toBeNull();
+    await v.read(IMAGE);
+    expect(v.status()).toMatchObject({ mode: 'muse', paused_until: '2026-12-16T00:00:00.000Z' });
+    clock.t = Date.UTC(2026, 11, 16, 0, 1);
+    expect(v.status().paused_until).toBeNull();
+  });
+});
+
 describe('무료가 끝났는지의 판정', () => {
   it('모델이 없다(404) / 크레딧이 필요하다(402) → 곧바로 Gemini 만으로 확인하는 방식으로', async () => {
     for (const [res, reason] of [[fail(404, 'No endpoints found'), 'model_missing'], [fail(402, 'Insufficient credits'), 'paid']] as const) {
@@ -252,7 +277,7 @@ describe('1차 분석 뒤의 확인', () => {
     const r = await verifyFirstPass(analysisOf(TRUE_LABEL), [IMAGE], { verifier, pool: noBudget(), remainingMs: 20_000 });
     expect(read).toHaveBeenCalledTimes(1);
     expect(r.pending).toBeNull();
-    expect(r.items[0]).toMatchObject({ verify: 'ok', estimated_grams: 55, nutrition: { kcal: 263 } });
+    expect(r.items[0]).toMatchObject({ verify: 'ok', compared: true, estimated_grams: 55, nutrition: { kcal: 263 } });
   });
 
   it('다르면 표 안의 근거로 값을 정하고, 정해진 값으로 다시 계산해 내보낸다 (사용자에게 묻지 않는다)', async () => {
@@ -261,7 +286,7 @@ describe('1차 분석 뒤의 확인', () => {
     expect(first.items[0]!.nutrition!.kcal).toBe(285);
     const r = await verifyFirstPass(first, [IMAGE], { verifier, pool: noBudget(), remainingMs: 20_000 });
     expect(r.pending).toBeNull();
-    expect(r.items[0]).toMatchObject({ verify: 'resolved_by_evidence', estimated_grams: 55, grams_confidence: 'high', note: null });
+    expect(r.items[0]).toMatchObject({ verify: 'resolved_by_evidence', compared: true, estimated_grams: 55, grams_confidence: 'high', note: null });
     expect(r.items[0]!.label!.options.map((o) => o.per.kcal)).toEqual([263, 789]);
     expect(Math.abs(r.items[0]!.nutrition!.carbs_g - 31.6)).toBeLessThanOrEqual(0.1);
   });
@@ -294,6 +319,7 @@ describe('1차 분석 뒤의 확인', () => {
     const r = await verifyFirstPass(analysisOf(TRUE_LABEL, { image_type: 'mixed' }), [IMAGE], { verifier: mixed.verifier, pool: noBudget(), remainingMs: 20_000 });
     expect(mixed.read).not.toHaveBeenCalled();
     expect(r.items[0]!.verify).toBe('ok');
+    expect(r.items[0]!.compared).toBeFalsy(); // 통과했지만 대조한 것은 아니다
   });
 
   it('검증 모델을 쓰지 못할 때(Gemini 만으로): 서버 검산에 신호가 없으면 통과, 있으면 확대해서 다시 읽는다', async () => {
