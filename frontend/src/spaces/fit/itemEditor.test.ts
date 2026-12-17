@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { AnalyzedItem, MealItem } from '../../api/types';
 import { cropRegion } from '../../lib/image';
 import {
+  pieceUnit,
+  stepPieces,
   applyLabelPick,
   changeGrams,
   changeServings,
@@ -270,7 +272,8 @@ describe('제공량 단위 (g 이 적혀 있지 않은 영양성분)', () => {
     expect(eaten(changeServings(d, 1.5))).toEqual({ carbs_g: 13.5, protein_g: 1.5, fat_g: 5.3, kcal: 105 });
     expect(changeServings(d, 0).servings).toBe('0.5');
     expect(changeServings(d, 99).servings).toBe('20');
-    expect(servingAmountText('1개', 2)).toBe('1개 × 2');
+    expect(servingAmountText('1개', 2)).toBe('2개');
+    expect(servingAmountText('1조각', 1.5)).toBe('1.5조각');
     expect(servingAmountText(null, 0.5)).toBe('1인분 × 0.5');
   });
 
@@ -327,5 +330,58 @@ describe('표 영역 잘라내기 (작은 글자를 다시 읽을 때)', () => {
   it('여백이 사진 밖으로 나가지 않는다', () => {
     expect(cropRegion([0, 0, 1, 1], 1000, 800)).toEqual({ x: 0, y: 0, width: 1000, height: 800 });
     expect(cropRegion([0.97, 0.98, 1, 1], 1000, 800)).toEqual({ x: 920, y: 744, width: 80, height: 56 });
+  });
+});
+
+// -----------------------------------------------------------------------------
+// 개수로 세는 음식: 햄버거 1개, 피자 3조각
+// -----------------------------------------------------------------------------
+describe('개수로 세는 음식 (사진 분석)', () => {
+  const PIZZA: AnalyzedItem = {
+    name: '페퍼로니 피자',
+    category: '패스트푸드',
+    amount_unit: 'serving',
+    estimated_grams: null,
+    grams_confidence: 'medium',
+    per_100g: { carbs: 30.6, protein: 14.7, fat: 11.9 },
+    serving: { name: '1조각', count: 3, per: { carbs: 36.7, protein: 17.6, fat: 14.3 }, grams: 120 },
+    macros_estimated: false,
+    note: null,
+    from_label: false,
+    label: null,
+    nutrition: { carbs_g: 110.1, protein_g: 52.8, fat_g: 42.9, kcal: 1037.7 },
+  };
+
+  it('먹은 양은 조각 수이고, 영양값은 1조각의 값이다', () => {
+    const d = draftFromAnalysis(PIZZA, 0);
+    expect(d).toMatchObject({ unit: 'serving', servingName: '1조각', servings: '3', pieceGrams: 120, perServing: { carbs: '36.7', protein: '17.6', fat: '14.3', kcal: '' } });
+    expect(pieceUnit(d.servingName)).toBe('조각');
+    expect(evaluateDraft(d).nutrition).toEqual({ carbs_g: 110.1, protein_g: 52.8, fat_g: 42.9, kcal: 1037.7 });
+    expect(draftToPayload(d, 'ai')).toEqual({
+      name: '페퍼로니 피자', category: '패스트푸드', note: null, analysis_index: 0, amount_unit: 'serving', servings: 3, serving_name: '1조각', per_serving: { carbs: 36.7, protein: 17.6, fat: 14.3 },
+    });
+  });
+
+  it('−/+ 는 1개씩, 1개보다 적게는 반 개. 바로 적은 값도 쓴다', () => {
+    const d = draftFromAnalysis(PIZZA, 0);
+    expect(stepPieces(d, 1).servings).toBe('4');
+    expect(stepPieces(stepPieces(d, -1), -1).servings).toBe('1');
+    expect(stepPieces({ ...d, servings: '1' }, -1).servings).toBe('0.5');
+    expect(stepPieces({ ...d, servings: '0.5' }, 1).servings).toBe('1');
+    expect(stepPieces({ ...d, servings: '99' }, 1).servings).toBe('99');
+    expect(evaluateDraft({ ...d, servings: '1.5' }).nutrition?.carbs_g).toBe(55.1);
+    expect(evaluateDraft({ ...d, servings: '' }).error).toContain('먹은 개수');
+  });
+
+  it('g 으로 바꾸면 1개의 무게로 g 이 채워지고 합계는 같다. g 을 고치면 값도 따라간다', () => {
+    const g = switchUnit(draftFromAnalysis(PIZZA, 0), 'g');
+    expect(g).toMatchObject({ unit: 'g', grams: '360', aiGrams: 360 });
+    expect(Math.round(evaluateDraft(g).nutrition!.carbs_g)).toBe(110);
+    expect(changeGrams(g, '180').total.carbs).toBe('55.1');
+    expect(switchUnit(g, 'serving')).toMatchObject({ unit: 'serving', servings: '3' });
+  });
+
+  it('1회 제공량·1인분은 개수로 세는 음식이 아니다', () => {
+    for (const name of ['1회 제공량', '1인분', '1봉지', '', null]) expect(pieceUnit(name)).toBeNull();
   });
 });

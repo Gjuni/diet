@@ -15,7 +15,8 @@ import {
   type FoodAnalysis,
 } from './foodAnalysis.js';
 import { loadFoodMemory, withUserGrams } from './foodMemory.js';
-import { analysisExhausted, getKeyPool } from './gemini.js';
+import { foodAiConfigured, foodAiExhausted } from './foodAi.js';
+import { getKeyPool } from './gemini.js';
 import { TempImageStore } from './tempImageStore.js';
 import { verifyCloseup, verifyFirstPass, type PendingCloseup, type VerifyTally } from './verifyLabel.js';
 
@@ -148,9 +149,8 @@ export class AnalysisJobService {
     );
     if (dup) return this.view(dup);
 
-    const pool_ = getKeyPool();
-    if (pool_.size === 0) throw aiFailure('not_configured');
-    if (analysisExhausted()) throw aiFailure('quota_exhausted');
+    if (!foodAiConfigured()) throw aiFailure('not_configured');
+    if (foodAiExhausted()) throw aiFailure('quota_exhausted');
 
     const counts = await queryOne<{ pending: number; today: number }>(
       pool,

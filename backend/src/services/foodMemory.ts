@@ -1,7 +1,7 @@
 import { query, type Db } from '../db.js';
 import { isValidPer100, itemNutrition, normalizePer100, normalizePerServing, servingNutrition, type Category, type Per100g, type PerServing } from '../lib/nutrition.js';
 import { clock, toKstDate } from '../lib/time.js';
-import type { AnalyzedItem } from './foodAnalysis.js';
+import { pieceOf, type AnalyzedItem } from './foodAnalysis.js';
 import { nameKey } from './foodDb.js';
 import { macroKcal, type RawLabel } from './labelMath.js';
 
@@ -19,8 +19,8 @@ export interface MemoryFood {
   /** 그때 사진에서 보인 재료. 사진 없이 적은 기록이면 빈 배열 */
   visible: string[];
   per100: Per100g | null;
-  /** 무게 없이 1인분의 값만 적혀 있던 음식 (메뉴의 "짬뽕 595kcal"). grams = 그때 사진에서 본 무게, each = "1개당" 값 */
-  portion: { per: PerServing; grams: number | null; each: boolean } | null;
+  /** 무게 없이 1인분의 값만 적혀 있던 음식 (메뉴의 "짬뽕 595kcal"). grams = 그때 사진에서 본 무게, each = "1개당" 값, unit = 그때 세던 단위(개, 조각, 줄 …) */
+  portion: { per: PerServing; grams: number | null; each: boolean; unit?: string | null } | null;
 }
 
 export interface FoodMemory {
@@ -76,7 +76,10 @@ function toMemory(r: Row): MemoryFood | null {
   if ((!edited && !typed && !read) || nameKey(r.name).length < 2 || r.name === NAMELESS || (now.kcal ?? macroKcal(now)) <= 0) return null;
 
   const base = { name: r.name, category: r.category, visible: cleanVisible(r.visible) };
-  if (serving) return { ...base, per100: null, portion: { per: now, grams: null, each: /^1\s*(개|조각|장|알|쪽|줄)/.test(r.serving_name ?? '') } };
+  if (serving) {
+    const unit = /^1\s*(개|조각|장|알|쪽|줄|마리|대|꼬치)$/.exec(r.serving_name ?? '')?.[1] ?? null;
+    return { ...base, per100: null, portion: { per: now, grams: null, each: unit !== null, unit } };
+  }
   const per100 = normalizePer100(now);
   if (!isValidPer100(per100)) return null;
   // 표에 무게가 없고 열량만 적혀 있었다 → 믿을 수 있는 것은 "1인분의 열량"이고, 100g당 값은 그때 어림한 무게로 나눈 값이다
@@ -149,6 +152,14 @@ function recall(item: AnalyzedItem, food: MemoryFood): AnalyzedItem | null {
   const ai_raw = { ...item.ai_raw, remembered: food.name };
   const p = food.portion;
   const seen = item.estimated_grams;
+  // 1개의 값을 아는 음식을 사진에서도 개수로 세었다: 적혀 있던 1개의 값 × 이번 개수
+  const piece = p?.each ? pieceOf(item) : null;
+  // 세는 단위가 다르면 쓰지 않는다: "김밥 1줄 330kcal"을 기억했다고 17조각을 17줄로 계산하면 안 된다
+  if (p && piece && p.unit && p.unit !== piece.unit) return null;
+  if (p && piece) {
+    const per = normalizePerServing(p.per);
+    return { ...item, name: food.name, category: food.category, amount_unit: 'serving', estimated_grams: null, serving: { name: `1${piece.unit}`, count: piece.count, per }, db: null, ai_raw, nutrition: servingNutrition(piece.count, per) };
+  }
   // 1인분의 값을 아는 음식: 양이 전과 비슷하면 적혀 있던 열량 그대로, 많이 다르면(반 그릇, 곱빼기) 양에 맞춘다
   const whole = p && (p.grams === null || seen === null || (seen >= p.grams * 0.6 && seen <= p.grams * 1.6));
   if (p && whole) {

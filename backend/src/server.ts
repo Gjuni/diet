@@ -5,6 +5,7 @@ import { startScheduler } from './jobs/scheduler.js';
 import { applyDdl } from './lib/schema.js';
 import { getAnalysisJobs } from './services/analysisJobs.js';
 import { backfillDefaults } from './services/defaults.js';
+import { paidStatus } from './services/foodAi.js';
 import { getKeyPool } from './services/gemini.js';
 import { getMoneyScans } from './services/moneyScans.js';
 
@@ -24,8 +25,10 @@ await jobs.start();
 
 const onListening = () => {
   console.info(`[server] http://localhost:${config.port} (env=${config.nodeEnv}, model=${config.gemini.model})`);
+  const paid = paidStatus().map((p) => p.model);
+  if (paid.length > 0) console.info(`[server] 음식 분석 순서: ${[...paid, 'Gemini'].join(' → ')}`);
   if (keyPool.size === 0) {
-    console.warn('[server] GEMINI_API_KEYS 가 없어 사진 분석은 비활성화됩니다 (수동 입력만 가능).');
+    if (paid.length === 0) console.warn('[server] GEMINI_API_KEYS 가 없어 사진 분석은 비활성화됩니다 (수동 입력만 가능).');
   } else {
     console.info(`[server] Gemini 키 ${keyPool.size}개: ${keyPool.status().map((s) => s.label).join(', ')}`);
   }

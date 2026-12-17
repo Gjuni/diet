@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { AnalyzedItem, Category, Confidence, LabelOption, LabelView, MealItem, MealTotals, Per100g, PerServing } from '../../api/types';
 import { Field, IconButton, IconTrash, SegmentedControl } from '../../design';
 import { CATEGORIES, CONFIDENCE_LABEL } from '../../lib/constants';
@@ -22,13 +23,15 @@ export interface DraftItem {
   category: Category;
   /**
    * 먹은 양의 단위. g = 먹은 양(g) × 100g당 값, serving = 제공량 × 개수.
-   * serving 은 g 이 적혀 있지 않은 영양성분(키오스크·앱 화면, "1개당")을 읽었을 때다: g 을 요구하지 않고 적힌 값을 그대로 쓴다.
+   * serving 은 개수로 세는 음식(햄버거 1개, 피자 3조각)이거나, g 이 적혀 있지 않은 영양성분(키오스크·앱 화면, "1개당")을 읽었을 때다: g 을 요구하지 않는다.
    */
   unit: 'g' | 'serving';
   /** 제공량의 이름 ("1회 제공량", "1개", "1인분") */
   servingName: string;
-  /** 먹은 개수 (0.5 단위로 고른다) */
+  /** 먹은 개수 (0.5 단위로 고른다. 개수로 세는 음식은 1개씩, 바로 적을 수도 있다) */
   servings: string;
+  /** 사진에서 본 1개의 무게 g (개수로 세는 음식). 모르면 null */
+  pieceGrams: number | null;
   /** 제공량 1개의 값 */
   perServing: MacroInputs;
   /** 탄·단·지가 추정값이다 (열량만 적힌 화면) */
@@ -87,6 +90,7 @@ export function emptyDraft(): DraftItem {
     unit: 'g',
     servingName: '',
     servings: '1',
+    pieceGrams: null,
     perServing: { ...NO_INPUT },
     macrosEstimated: false,
     grams: '',
@@ -118,6 +122,7 @@ export function draftFromAnalysis(it: AnalyzedItem, index: number | null = null)
     unit: serving ? 'serving' : 'g',
     servingName: serving?.name ?? '',
     servings: serving ? s(serving.count) : '1',
+    pieceGrams: serving?.grams ?? null,
     perServing: serving ? inputsOf(serving.per) : { ...NO_INPUT },
     macrosEstimated: it.macros_estimated === true,
     grams: s(it.estimated_grams),
@@ -143,6 +148,7 @@ export function draftFromMealItem(it: MealItem): DraftItem {
     unit: it.amount_unit === 'serving' ? 'serving' : 'g',
     servingName: it.serving_name ?? '',
     servings: it.amount_unit === 'serving' ? s(it.servings) : '1',
+    pieceGrams: null,
     perServing: it.per_serving ? inputsOf(it.per_serving) : { ...NO_INPUT },
     macrosEstimated: false,
     grams: s(it.grams),
@@ -190,17 +196,31 @@ export function changeServings(d: DraftItem, count: number): DraftItem {
   return { ...d, servings: s(stepCount(count)) };
 }
 
+/** 개수로 세는 음식이면 그 단위: "1개" → 개, "1조각" → 조각. "1회 제공량"·"1인분"은 null */
+export const pieceUnit = (name: string | null | undefined): string | null => /^1\s*(개|조각|장|줄|마리|대|꼬치|알|쪽)$/.exec(name?.trim() ?? '')?.[1] ?? null;
+
+/** 개수로 세는 음식의 −/+: 1개씩. 1개보다 적게 먹었으면 반 개 */
+export function stepPieces(d: DraftItem, dir: 1 | -1): DraftItem {
+  const n = num(d.servings);
+  const now = n !== null && Number.isFinite(n) && n > 0 ? n : 1;
+  const next = dir === 1 ? (now < 1 ? 1 : Math.min(MAX_SERVINGS, now + 1)) : now > 1 ? Math.max(1, now - 1) : PICK_STEP;
+  return { ...d, servings: s(round1(next)) };
+}
+
 /**
  * 먹은 양의 단위를 바꾼다.
- *  - g 으로: 지금의 합계(제공량 × 개수)를 "먹은 양 기준" 값으로 옮기고 g 칸을 비워 둔다 → g 을 적으면 100g당 값이 계산된다.
+ *  - g 으로: 지금의 합계(제공량 × 개수)를 "먹은 양 기준" 값으로 옮긴다. 1개의 무게를 알면 g 도 채우고, 모르면 비워 둔다 → g 을 적으면 100g당 값이 계산된다.
  *  - 제공량으로: 적어 둔 제공량의 값으로 돌아간다.
  */
 export function switchUnit(d: DraftItem, unit: 'g' | 'serving'): DraftItem {
   if (unit === d.unit) return d;
   if (unit === 'serving') return { ...d, unit, pick: null };
-  const n = evaluateDraft(d).nutrition;
+  const e = evaluateDraft(d);
+  const n = e.nutrition;
   const kcal = num(d.perServing.kcal) === null ? '' : s(n?.kcal);
-  return { ...d, unit, pick: null, grams: '', mode: 'total', total: { carbs: s(n?.carbs_g), protein: s(n?.protein_g), fat: s(n?.fat_g), kcal }, totalBasis: null };
+  const total = { carbs: s(n?.carbs_g), protein: s(n?.protein_g), fat: s(n?.fat_g), kcal };
+  const grams = d.pieceGrams && e.serving ? round1(d.pieceGrams * e.serving.servings) : null;
+  return { ...d, unit, pick: null, grams: s(grams), aiGrams: grams, mode: 'total', total, totalBasis: grams === null ? null : basisOf(total, grams) };
 }
 
 /** "1봉지" × 2 → "2봉지", "1회 제공량" × 1.5 → "1.5회 제공량" */
@@ -209,8 +229,11 @@ export function servingCountText(name: string, count: number): string {
   return unit ? `${n1(count)}${unit}` : `${name} × ${n1(count)}`;
 }
 
-/** 제공량 단위의 먹은 양: "1회 제공량 × 1", "1개 × 2", "1인분 × 0.5" */
-export const servingAmountText = (name: string | null | undefined, count: number | null | undefined): string => `${name?.trim() || '1인분'} × ${n1(count ?? 1)}`;
+/** 제공량 단위의 먹은 양: 개수로 세는 음식은 "3조각", 나머지는 "1회 제공량 × 1", "1인분 × 0.5" */
+export const servingAmountText = (name: string | null | undefined, count: number | null | undefined): string => {
+  const piece = pieceUnit(name);
+  return piece ? `${n1(count ?? 1)}${piece}` : `${name?.trim() || '1인분'} × ${n1(count ?? 1)}`;
+};
 
 const num = (v: string): number | null => {
   if (v.trim() === '') return null;
@@ -409,6 +432,9 @@ export function ItemEditor({
   const e = evaluateDraft(draft);
   const nutrition = e.nutrition;
   const byServing = draft.unit === 'serving';
+  /** 개수로 세는 음식의 단위 (개, 조각 …) */
+  const piece = byServing ? pieceUnit(draft.servingName) : null;
+  const countId = useId();
   /** 100g 을 먹었을 때의 값 = 100g당 영양값과 열량 */
   const per100g = e.per100 ? itemNutrition(100, e.per100) : null;
   const set = (patch: Partial<DraftItem>) => onChange({ ...draft, ...patch });
@@ -465,7 +491,44 @@ export function ItemEditor({
           </IconButton>
         )}
       </div>
-      {byServing && (
+      {piece && (
+        // 개수로 세는 음식: 몇 개(조각·장)를 먹었는지 바로 적거나 −/+ 로 1개씩 고친다
+        <div className="field">
+          <label className="field__label" htmlFor={countId}>
+            먹은 양
+          </label>
+          <div className="labelpick__choices">
+            <div className="stepper stepper--on">
+              <button type="button" aria-label="먹은 개수 줄이기" disabled={servings <= PICK_STEP} onClick={() => onChange(stepPieces(draft, -1))}>
+                −
+              </button>
+              <label className="stepper__value stepper__count" htmlFor={countId}>
+                <input
+                  id={countId}
+                  inputMode="decimal"
+                  value={draft.servings}
+                  style={{ width: `${Math.max(2, draft.servings.length + 1)}ch` }}
+                  onFocus={(ev) => ev.target.select()}
+                  onChange={(ev) => set({ servings: ev.target.value })}
+                />
+                {piece}
+              </label>
+              <button type="button" aria-label="먹은 개수 늘리기" disabled={servings >= MAX_SERVINGS} onClick={() => onChange(stepPieces(draft, 1))}>
+                +
+              </button>
+            </div>
+            <button type="button" className="labelpick__all" onClick={() => onChange(switchUnit(draft, 'g'))}>
+              g으로 적기
+            </button>
+          </div>
+          {draft.pieceGrams !== null && (
+            <p className="field__hint">
+              AI 추정, {draft.servingName} 약 {n1(draft.pieceGrams)}g
+            </p>
+          )}
+        </div>
+      )}
+      {byServing && !piece && (
         // g 이 적혀 있지 않은 영양성분: 먹은 양은 제공량의 개수다 (g 을 묻지 않는다)
         <div className="labelpick__choices" role="group" aria-label="먹은 양 고르기">
           <div className="stepper stepper--on">
@@ -589,7 +652,14 @@ export function ItemEditor({
 
       {byServing ? (
         <Field label="열량" unit="kcal">
-          <input className="input" inputMode="decimal" value={macroInputs.kcal} onChange={(ev) => setMacro('kcal', ev.target.value)} />
+          {/* 비워 둔 열량은 탄·단·지로 계산한다 → 그 값을 흐리게 보여 준다 */}
+          <input
+            className="input"
+            inputMode="decimal"
+            value={macroInputs.kcal}
+            placeholder={e.serving ? n1(servingNutrition(1, e.serving.per)?.kcal) : undefined}
+            onChange={(ev) => setMacro('kcal', ev.target.value)}
+          />
         </Field>
       ) : (
         <>

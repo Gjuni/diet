@@ -10,7 +10,8 @@ import {
   type FoodAnalysis,
   type VerifyStatus,
 } from './foodAnalysis.js';
-import { GeminiError, generateJson, getKeyPool, loadPrompt, type GeminiDeps } from './gemini.js';
+import { askFood, foodAiHasRoom, type FoodAiDeps } from './foodAi.js';
+import { GeminiError, loadPrompt } from './gemini.js';
 import { labelFromCopy } from './labelCopy.js';
 import { cleanBbox, diffReadings, labelRisks, resolveReadings, type RawLabel } from './labelMath.js';
 
@@ -363,7 +364,7 @@ export interface PendingCloseup {
   next?: PendingCloseup[];
 }
 
-export interface VerifyDeps extends GeminiDeps {
+export interface VerifyDeps extends FoodAiDeps {
   verifier?: LabelVerifier;
   /** 검증 모델을 부른 횟수를 여기에 더한다 */
   tally?: VerifyTally;
@@ -425,7 +426,6 @@ async function verifyOne(
   const image = images[imageIndex];
   const bbox = cleanBbox(first.bbox);
   const verifier = deps.verifier ?? getLabelVerifier();
-  const pool = deps.pool ?? getKeyPool();
   const labelOnly = LABEL_ONLY.has(analysis.image_types[imageIndex] ?? analysis.image_types[0] ?? 'food');
 
   const other =
@@ -448,7 +448,7 @@ async function verifyOne(
 
   // 검증 모델을 쓰지 못한 사진: 서버 검산에서 신호가 있을 때만 확대해서 다시 읽는다
   if (risks.length === 0) return { item: { ...item, verify: 'ok' }, pending: null };
-  const canReread = verifier.available || pool.hasBudget(config.verify.minBudgetRatio);
+  const canReread = verifier.available || foodAiHasRoom(deps);
   return { item: { ...item, verify: 'unresolved' }, pending: bbox && canReread ? { item: index, image: imageIndex, bbox, first, other: null, undecided: [], distrust } : null };
 }
 
@@ -473,10 +473,9 @@ async function geminiRecheck(
   deadlineMs: number,
   run: { attempts: number },
 ): Promise<RawLabel | null> {
-  const pool = deps.pool ?? getKeyPool();
-  if (deadlineMs < 3_000 || !pool.hasBudget(config.verify.minBudgetRatio)) return null;
+  if (deadlineMs < 3_000 || !foodAiHasRoom(deps)) return null;
   try {
-    const r = await generateJson(
+    const r = await askFood(
       {
         kind: 'analyze',
         priority: 'interactive',

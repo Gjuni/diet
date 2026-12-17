@@ -8,9 +8,11 @@ import {
   MAX_GRAMS,
   MAX_KCAL_PER_100,
   MAX_MACRO_SUM_PER_100,
+  MAX_SERVINGS,
   itemNutrition,
   isValidPer100,
   normalizePer100,
+  normalizePerServing,
   round1,
   servingNutrition,
   type Category,
@@ -19,9 +21,10 @@ import {
   type PerServing,
 } from '../lib/nutrition.js';
 import { getFoodDb, type FoodDb, type FoodDbEntry } from './foodDb.js';
-import { meanOf, unbias, type Macros } from './dishBias.js';
+import { biasFamily, meanOf, unbias, type Macros } from './dishBias.js';
 import { cleanVisible, memoryPrompt, recallFoods, type MemoryFood } from './foodMemory.js';
-import { GeminiError, generateJson, getKeyPool, loadPrompt, type GeminiDeps } from './gemini.js';
+import { askFood, foodAiHasRoom, type FoodAiDeps } from './foodAi.js';
+import { GeminiError, loadPrompt } from './gemini.js';
 import { categoryRatio, cleanBbox, fitToTotals, labelRisks, macroKcal, resolveLabel, type LabelView, type RawLabel } from './labelMath.js';
 
 export { resolveLabel } from './labelMath.js';
@@ -87,6 +90,9 @@ export const LABEL_SCHEMA = {
   propertyOrdering: ['serving_name', 'serving_grams', 'total_grams', 'per_serving', 'per_total', 'per_100', 'check', 'legible', 'bbox', 'image'],
 } as const;
 
+/** 개수로 세어 먹는 음식의 단위 (햄버거 1개, 피자 1조각, 김밥 1줄). 먹은 양을 g 대신 이 단위의 개수로 적는다 */
+export const PIECE_UNITS = ['개', '조각', '장', '줄', '마리', '대', '꼬치'] as const;
+
 const IMAGE_TYPES = ['food', 'label', 'nutrition_screen', 'menu_kcal', 'mixed', 'none'] as const;
 export type ImageType = (typeof IMAGE_TYPES)[number];
 
@@ -109,8 +115,9 @@ export const FOOD_RESPONSE_SCHEMA = {
           name: { type: 'STRING', description: '한국어 이름, 15자 이내. 재료·조리법을 나타내는 말은 남긴다' },
           generic_name: { type: 'STRING', nullable: true, description: '음식 자료에서 찾을 때 쓰는 흔한 이름. 영양성분만 읽은 항목이면 null' },
           category: { type: 'STRING', enum: [...CATEGORIES] },
-          count: num('개수로 셀 수 있는 음식의 개수. 아니면 null'),
-          grams_each: num('1개의 무게 g. 아니면 null'),
+          count: num('개수로 세어 먹는 음식의 개수. 아니면 null'),
+          unit: { type: 'STRING', nullable: true, enum: [...PIECE_UNITS], description: '개수로 세어 먹는 음식을 세는 단위. 아니면 null' },
+          grams_each: num('1개(조각·장·줄)의 무게 g. 아니면 null'),
           estimated_grams: num('먹은 양 g (음식 사진). 영양성분만 읽은 항목이면 null'),
           grams_confidence: { type: 'STRING', enum: ['high', 'medium', 'low'] },
           reference: { type: 'STRING', nullable: true, description: '크기의 기준으로 삼은 물체. 없으면 null' },
@@ -132,10 +139,10 @@ export const FOOD_RESPONSE_SCHEMA = {
           // 맨 마지막에 쓰게 한다: 앞에 두었더니 메뉴 목록과 짝짓는 일(10번 규칙)을 덜 했다
           visible: { type: 'ARRAY', nullable: true, items: { type: 'STRING' }, description: '음식 사진에서 눈에 보이는 주재료·고명과 국물의 색, 5개까지 낱말로. 음식 사진이 아니면 null' },
         },
-        required: ['from_label', 'label', 'name', 'generic_name', 'category', 'count', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference', 'per_100g'],
+        required: ['from_label', 'label', 'name', 'generic_name', 'category', 'count', 'unit', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference', 'per_100g'],
         // label 을 먼저 쓰게 한다: 숫자를 읽어 적은 다음에 나머지를 채우는 순서가 된다
         propertyOrdering: [
-          'from_label', 'label', 'name', 'generic_name', 'category', 'count', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference',
+          'from_label', 'label', 'name', 'generic_name', 'category', 'count', 'unit', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference',
           'per_100g', 'alcohol_abv', 'note', 'source_image', 'visible',
         ],
       },
@@ -170,7 +177,7 @@ const USER_INSTRUCTION_TWO =
 export const MAX_ITEMS = 10;
 const NAME_MAX = 15;
 /** 저장소에 남는 프롬프트·후처리의 판. 같은 사진의 이전 결과를 돌려줄 때, 판이 다르면 새로 분석한다 */
-export const ANALYSIS_VERSION = 5;
+export const ANALYSIS_VERSION = 6;
 
 // -----------------------------------------------------------------------------
 // 응답 검증 / 정규화
@@ -206,6 +213,7 @@ const rawItemSchema = z.object({
   mine: z.number().nullable().optional().catch(null),
   category: z.string(),
   count: n,
+  unit: z.string().nullable().optional().catch(null),
   grams_each: n,
   estimated_grams: n,
   grams_confidence: z.enum(['high', 'medium', 'low']).nullable().optional(),
@@ -253,13 +261,13 @@ const firstVerify = (label: unknown): VerifyStatus => (label && labelRisks(label
 export interface AnalyzedItem {
   name: string;
   category: Category;
-  /** 먹은 양의 단위. g = estimated_grams × per_100g, serving = serving.count × serving.per (g 이 없는 영양성분) */
+  /** 먹은 양의 단위. g = estimated_grams × per_100g, serving = serving.count × serving.per (g 이 없는 영양성분, 개수로 세는 음식) */
   amount_unit: 'g' | 'serving';
   estimated_grams: number | null;
   grams_confidence: 'high' | 'medium' | 'low';
   per_100g: Per100g;
-  /** 제공량 단위일 때: 제공량의 이름("1회 제공량", "1개", "1인분"), 먹은 개수(기본 1), 제공량 1개의 값 */
-  serving: { name: string; count: number; per: PerServing } | null;
+  /** 제공량 단위일 때: 제공량의 이름("1회 제공량", "1개", "1조각", "1인분"), 먹은 개수(기본 1), 제공량 1개의 값. grams = 사진에서 본 1개의 무게(모르면 없음) */
+  serving: { name: string; count: number; per: PerServing; grams?: number } | null;
   /** 탄·단·지가 추정값이다 (열량만 적힌 화면: 표기 열량을 그 음식의 일반적인 비율로 나눴다) */
   macros_estimated: boolean;
   note: string | null;
@@ -408,6 +416,33 @@ function labelItem(it: RawItem, ratio: Per100g | null, base: Pick<AnalyzedItem, 
     label: resolved.view,
     nutrition: servingNutrition(1, first.per),
   };
+}
+
+/** 개수로 세어 먹는 음식이면 그 단위와 개수. 아니면 null */
+export function pieceOf(item: Pick<AnalyzedItem, 'ai_raw'>): { unit: string; count: number } | null {
+  const { unit, count, grams_each } = item.ai_raw as { unit?: unknown; count?: unknown; grams_each?: unknown };
+  if (!(PIECE_UNITS as readonly unknown[]).includes(unit) || !fin(count) || !okGrams(grams_each)) return null;
+  const n = round1(count);
+  return n > 0 && n <= MAX_SERVINGS ? { unit: unit as string, count: n } : null;
+}
+
+/**
+ * 개수로 세어 먹는 음식: 먹은 양을 "360g" 대신 "3조각"으로, 영양값을 100g당 대신 1개(1조각)의 값으로 바꾼다.
+ * 1개의 값 = 100g당 값 × 1개의 무게. 분석이 모두 끝난 뒤에 한 번만 한다 (자료 찾기와 보정은 100g당 값으로 한다).
+ * 영양성분을 읽은 음식은 개수를 곱해도 적힌 열량이 그대로일 때만 바꾼다.
+ */
+export function toPieces(item: AnalyzedItem): AnalyzedItem {
+  const piece = pieceOf(item);
+  if (!piece || item.amount_unit !== 'g' || item.label || item.estimated_grams === null || !item.nutrition) return item;
+  const { unit, count } = piece;
+  const grams = item.estimated_grams / count;
+  const p = item.per_100g;
+  const of = (v: number) => (v * grams) / 100;
+  const known = p.kcal !== null && p.kcal !== undefined;
+  const per = normalizePerServing({ carbs: of(p.carbs), protein: of(p.protein), fat: of(p.fat), ...(known ? { kcal: item.from_label ? item.nutrition.kcal / count : of(p.kcal!) } : {}) });
+  const nutrition = servingNutrition(count, per);
+  if (item.from_label && Math.round(nutrition.kcal) !== Math.round(item.nutrition.kcal)) return item;
+  return { ...item, amount_unit: 'serving', estimated_grams: null, serving: { name: `1${unit}`, count, per, grams: round1(grams) }, nutrition };
 }
 
 /** 먹은 양을 전혀 알 수 없을 때 쓰는 1인분 (음식 자료에도 없고 AI 도 적지 않았을 때) */
@@ -705,7 +740,7 @@ function aiPer100(item: AnalyzedItem, est: Macros | null): Macros | null {
   const own = rawPer100Of(item.ai_raw as unknown as RawItem);
   const both = usable(own) && usable(est);
   const m = both ? meanOf(own, est) : usable(own) ? own : usable(est) ? est : null;
-  return m && macroKcal(m) >= 10 ? unbias(m, [item.name, genericOf(item)], both ? 'mean' : 'one') : m;
+  return m && macroKcal(m) >= 10 ? unbias(m, [item.name, genericOf(item)], both ? 'mean' : 'one', biasFamily(String(item.ai_raw.model ?? ''))) : m;
 }
 
 /**
@@ -756,7 +791,8 @@ export function withFoodDb(item: AnalyzedItem, entry: FoodDbEntry, matched: Food
     if (grams === null) {
       grams = round1(entry.serving_g);
       confidence = 'low';
-    } else if (grams < entry.serving_g * SERVING_RANGE.min || grams > entry.serving_g * SERVING_RANGE.max) {
+    } else if (!pieceOf(item) && (grams < entry.serving_g * SERVING_RANGE.min || grams > entry.serving_g * SERVING_RANGE.max)) {
+      // 개수로 센 음식은 당기지 않는다: 만두 1개를 1인분(250g) 쪽으로 늘리면 1개의 값이 틀린다
       grams = round1(Math.min(entry.serving_g * SERVING_RANGE.max, Math.max(entry.serving_g * SERVING_RANGE.min, grams)));
       confidence = 'low';
     }
@@ -812,7 +848,7 @@ const genericOf = (item: AnalyzedItem): string | null => {
 export async function fillFromFoodDb(
   items: AnalyzedItem[],
   db: FoodDb,
-  deps: GeminiDeps,
+  deps: FoodAiDeps,
   remainingMs: number,
   run: Pick<FoodAnalysisRun, 'attempts' | 'tokensIn' | 'tokensOut'>,
 ): Promise<AnalyzedItem[]> {
@@ -843,11 +879,11 @@ export async function fillFromFoodDb(
   if (pending.length === 0 || remainingMs < 3_500) return finish();
 
   try {
-    const r = await generateJson(
+    const r = await askFood(
       {
         kind: 'analyze',
         priority: 'interactive',
-        deadlineMs: Math.min(remainingMs - 500, 8_000),
+        deadlineMs: Math.min(remainingMs - 500, 12_000),
         temperature: 0,
         systemPrompt: loadPrompt('food_match'),
         parts: [
@@ -930,7 +966,7 @@ export function withLabel(item: AnalyzedItem, label: RawLabel, verify: VerifySta
   const ratio: Per100g | null = item.macros_estimated && now.carbs + now.protein + now.fat > 0 ? { carbs: now.carbs, protein: now.protein, fat: now.fat } : null;
   const again = labelItem(raw, ratio, { db: item.db, verify }, hasFoodPhoto(item));
   if (!again) return { ...item, verify };
-  return { ...again, ai_raw: { ...item.ai_raw, label } };
+  return toPieces({ ...again, ai_raw: { ...item.ai_raw, label } });
 }
 
 /** 다시 볼 때 쓰는 추론 수준 (지금보다 한 단계 위. 이미 가장 높으면 다시 보지 않는다) */
@@ -943,13 +979,13 @@ export interface AnalysisImage {
 
 /**
  * 사진 1~2장 분석 (DB 와 무관한 순수 실행부).
- *  - 키 풀 / 스트리밍 / failover / hedging 은 generateJson 이 담당
+ *  - 키 풀 / 스트리밍 / failover / hedging 은 askFood(유료 모델 → Gemini)가 담당
  *  - 응답 JSON 이 스키마·값 범위 검증에 실패하면 다른 모델에게 1회 더 요청하고, 그래도 맞지 않으면 고칠 수 있는 만큼 고쳐 쓴다
  *  - 1장일 때의 요청은 2장 지원과 상관없이 같다 (2장 안내는 2장일 때만 붙는다)
  */
 export async function runFoodAnalysis(
   images: AnalysisImage[],
-  deps: GeminiDeps & { deadlineMs?: number; /** 음식 자료. null 이면 찾지 않는다 (기본: 설정에 따라 data/foods.json) */ foodDb?: FoodDb | null; /** 이 사용자가 값을 정확히 아는 음식 (foodMemory) */ memory?: MemoryFood[] } = {},
+  deps: FoodAiDeps & { deadlineMs?: number; /** 음식 자료. null 이면 찾지 않는다 (기본: 설정에 따라 data/foods.json) */ foodDb?: FoodDb | null; /** 이 사용자가 값을 정확히 아는 음식 (foodMemory) */ memory?: MemoryFood[] } = {},
 ): Promise<FoodAnalysisRun> {
   const { model } = config.gemini;
   const run: FoodAnalysisRun = {
@@ -982,10 +1018,10 @@ export async function runFoodAnalysis(
   const settle = async (value: FoodAnalysis, usedModel: string) => {
     // 음식 사진이면 100g당 값을 AI 의 기억 대신 식약처 자료에서 찾아 넣는다 (못 찾은 음식은 AI 추정값 그대로)
     const foodDb = deps.foodDb === undefined ? (config.gemini.foodDbLookup ? getFoodDb() : null) : deps.foodDb;
-    const known = recallFoods(value.items, memory);
+    const known = recallFoods(value.items, memory).map((item) => ({ ...item, ai_raw: { ...item.ai_raw, model: usedModel } }));
     const items = foodDb ? await fillFromFoodDb(known, foodDb, deps, deadlineAt - Date.now(), run) : known.map(fillMissingGrams);
     reapplyListTotal(items);
-    run.result = { ...value, items, model: usedModel };
+    run.result = { ...value, items: items.map(toPieces), model: usedModel };
     run.errorCode = null;
   };
 
@@ -996,7 +1032,7 @@ export async function runFoodAnalysis(
       break;
     }
     try {
-      const r = await generateJson(
+      const r = await askFood(
         {
           kind: 'analyze',
           photo: true,
@@ -1029,7 +1065,7 @@ export async function runFoodAnalysis(
         } else if (fixed.ok) v = fixed;
       }
       // 아무것도 찾지 못했다(항목 0개): 어려운 사진일 수 있다 → 시간과 하루 예산이 남아 있으면 한 번만 더 본다
-      if (v.ok && v.value.items.length === 0 && deeper && !lookedAgain && i === 0 && deadlineAt - Date.now() > 10_000 && (deps.pool ?? getKeyPool()).hasBudget(config.verify.minBudgetRatio)) {
+      if (v.ok && v.value.items.length === 0 && deeper && !lookedAgain && i === 0 && deadlineAt - Date.now() > 10_000 && foodAiHasRoom(deps)) {
         lookedAgain = true;
         spare = { value: v.value, model: r.model };
         continue;
@@ -1041,7 +1077,7 @@ export async function runFoodAnalysis(
       run.attempts += err.attempts;
       run.errorCode = err.code;
       run.keyId = err.keyId ?? run.keyId;
-      break; // 키 문제/끊김은 generateJson 안에서 이미 다른 키·다른 모델로 재시도했다
+      break; // 키 문제/끊김은 askFood 안에서 이미 다른 키·다른 모델로 재시도했다
     }
   }
   // 다시 보려다 실패했으면(시간 초과·혼잡) 미뤄 둔 답을 쓴다. 취소한 작업은 그대로 끝낸다

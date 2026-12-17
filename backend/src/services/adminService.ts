@@ -11,6 +11,7 @@ import { signAdminToken } from '../lib/tokens.js';
 import { verifyTotp } from '../lib/totp.js';
 import { closeAccount, purgeUserRecords } from './authService.js';
 import { seedUserDefaults } from './defaults.js';
+import { paidStatus } from './foodAi.js';
 import { keyFingerprint, quotaDayKey } from './geminiKeyPool.js';
 import { getLabelVerifier } from './verifyLabel.js';
 
@@ -331,7 +332,7 @@ export async function overview() {
     ['코치', config.gemini.coach.apiKeys],
     ['가계부', config.gemini.money.apiKeys],
   ];
-  const keys = pools.flatMap(([label, list]) =>
+  const geminiKeys = pools.flatMap(([label, list]) =>
     list.map((k, i) => {
       const row = keyRows.find((r) => r.key_id === keyFingerprint(k));
       return {
@@ -345,6 +346,25 @@ export async function overview() {
       };
     }),
   );
+
+  // 음식 분석의 유료 모델: 같은 표에 지문으로 기록된다. 크레딧이 없거나 키가 잘못돼 건너뛰는 중이면 그 이유를 함께 보여 준다
+  const PAID_NAME = { openai: '음식 ChatGPT', anthropic: '음식 Claude' } as const;
+  const PAID_NOTE: Record<string, string> = { credit: '크레딧 없음', invalid_key: '키 오류', no_model: '모델 없음', rate_limited: '잠시 쉼' };
+  const keys = [
+    ...paidStatus().map((p) => {
+      const row = keyRows.find((r) => r.key_id === p.keyId);
+      return {
+        name: `${PAID_NAME[p.provider]} (${p.model})`,
+        requests: row?.requests ?? 0,
+        successes: row?.successes ?? 0,
+        rate_limited: row?.rate_limited ?? 0,
+        failures: row?.failures ?? 0,
+        exhausted: false,
+        note: p.blocked ? (PAID_NOTE[p.blocked] ?? null) : null,
+      };
+    }),
+    ...geminiKeys,
+  ];
 
   const days: Array<{ date: string; requests: number }> = [];
   for (let d = weekAgo; d <= today; d = addDays(d, 1)) days.push(daily.find((x) => x.date === d) ?? { date: d, requests: 0 });

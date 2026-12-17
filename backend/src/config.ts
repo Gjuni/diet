@@ -261,6 +261,26 @@ export const config = {
       dailyLimit: int('MONEY_SCAN_DAILY_LIMIT', 30),
     },
   },
+  /**
+   * 음식 분석(이름·열량·탄단지)에만 쓰는 유료 모델 (services/foodAi.ts). 가계부와 코치는 쓰지 않는다.
+   * 앞에서부터 묻고, 크레딧을 다 쓰거나 실패하면 위의 Gemini(사진 전용 모델 → 기본 모델)로 이어진다. 키를 비우면 그 회사를 건너뛴다.
+   */
+  foodAi: {
+    openai: {
+      apiKey: str('FOOD_OPENAI_API_KEY').trim(),
+      model: str('FOOD_OPENAI_MODEL', 'gpt-6-sol'),
+      effort: str('FOOD_OPENAI_EFFORT', 'medium'),
+      apiBase: str('OPENAI_API_BASE', 'https://api.openai.com/v1'),
+    },
+    anthropic: {
+      apiKey: str('FOOD_ANTHROPIC_API_KEY').trim(),
+      model: str('FOOD_ANTHROPIC_MODEL', 'claude-sonnet-5-5'),
+      effort: str('FOOD_ANTHROPIC_EFFORT', 'medium'),
+      apiBase: str('ANTHROPIC_API_BASE', 'https://api.anthropic.com/v1'),
+    },
+    /** 앞의 AI 가 이만큼 답이 없으면 다음 AI 에게도 묻고 먼저 온 답을 쓴다. 0 = 실패했을 때만 넘어간다 */
+    hedgeAfterMs: int('FOOD_AI_HEDGE_AFTER_MS', 15_000),
+  },
   analyzeDailyLimit: int('ANALYZE_DAILY_LIMIT', 50),
   /**
    * 사진 1장의 최대 크기. 앱이 올리기 전에 줄이므로 보통 300~600KB 다.

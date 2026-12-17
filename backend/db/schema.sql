@@ -337,8 +337,10 @@ ALTER TABLE meals ADD CONSTRAINT meals_coach_level CHECK (coach_level IS NULL OR
 -- meal_items: 음식 1개. 100g당 매크로 + 섭취 g 저장, 실제 섭취량은 GENERATED 컬럼.
 --   먹은 양의 단위(amount_unit)는 둘이다.
 --     g       : grams × 100g당 값 (음식 사진, g 이 적힌 영양성분표, 직접 입력)
---     serving : servings × 제공량 1개의 값 (g 이 적혀 있지 않은 영양성분표·키오스크·앱 화면. "1회 제공량 × 1", "1개 × 2")
---               표에 적힌 숫자를 그대로 담는다. grams 는 비운다 — g 을 지어내지 않는다.
+--     serving : servings × 제공량 1개의 값
+--               ① 개수로 세는 음식 (햄버거 1개, 피자 3조각): serving_name = "1개", "1조각" …
+--               ② g 이 적혀 있지 않은 영양성분표·키오스크·앱 화면 ("1회 제공량 × 1"): 표에 적힌 숫자를 그대로 담는다
+--               grams 는 비운다.
 --   섭취 매크로 = round(g / 100 × 100g당 값, 1)
 --   kcal        = 탄수화물 g × 4 + 단백질 g × 4 + 지방 g × 9 (반올림된 매크로 기준)
 --   grams 가 NULL 이면 섭취량/kcal 도 NULL → 일일 합계(SUM)에서 자동 제외.

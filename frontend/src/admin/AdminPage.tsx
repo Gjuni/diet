@@ -37,7 +37,7 @@ interface Overview {
     limits_per_user: { analyze: number; coach_target: number; coach_meal: number; coach_workout: number; money_scan: number };
     by_kind_today: Array<{ kind: string; label: string; requests: number; failed: number; tokens_in: number; tokens_out: number; avg_latency_ms: number | null }>;
     last_7_days: Array<{ date: string; requests: number }>;
-    keys: Array<{ name: string; requests: number; successes: number; rate_limited: number; failures: number; exhausted: boolean }>;
+    keys: Array<{ name: string; requests: number; successes: number; rate_limited: number; failures: number; exhausted: boolean; note?: string | null }>;
     recent_failures: Array<{ at: string; label: string; error_code: string | null }>;
     top_users_today: Array<{ email: string; requests: number }>;
     /** 영양성분 검증: 지금 방식과 검증 모델, 오늘 부른 횟수, 오늘 표 사진이 어떻게 확정됐는지 (모델과 대조 / 서버 검산만) */
@@ -375,7 +375,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
               key={k.name}
               label={
                 <>
-                  {k.name} {k.exhausted && <span className="tag tag--warn">오늘 한도 소진</span>}
+                  {k.name} {k.note ? <span className="tag tag--warn">{k.note}</span> : k.exhausted && <span className="tag tag--warn">오늘 한도 소진</span>}
                 </>
               }
               value={`${n0(k.requests)}회 · 성공 ${n0(k.successes)}${k.rate_limited > 0 ? ` · 한도 거절 ${n0(k.rate_limited)}` : ''}${k.failures > 0 ? ` · 실패 ${n0(k.failures)}` : ''}`}

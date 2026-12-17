@@ -244,8 +244,8 @@ export interface AnalyzedItem {
   estimated_grams: number | null;
   grams_confidence: Confidence;
   per_100g: Per100g;
-  /** 제공량 단위일 때: 제공량의 이름, 먹은 개수(기본 1), 제공량 1개의 값 */
-  serving: { name: string; count: number; per: PerServing } | null;
+  /** 제공량 단위일 때: 제공량의 이름("1회 제공량", "1조각"), 먹은 개수(기본 1), 제공량 1개의 값. grams = 사진에서 본 1개의 무게 */
+  serving: { name: string; count: number; per: PerServing; grams?: number } | null;
   macros_estimated: boolean;
   note: string | null;
   /** 영양성분의 숫자를 읽은 항목 (false 면 음식 사진을 보고 추정한 값) */

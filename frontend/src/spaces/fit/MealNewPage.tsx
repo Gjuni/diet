@@ -461,7 +461,7 @@ export function MealNewPage() {
                   바로 보기
                 </Button>
               )}
-              <p className="small sub">사진은 분석하려고 외부 AI(Google, NVIDIA)에 보내고, 서버에는 저장하지 않아요.</p>
+              <p className="small sub">사진은 분석하려고 외부 AI(OpenAI, Anthropic, Google, NVIDIA)에 보내고, 서버에는 저장하지 않아요.</p>
             </div>
           ) : (
             <div className="stack">
