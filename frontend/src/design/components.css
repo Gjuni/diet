@@ -1037,6 +1037,26 @@ select.input {
   gap: var(--space-2);
 }
 
+/*
+ * 제목 위의 공백은 다른 칸(.card__head)과 같다: 칸의 위쪽 끝에서 제목 글자까지 24px.
+ * 한 줄뿐인 제목은 오른쪽 버튼(44px)의 가운데에 놓여 아래로 내려가므로, 제목 줄을 그만큼 올린다 (버튼도 제목과 나란히 올라간다).
+ */
+.chart__title {
+  padding-top: 1.5px;
+}
+
+.chart__head:not(.chart__head--solo) .chart__title {
+  margin-bottom: -1.5px;
+}
+
+.chart__head--solo {
+  margin-top: -8.5px;
+}
+
+.chart__head--solo .chart__title {
+  padding-top: 0;
+}
+
 /* 기간 바: 제목 글자와 범례 글자의 한가운데. 제목 줄은 오른쪽 버튼(44px) 때문에 글자 아래가 비어 있어 그만큼 올린다 (나머지 자리는 그대로다) */
 .chart__controls {
   position: relative;

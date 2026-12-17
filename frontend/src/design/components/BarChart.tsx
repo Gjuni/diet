@@ -35,6 +35,7 @@ export function BarChart({
   format,
   tickFormat = format,
   refLine,
+  height = 184,
   ariaLabel,
 }: {
   groups: BarGroup[];
@@ -43,12 +44,13 @@ export function BarChart({
   tickFormat?: (v: number) => string;
   /** 목표선 */
   refLine?: { value: number; label: string } | null;
+  /** 그림의 높이 (px) */
+  height?: number;
   ariaLabel: string;
 }) {
   const { ref, width } = useWidth<HTMLDivElement>();
   const maxVal = Math.max(0, ...groups.flatMap((g) => g.values), refLine?.value ?? 0);
   const scale = niceTicks(0, maxVal || 1);
-  const height = 184;
   const M = { top: 22, right: 6, bottom: 22, left: gutterFor(scale.ticks.map(tickFormat)) };
   const plotW = Math.max(10, width - M.left - M.right);
   const plotH = height - M.top - M.bottom;

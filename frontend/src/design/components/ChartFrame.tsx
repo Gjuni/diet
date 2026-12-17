@@ -39,8 +39,8 @@ export function ChartFrame({
   const titleId = useId();
   return (
     <section className="chart" aria-labelledby={titleId}>
-      <div className="split">
-        <div>
+      <div className={`split chart__head${summary ? '' : ' chart__head--solo'}`}>
+        <div className="chart__title">
           <h2 id={titleId}>{title}</h2>
           {summary && <p className="small sub">{summary}</p>}
         </div>

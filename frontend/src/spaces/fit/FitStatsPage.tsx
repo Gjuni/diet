@@ -27,6 +27,9 @@ const WORKOUT_RANGES: Array<{ value: StatRange; label: string }> = [
   { value: '1y', label: '1년' },
 ];
 
+/** 제목이 한 줄뿐인 칸의 그래프: 제목 위에서 아낀 만큼 위로 크다 (칸의 높이는 같다) */
+const CHART_TALL = 192;
+
 const kg = (v: number) => `${n1(v)}kg`;
 
 /** 체중·칼로리·운동 통계와 주간 칼로리 조정 내역 */
@@ -73,6 +76,7 @@ function WeightSection() {
               오늘은 굵게 적고, 오늘 오른쪽의 빈 날에 마지막 체중을 적는다 (점을 잇는 선과 겹치지 않는다).
             */}
             <LineChart
+              height={CHART_TALL}
               ariaLabel={w.latest_weight_kg === null ? '체중 기록이 없습니다' : `체중 변화. 최근 체중 ${kg(w.latest_weight_kg)}`}
               labels={axis.dates.map((d) => formatDateKo(d))}
               tickLabels={axis.dates.map((d) => formatDateShort(d))}
@@ -149,7 +153,7 @@ function MacroSection() {
     : [];
   return (
     <Card aria-labelledby="macro-title">
-      <div>
+      <div style={{ paddingTop: 3.5 }}>
         <h2 id="macro-title">이번 주 탄단지 비율</h2>
         <p className="small sub">월요일부터 일요일까지</p>
       </div>

@@ -82,6 +82,7 @@ export function MoneyStatsPage() {
                   }}
                 >
                   <BarChart
+                    height={192} // 제목이 한 줄뿐이라 제목 위에서 아낀 만큼 위로 크다
                     ariaLabel={`구간별 수입과 지출. 수입 합계 ${fmtKRW(s.totals.income)}, 지출 합계 ${fmtKRW(s.totals.expense)}`}
                     groups={s.series.map((p) => ({ label: shortLabel(p, s.bucket), title: longLabel(p, s.bucket), values: [p.income, p.expense] }))}
                     series={[

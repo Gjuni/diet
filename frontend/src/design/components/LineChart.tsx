@@ -39,6 +39,7 @@ export function LineChart({
   includeZero = false,
   endLabel = 'auto',
   ticks,
+  height = 184,
   ariaLabel,
 }: {
   /** 칸마다의 이름 (툴팁·표에 쓰는 긴 이름) */
@@ -58,6 +59,8 @@ export function LineChart({
   endLabel?: 'beside' | 'auto';
   /** 가로축에 이름을 적을 칸. 없으면 폭에 맞춰 일정한 간격으로 고른다 */
   ticks?: LineTick[];
+  /** 그림의 높이 (px) */
+  height?: number;
   ariaLabel: string;
 }) {
   const { ref, width } = useWidth<HTMLDivElement>();
@@ -84,7 +87,6 @@ export function LineChart({
   // 세로축 눈금은 그림 왼쪽의 자기 자리에 둔다 (선·점과 겹치지 않게).
   // 오른쪽 여백: 마지막 칸의 이름을 칸 한가운데에 적어도 잘리지 않을 만큼
   const lastTickHalf = Math.ceil(tickWidth(tickLabels[n - 1] ?? '') / 2);
-  const height = 184;
   const M = { top: 22, right: Math.max(14, lastTickHalf + 2), bottom: 24, left: Math.max(gutterFor(scale.ticks.map(tickFormat)), Math.ceil(tickWidth(tickLabels[0] ?? '') / 2) + 2) };
   const plotW = Math.max(10, width - M.left - M.right);
   const plotH = height - M.top - M.bottom;
