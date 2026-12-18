@@ -3,6 +3,7 @@ import { api, refreshSession, setAccessToken, setAuthLostHandler } from '../api/
 import { prefetch } from '../api/hooks';
 import { paths } from '../api/paths';
 import type { LoginResponse, MeResponse, SessionResponse, SignupResponse } from '../api/types';
+import { discardMealSession } from '../spaces/fit/mealSession';
 
 type Status = 'loading' | 'anon' | 'authed';
 
@@ -31,6 +32,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [passwordChangeToken, setPasswordChangeToken] = useState<string | null>(null);
 
   const clearSession = useCallback(() => {
+    discardMealSession(); // 적던 식사 기록을 이 기기에 남기지 않는다
     setAccessToken(null);
     setMe(null);
     setStatus('anon');

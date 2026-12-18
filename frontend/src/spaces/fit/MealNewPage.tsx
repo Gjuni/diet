@@ -1,30 +1,26 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, ApiError, errorMessage } from '../../api/client';
+import { api, errorMessage } from '../../api/client';
 import { useApi } from '../../api/hooks';
 import { paths } from '../../api/paths';
-import type { AnalysisJob, DayResponse, MealItem, MealSlot } from '../../api/types';
+import type { DayResponse, MealItem, MealSlot } from '../../api/types';
+import { useAuth } from '../../auth/AuthContext';
 import { Button, Card, EmptyState, ErrorNotice, Field, IconButton, IconCamera, IconChevronLeft, IconEdit, IconImage, IconPlus, Loading, useToast } from '../../design';
 import { SLOT_LABEL, SLOTS } from '../../lib/constants';
 import { formatDateLong, isValidDate, isValidTime, kstIso, mealSlotForHour } from '../../lib/date';
-import { cropFile, resizeFile } from '../../lib/image';
-import { patient } from '../../lib/patient';
 import { useServerTime } from '../../time/ServerTime';
 import { useFit } from './FitLayout';
 import { InAppCamera } from './InAppCamera';
 import { IntakeCard } from './IntakeCard';
 import { FoodCard } from './FoodCard';
-import { draftFromAnalysis, draftToPayload, draftTotals, emptyDraft, evaluateDraft, type DraftItem } from './ItemEditor';
+import { draftToPayload, draftTotals, emptyDraft, evaluateDraft, type DraftItem } from './ItemEditor';
 import { EditItemSheet, MealCard, MealTotal } from './MealCard';
+import { editMealSession, endMealSession, getMealSession, restoreMealSession, retryMealAnalysis, skipMealWait, startManualMeal, startMealAnalysis, subscribeMealSession, type MealEntry } from './mealSession';
 
 type Stage = 'choose' | 'camera' | 'analyzing' | 'review';
-const FINAL = new Set(['succeeded', 'failed', 'canceled', 'expired']);
-/** 이보다 작은 JPEG 는 그대로 보낸다. 그 밖에는 올리기 전에 줄여서 업로드 시간을 아낀다. */
-const SEND_AS_IS_BYTES = 400_000;
 /** 앨범에서 한 번에 고를 수 있는 사진 수 (음식 사진 + 영양성분처럼 같은 끼니의 사진). 촬영은 1장 */
 const MAX_PHOTOS = 2;
-/** 이만큼 지나도 끝나지 않으면 "조금 더 걸리고 있어요"로 바꾼다 */
-const SLOW_AFTER_MS = 12_000;
+const NO_DRAFTS: DraftItem[] = [];
 
 /** 앱 안 카메라(getUserMedia)는 HTTPS(또는 localhost)에서만 쓸 수 있다 */
 const inAppCameraSupported = () => window.isSecureContext && !!navigator.mediaDevices?.getUserMedia;
@@ -33,9 +29,10 @@ const inAppCameraSupported = () => window.isSecureContext && !!navigator.mediaDe
  * 식단: 그날 먹은 것(섭취 합계)을 먼저 보여 주고, 바로 아래에서 사진 찍기 / 앨범 / 직접 입력으로 기록한다.
  *  기록 흐름: (사진이면) 서버 분석 작업 → 결과 확인·수정 → 저장. 음식 사진과 영양성분표 사진을 모두 읽는다.
  *  - 확인 화면: 음식마다 번호가 붙은 카드 하나. 접힌 카드는 이름·먹은 양·kcal 만 보이고, 누르면 그 음식만 펼쳐서 고친다.
- *  - 사진은 메모리에서만 다루고 기기에 저장하지 않는다. 분석이 끝나면(늦어도 저장하거나 화면을 떠날 때) 참조를 버린다.
+ *  - 적고 있는 기록(분석 중인 사진, 확인·수정 중인 음식)은 화면 밖(mealSession)에 둔다: 다른 탭에 다녀와도 분석이 이어지고 적던 것이 그대로 있다.
+ *    버리는 것은 "돌아가기"나 "취소"를 눌렀을 때, 저장했을 때뿐이다.
+ *  - 사진은 메모리에서만 다루고 기기에 저장하지 않는다. 분석이 끝나면 참조를 버린다.
  *  - 읽은 숫자가 갈리면 서버가 표의 위치를 알려 준다 → 원본에서 그 영역만 잘라 한 번 더 올린다 (사용자는 아무것도 하지 않는다).
- *  - 분석 중에 떠나면 서버에 취소를 보내 임시 이미지를 즉시 파기하게 한다.
  */
 export function MealNewPage() {
   const { today, nowKst } = useServerTime();
@@ -51,89 +48,49 @@ export function MealNewPage() {
   const day = useApi<DayResponse>(paths.day(date), [revision]);
   const [editing, setEditing] = useState<MealItem | null>(null);
 
-  const [stage, setStage] = useState<Stage>('choose');
-  const [previewUrls, setPreviewUrls] = useState<string[]>([]);
-  /** 읽은 숫자를 다시 확인하는 단계인지 (표 영역을 잘라 다시 올리는 중) */
-  const [verifying, setVerifying] = useState(false);
-  /** 분석이 오래 걸리는 중인지 (AI 서버가 붐비면 서버가 다시 시도하며 기다린다) */
-  const [slow, setSlow] = useState(false);
-  const [job, setJob] = useState<AnalysisJob | null>(null);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  // 적고 있는 기록: 이 사용자가 이 날짜에 적던 것이 있으면 이어서 보여 준다 (다른 날짜의 화면에서는 보이지 않는다)
+  const { me } = useAuth();
+  const userId = me?.user.id ?? '';
+  useState(() => (userId ? restoreMealSession(userId) : undefined));
+  const held = useSyncExternalStore(subscribeMealSession, getMealSession);
+  const session = held && held.userId === userId && held.date === date ? held : null;
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const stage: Stage = cameraOpen ? 'camera' : (session?.stage ?? 'choose');
+  const { previewUrls = [], verifying = false, slow = false, job = null, error: analysisError = null, drafts = NO_DRAFTS, openKey = null, source = 'manual' } = session ?? {};
+  const time = session?.time ?? '12:00';
+  const slot: MealSlot = session?.slot ?? 'lunch';
   const [cameraFailed, setCameraFailed] = useState(false);
-  const [drafts, setDrafts] = useState<DraftItem[]>([]);
-  /** 펼쳐 놓은 음식 (한 번에 하나만). null 이면 모두 접혀 있다 */
-  const [openKey, setOpenKey] = useState<string | null>(null);
-  const [source, setSource] = useState<'ai' | 'manual'>('manual');
-  const [time, setTime] = useState(() => (date === today ? nowKst().time : '12:00'));
-  const [slot, setSlot] = useState<MealSlot>(() => mealSlotForHour(date === today ? nowKst().hour : 12));
-  const [slotTouched, setSlotTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [tried, setTried] = useState(false);
 
-  /** 서버에 보낸(줄인) 사진: "다시 분석"에 쓴다 */
-  const imagesRef = useRef<Blob[]>([]);
-  /** 고르거나 찍은 원본: 표 영역을 잘라 다시 올릴 때만 쓴다 */
-  const originalsRef = useRef<Blob[]>([]);
-  const jobIdRef = useRef<string | null>(null);
-  const pollAbort = useRef<AbortController | null>(null);
   const albumInput = useRef<HTMLInputElement>(null);
   const nativeCamInput = useRef<HTMLInputElement>(null);
 
-  // 정리: 진행 중 분석 취소(서버 임시 이미지 즉시 파기), 이미지 참조 제거
-  useEffect(() => {
-    return () => {
-      pollAbort.current?.abort();
-      const id = jobIdRef.current;
-      if (id) void api(`/meals/analyze/${id}`, { method: 'DELETE' }).catch(() => undefined);
-      imagesRef.current = [];
-      originalsRef.current = [];
-    };
-  }, []);
-  useEffect(() => {
-    return () => {
-      for (const url of previewUrls) URL.revokeObjectURL(url);
-    };
-  }, [previewUrls]);
-
-  /** 사진을 놓는다: 메모리의 사진과 미리보기 주소를 모두 버린다 */
-  const dropImages = useCallback(() => {
-    imagesRef.current = [];
-    originalsRef.current = [];
-    setPreviewUrls([]);
-  }, []);
+  const setDrafts = (change: (prev: DraftItem[]) => DraftItem[]) => editMealSession((s) => ({ drafts: change(s.drafts) }));
+  const setOpenKey = (change: string | null | ((prev: string | null) => string | null)) => editMealSession((s) => ({ openKey: typeof change === 'function' ? change(s.openKey) : change }));
 
   const onTimeChange = (v: string) => {
-    setTime(v);
-    if (!slotTouched && isValidTime(v)) setSlot(mealSlotForHour(Number(v.slice(0, 2))));
+    editMealSession((s) => ({ time: v, ...(!s.slotTouched && isValidTime(v) ? { slot: mealSlotForHour(Number(v.slice(0, 2))) } : {}) }));
   };
 
-  /** 새 기록을 시작할 때: 먹은 시각과 끼니를 지금 기준으로 다시 맞춘다 */
-  const resetEntry = () => {
+  /** 새 기록을 시작할 때: 먹은 시각과 끼니를 지금 기준으로 맞춘다 */
+  const newEntry = (): MealEntry => {
     const now = date === today ? nowKst() : null;
-    setTime(now ? now.time : '12:00');
-    setSlot(mealSlotForHour(now ? now.hour : 12));
-    setSlotTouched(false);
     setTried(false);
     setSaveError(null);
-    setAnalysisError(null);
-    setJob(null);
+    return { userId, date, time: now ? now.time : '12:00', slot: mealSlotForHour(now ? now.hour : 12) };
   };
 
+  /** 적던 것을 버리고 식단 화면으로 돌아간다 (분석 중이었으면 취소한다) */
   const backToChoose = () => {
-    dropImages();
-    setDrafts([]);
-    setOpenKey(null);
-    setStage('choose');
+    setCameraOpen(false);
+    endMealSession();
   };
 
   const startManual = () => {
-    const first = emptyDraft();
-    resetEntry();
-    setSource('manual');
-    setDrafts([first]);
-    setOpenKey(first.key);
-    setStage('review');
+    setCameraOpen(false);
+    startManualMeal(newEntry());
   };
 
   /**
@@ -183,94 +140,14 @@ export function MealNewPage() {
   const nativeCameraOnly = cameraFailed || !inAppCameraSupported();
   const openCamera = () => {
     if (nativeCameraOnly) return nativeCamInput.current?.click();
-    resetEntry();
-    setStage('camera');
+    setCameraOpen(true);
   };
 
-  /** 사진 1~2장을 한 번의 분석으로 보낸다 (2장이어도 하루 한도는 1회) */
-  const runAnalysis = useCallback(
-    async (blobs: Blob[]) => {
-      setAnalysisError(null);
-      setJob(null);
-      setVerifying(false);
-      setSlow(false);
-      setStage('analyzing');
-      const ctrl = new AbortController();
-      pollAbort.current = ctrl;
-      const slowTimer = setTimeout(() => setSlow(true), SLOW_AFTER_MS);
-      // 연결이 잠깐 끊기거나 서버가 붐비는 것은 화면에 내보내지 않고 이어서 다시 묻는다 (같은 사진을 다시 보내도 같은 작업이 온다)
-      const ask = (path: string, opts: { method?: string; form?: FormData } = {}) =>
-        patient(() => api<{ job: AnalysisJob }>(path, { ...opts, signal: ctrl.signal }), { signal: ctrl.signal });
-      try {
-        const form = new FormData();
-        blobs.forEach((blob, i) => form.append('images', blob, `meal-${i + 1}.jpg`));
-        // wait: 분석이 그 안에 끝나면 결과가 이 응답에 바로 담겨 온다 (상태 조회 왕복을 줄인다)
-        let { job: j } = await ask('/meals/analyze?wait=10', { method: 'POST', form });
-        jobIdRef.current = j.id;
-        setJob(j);
-        while (!FINAL.has(j.status)) {
-          if (j.status === 'needs_closeup') {
-            // 읽은 숫자가 갈렸다: 서버가 알려 준 표 영역만 원본에서 잘라 올린다. 자르지 못하면 사진 없이 → 서버가 그때까지의 값으로 끝낸다
-            setVerifying(true);
-            const closeup = new FormData();
-            const original = originalsRef.current[j.closeup?.image ?? 0];
-            if (original && j.closeup) {
-              const cropped = await cropFile(original, j.closeup.bbox).catch(() => null);
-              if (cropped) closeup.append('image', cropped, 'label.jpg');
-            }
-            const id = j.id;
-            // 이미 받은 뒤에 응답만 끊겼으면 409 가 온다 → 상태를 물으면 이어진다
-            ({ job: j } = await ask(`/meals/analyze/${id}/closeup`, { method: 'POST', form: closeup }).catch((err: unknown) => {
-              if (err instanceof ApiError && err.code === 'CLOSEUP_NOT_EXPECTED') return ask(`/meals/analyze/${id}?wait=10`);
-              throw err;
-            }));
-          } else {
-            ({ job: j } = await ask(`/meals/analyze/${j.id}?wait=10`));
-          }
-          setJob(j);
-        }
-        jobIdRef.current = null; // 끝난 작업은 취소할 필요 없음
-        if (j.status === 'succeeded' && j.result) {
-          if (!j.result.is_food || j.result.items.length === 0) {
-            setAnalysisError('사진에서 음식이나 영양성분표를 찾지 못했어요. 다른 사진을 쓰거나 직접 입력해 주세요.');
-            return;
-          }
-          setSource('ai');
-          const found = j.result.items.map(draftFromAnalysis);
-          const [only, ...others] = found;
-          setDrafts(found);
-          // 음식이 하나면 바로 고칠 수 있게 펼쳐 두고, 여럿이면 접어서 무엇이 잡혔는지부터 보여 준다
-          setOpenKey(only && others.length === 0 ? only.key : null);
-          dropImages(); // 분석과 확인이 끝난 사진은 더 이상 들고 있지 않는다
-          setStage('review');
-        } else {
-          setAnalysisError(j.error?.message ?? '사진을 분석하지 못했어요. 직접 입력해 주세요.');
-        }
-      } catch (err) {
-        if ((err as Error).name === 'AbortError') return;
-        setAnalysisError(errorMessage(err));
-      } finally {
-        clearTimeout(slowTimer);
-      }
-    },
-    [dropImages],
-  );
-
-  const acceptImages = useCallback(
-    async (raws: Blob[]) => {
-      try {
-        const sent = await Promise.all(raws.map((raw) => (raw.type === 'image/jpeg' && raw.size < SEND_AS_IS_BYTES ? raw : resizeFile(raw))));
-        imagesRef.current = sent;
-        originalsRef.current = raws;
-        setPreviewUrls(sent.map((blob) => URL.createObjectURL(blob)));
-        await runAnalysis(sent);
-      } catch {
-        setAnalysisError('사진을 읽지 못했어요. 다른 사진을 골라 주세요.');
-        setStage('analyzing');
-      }
-    },
-    [runAnalysis],
-  );
+  /** 사진 1~2장을 한 번의 분석으로 보낸다. 분석은 이 화면을 떠나도 이어진다 */
+  const acceptImages = (raws: Blob[]) => {
+    setCameraOpen(false);
+    void startMealAnalysis(newEntry(), raws);
+  };
 
   /** 앨범에서는 2장까지, 카메라는 1장 */
   const onFileChosen = (ev: ChangeEvent<HTMLInputElement>) => {
@@ -278,32 +155,14 @@ export function MealNewPage() {
     ev.target.value = ''; // 같은 파일 다시 선택 가능 + 참조 해제
     if (files.length === 0) return;
     if (files.length > MAX_PHOTOS) toast(`사진은 ${MAX_PHOTOS}장까지 올릴 수 있어요`);
-    resetEntry();
-    void acceptImages(files.slice(0, MAX_PHOTOS));
+    acceptImages(files.slice(0, MAX_PHOTOS));
   };
 
   const onCameraFallback = useCallback(() => setCameraFailed(true), []);
-  const onCaptured = useCallback(
-    (jpeg: Blob) => {
-      void acceptImages([jpeg]);
-    },
-    [acceptImages],
-  );
-
-  const cancelAnalysis = async () => {
-    pollAbort.current?.abort();
-    const id = jobIdRef.current;
-    jobIdRef.current = null;
-    if (id) await api(`/meals/analyze/${id}`, { method: 'DELETE' }).catch(() => undefined);
-    backToChoose();
-  };
-
-  /** 먼저 나온 결과를 바로 본다 (기다리던 요청이 곧 그 결과로 끝난다) */
-  const skipWait = () => {
-    if (!job) return;
-    setJob({ ...job, skippable: false });
-    void api(`/meals/analyze/${job.id}/skip`, { method: 'POST' }).catch(() => undefined);
-  };
+  // 카메라 화면이 다시 켜지지 않게 같은 함수를 넘긴다 (안에서는 늘 지금의 acceptImages 를 부른다)
+  const accept = useRef(acceptImages);
+  accept.current = acceptImages;
+  const onCaptured = useCallback((jpeg: Blob) => accept.current([jpeg]), []);
 
   const save = async () => {
     setTried(true);
@@ -322,15 +181,15 @@ export function MealNewPage() {
           eaten_at: kstIso(date, time),
           meal_slot: slot,
           source,
-          analysis_job_id: source === 'ai' ? job?.id : undefined,
+          analysis_job_id: source === 'ai' ? (session?.jobId ?? undefined) : undefined,
           items: drafts.map((d) => draftToPayload(d, source)),
         },
       });
       changed();
       // 같은 시각의 식사가 이미 있으면 새 칸을 만들지 않고 그 칸에 붙는다
       toast(res.merged ? '같은 시각의 식사에 합쳐 저장했어요' : '식사를 저장했어요');
+      backToChoose(); // 저장한 기록은 닫는다. 방금 저장한 것이 섭취 합계와 목록에 바로 보인다
       if (fromDayPage) navigate(`/fit/day/${date}`, { replace: true });
-      else backToChoose(); // 방금 저장한 것이 섭취 합계와 목록에 바로 보인다
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : errorMessage(err));
     } finally {
@@ -345,7 +204,7 @@ export function MealNewPage() {
       {/* 사진을 찍거나 먹은 것을 고치는 중에는 옆으로 밀어도 탭이 넘어가지 않는다 (입력하던 것이 사라지지 않게) */}
       <div className="page__head" data-swipe-lock={stage === 'choose' ? undefined : 'true'}>
         {stage !== 'choose' ? (
-          <IconButton label="식단으로 돌아가기" onClick={() => (stage === 'analyzing' ? void cancelAnalysis() : backToChoose())}>
+          <IconButton label="식단으로 돌아가기" onClick={backToChoose}>
             <IconChevronLeft />
           </IconButton>
         ) : fromDayPage ? (
@@ -452,12 +311,12 @@ export function MealNewPage() {
                             : '사진을 분석하는 중'}
                   </strong>
                 </div>
-                <Button size="sm" onClick={cancelAnalysis}>
+                <Button size="sm" onClick={backToChoose}>
                   취소
                 </Button>
               </div>
               {job?.skippable && (
-                <Button variant="primary" block onClick={skipWait}>
+                <Button variant="primary" block onClick={skipMealWait}>
                   바로 보기
                 </Button>
               )}
@@ -469,7 +328,7 @@ export function MealNewPage() {
                 {analysisError}
               </p>
               <div className="grid-2">
-                <Button onClick={() => (imagesRef.current.length > 0 ? void runAnalysis(imagesRef.current) : backToChoose())}>다시 분석</Button>
+                <Button onClick={retryMealAnalysis}>다시 분석</Button>
                 <Button variant="primary" onClick={startManual}>
                   직접 입력
                 </Button>
@@ -490,10 +349,7 @@ export function MealNewPage() {
                 className="input slot-select"
                 data-slot={slot}
                 value={slot}
-                onChange={(e) => {
-                  setSlot(e.target.value as MealSlot);
-                  setSlotTouched(true);
-                }}
+                onChange={(e) => editMealSession({ slot: e.target.value as MealSlot, slotTouched: true })}
               >
                 {SLOTS.map((s) => (
                   <option key={s} value={s}>
