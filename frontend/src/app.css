@@ -970,6 +970,19 @@
   color: var(--color-text);
 }
 
+/* 이름을 고쳤을 때: 그 이름으로 영양값 찾기 */
+.namefind {
+  display: grid;
+  gap: var(--space-1);
+}
+.namefind .labelpick__all {
+  width: 100%;
+}
+/* 이름 칸에 붙여 보인다 (편집 칸 사이의 간격만큼 당긴다) */
+.namefind__hint {
+  margin-top: calc(var(--space-2) * -1);
+}
+
 .per100 {
   display: flex;
   flex-wrap: wrap;

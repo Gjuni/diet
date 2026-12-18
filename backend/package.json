@@ -22,7 +22,9 @@
     "admin:hash:prod": "node dist/scripts/adminHash.js",
     "admin:totp": "tsx src/scripts/adminTotp.ts",
     "admin:totp:prod": "node dist/scripts/adminTotp.js",
-    "eval": "tsx src/scripts/eval.ts"
+    "eval": "tsx src/scripts/eval.ts",
+    "food:sync": "tsx src/scripts/syncFoodData.ts",
+    "food:sync:prod": "node dist/scripts/syncFoodData.js"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",

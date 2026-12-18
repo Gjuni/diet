@@ -4,7 +4,7 @@
 #
 #   cd ~/diet && git pull --ff-only origin main && bash deploy/update.sh
 #
-# 하는 일: DB 백업(파일 하나를 매번 교체) → 백엔드 빌드 · DB 구조 반영 · 재시작 → 화면 빌드 · 복사 → Nginx 설정 → 확인
+# 하는 일: DB 백업(파일 하나를 매번 교체) → 백엔드 빌드 · DB 구조 반영 · 음식 자료 받기 · 재시작 → 화면 빌드 · 복사 → Nginx 설정 → 확인
 # 실패하면 그 자리에서 멈춘다. 여러 번 실행해도 된다.
 #
 # 긴 명령을 터미널에 붙여 넣는 대신 이 파일을 실행한다: 붙여 넣은 글이 중간에 잘리거나,
@@ -50,7 +50,15 @@ npm run build
 step "3. DB 구조 반영"
 npm run db:init:prod
 
-step "4. 백엔드 재시작"
+step "4. 음식 자료 받기 (식약처 API)"
+# 받아 둔 자료가 없거나 일주일이 지났을 때만 받는다 (1~7분). 받아 두면 서버가 다시 켜지자마자 그 자료를 쓴다.
+# 쓸 자료가 하나도 없으면 여기서 멈춘다: 그대로 켜면 음식의 값이 모두 AI 추정으로 나온다.
+if ! npm run --silent food:sync:prod -- --if-stale; then
+  echo "음식 자료를 받지 못했습니다. backend/.env 에 MFDS_FOOD_API_KEY 가 있는지 확인하고 다시 실행하세요. 멈춥니다."
+  exit 1
+fi
+
+step "5. 백엔드 재시작"
 pm2 restart "$APP" --update-env
 echo "백엔드가 뜨기를 기다립니다 (최대 1분)"
 UP=0
@@ -68,7 +76,7 @@ if [ "$UP" != 1 ]; then
 fi
 echo "백엔드 정상"
 
-step "5. 화면(프론트) 빌드와 복사"
+step "6. 화면(프론트) 빌드와 복사"
 cd "$ROOT/frontend"
 npm ci
 npm run build
@@ -76,7 +84,7 @@ sudo mkdir -p "$WEB"
 sudo rm -rf "${WEB:?}"/*
 sudo cp -r dist/. "$WEB"/
 
-step "6. Nginx 설정"
+step "7. Nginx 설정"
 # 지금 쓰는 설정 파일(정적 파일 위치가 적힌 파일)을 찾아 저장소의 HTTP 용 설정으로 바꾼다.
 # 새 설정이 검사를 통과하지 못하면 이전 설정으로 되돌린다 (사이트는 그대로 동작한다).
 sudo mkdir -p /etc/nginx/snippets
@@ -103,7 +111,7 @@ else
   echo "Nginx 설정 파일을 찾지 못해 건너뜁니다"
 fi
 
-step "7. 확인"
+step "8. 확인"
 echo "화면 HTTP $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/)"
 echo "백엔드 $(curl -fsS "http://127.0.0.1:$PORT/healthz")"
 BUILT="$(basename "$(ls "$ROOT"/frontend/dist/assets/index-*.js | head -n1)")"

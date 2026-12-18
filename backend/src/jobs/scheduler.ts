@@ -2,6 +2,7 @@ import cron from 'node-cron';
 import { config } from '../config.js';
 import { pool } from '../db.js';
 import { KST_TIMEZONE } from '../lib/time.js';
+import { refreshFoodDataIfStale } from '../services/foodData.js';
 import { getLabelVerifier } from '../services/verifyLabel.js';
 import { runWeeklyAdjustments } from '../services/weeklyAdjustment.js';
 
@@ -12,6 +13,7 @@ import { runWeeklyAdjustments } from '../services/weeklyAdjustment.js';
  *    (무료 티어 일일 쿼터는 태평양시 자정 = 한국시간 16:00~17:00 에 리셋되므로 그 이후 재시도로 처리된다)
  *  - 월요일 23:05 KST: 마지막 실행 — 그래도 실패하면 조정 0 으로 기록
  *  - 매일 04:00 KST: 만료 토큰 / 저장하지 않은 분석 결과 / 오래된 AI 원본 정리, 검증 모델이 아직 무료인지 확인
+ *  - 매일 04:20 KST: 음식 자료가 오래됐으면(기본 7일) 식약처 API 에서 다시 받는다
  * 서버를 여러 대 띄워도 advisory lock + UNIQUE(user_id, week_start) 로 사용자당 1회만 반영된다.
  * 외부 cron 을 쓰려면 ENABLE_SCHEDULER=false 로 끄고 `npm run job:weekly:prod` 를 호출한다.
  */
@@ -34,6 +36,7 @@ export function startScheduler() {
     },
     { timezone: KST_TIMEZONE, name: 'daily-cleanup' },
   );
+  cron.schedule('20 4 * * *', () => void refreshFoodDataIfStale(), { timezone: KST_TIMEZONE, name: 'food-data-refresh' });
   console.info('[scheduler] 주간 조정(월 00:05 KST + 재시도), 일일 정리(04:00 KST) 등록');
 }
 

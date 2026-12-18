@@ -6,13 +6,14 @@ import { pool, query, queryOne, withTransaction } from '../db.js';
 import { badRequest, notFound } from '../lib/errors.js';
 import { detectImageMime } from '../lib/image.js';
 import { CATEGORIES, MAX_GRAMS, MAX_KCAL_PER_100, MAX_PER_SERVING_G, MAX_PER_SERVING_KCAL, MAX_SERVINGS } from '../lib/nutrition.js';
-import { mealSlotForInstant, toKstDate } from '../lib/time.js';
+import { clock, mealSlotForInstant, toKstDate, todayKst } from '../lib/time.js';
 import { assertNotFuture, isoInstant, parse, parseUuidParam, uuid } from '../lib/validate.js';
 import { getAuth, requireAuth } from '../middleware/auth.js';
-import { analyzeLimiter } from '../middleware/rateLimits.js';
+import { analyzeLimiter, foodLookupLimiter } from '../middleware/rateLimits.js';
 import { getAnalysisJobs } from '../services/analysisJobs.js';
 import { getMealCoach } from '../services/coach.js';
-import type { AnalysisImage } from '../services/foodAnalysis.js';
+import { PIECE_UNITS, type AnalysisImage } from '../services/foodAnalysis.js';
+import { lookupFoodByName } from '../services/foodLookup.js';
 import {
   AMOUNT_COLUMN_NAMES,
   ITEM_COLUMNS,
@@ -215,6 +216,36 @@ mealsRouter.delete('/analyze/:jobId', async (req, res) => {
   const { userId } = getAuth(req);
   const id = parseUuidParam(req.params.jobId);
   res.json({ job: await getAnalysisJobs().cancel(userId, id) });
+});
+
+// -----------------------------------------------------------------------------
+// POST /api/meals/lookup — 이름으로 영양값 찾기 (음식 이름을 고쳐 적었을 때, 직접 입력할 때)
+//   받아 둔 식약처 자료(음식, 프랜차이즈 메뉴)에 있으면 그 값, 없으면 식약처 API 에서 제품을 찾는다. 찾지 못하면 item: null. 아무것도 저장하지 않는다.
+// -----------------------------------------------------------------------------
+const lookupSchema = z.object({
+  name: z.string().trim().min(2).max(40),
+  unit: z.enum(PIECE_UNITS).nullable().optional(),
+  count: z.number().positive().max(MAX_SERVINGS).nullable().optional(),
+  grams: z.number().positive().max(MAX_GRAMS).nullable().optional(),
+});
+/** 사용자마다 오늘 받아 둔 자료 밖(식약처 API·웹)에서 찾은 횟수 (서버를 다시 켜면 처음부터 센다) */
+const webLookups = { day: '', counts: new Map<string, number>() };
+
+mealsRouter.post('/lookup', foodLookupLimiter, async (req, res) => {
+  const { userId } = getAuth(req);
+  const input = parse(lookupSchema, req.body);
+  const day = todayKst(clock.now());
+  if (webLookups.day !== day) {
+    webLookups.day = day;
+    webLookups.counts.clear();
+  }
+  const used = webLookups.counts.get(userId) ?? 0;
+  const run: { attempts: number; tokensIn: number | null; tokensOut: number | null; remote?: boolean } = { attempts: 0, tokensIn: null, tokensOut: null };
+  const found = await lookupFoodByName(input, { remote: used < config.foodLookupDailyLimit, web: config.foodAi.webSearch }, run);
+  if (run.remote) webLookups.counts.set(userId, used + 1);
+  if (!found) return void res.json({ item: null });
+  const { ai_raw: _raw, verify: _verify, compared: _compared, ...item } = found;
+  res.json({ item });
 });
 
 // -----------------------------------------------------------------------------

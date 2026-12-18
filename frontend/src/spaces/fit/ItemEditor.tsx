@@ -1,4 +1,5 @@
-import { useId } from 'react';
+import { useId, useRef, useState } from 'react';
+import { api, ApiError } from '../../api/client';
 import type { AnalyzedItem, Category, Confidence, LabelOption, LabelView, MealItem, MealTotals, Per100g, PerServing } from '../../api/types';
 import { Field, IconButton, IconTrash, SegmentedControl } from '../../design';
 import { CATEGORIES, CONFIDENCE_LABEL } from '../../lib/constants';
@@ -40,6 +41,10 @@ export interface DraftItem {
   /** AI 가 추정한 원래 g (사용자가 바꿨는지 판단용) */
   aiGrams: number | null;
   confidence: Confidence | null;
+  /** 지금의 영양값이 어느 이름의 것인지. 이름을 고치면 달라진다 → 그 이름으로 값을 다시 찾을 수 있다 */
+  valueName: string;
+  /** 웹에서 찾은 값이면 그 출처 ("맥도날드 공식 값"). 추정값이면 null */
+  official: string | null;
   /** 영양성분표에서 읽은 값인지 */
   fromLabel: boolean;
   /** 영양성분표에서 읽은, 고를 수 있는 분량들 (1봉지 / 총 내용량). 표가 아니면 null → 먹은 양은 g 으로만 고친다 */
@@ -80,6 +85,9 @@ let seq = 0;
 const key = () => `d${Date.now().toString(36)}${(seq++).toString(36)}`;
 const s = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v));
 
+/** 공식 값의 출처를 짧게 */
+const officialText = (o: AnalyzedItem['official']): string | null => (!o ? null : o.official ? `${o.brand ?? '식약처'} 공식 값` : o.brand ? `${o.brand}, 웹에서 찾은 값` : '웹에서 찾은 값');
+
 const inputsOf = (v: Per100g | PerServing): MacroInputs => ({ carbs: s(v.carbs), protein: s(v.protein), fat: s(v.fat), kcal: s(v.kcal) });
 
 export function emptyDraft(): DraftItem {
@@ -96,6 +104,8 @@ export function emptyDraft(): DraftItem {
     grams: '',
     aiGrams: null,
     confidence: null,
+    valueName: '',
+    official: null,
     fromLabel: false,
     label: null,
     pick: null,
@@ -128,6 +138,8 @@ export function draftFromAnalysis(it: AnalyzedItem, index: number | null = null)
     grams: s(it.estimated_grams),
     aiGrams: it.estimated_grams,
     confidence: it.grams_confidence,
+    valueName: it.name,
+    official: officialText(it.official),
     fromLabel: it.from_label === true,
     label,
     pick: first ? { kind: first.kind, count: 1 } : null,
@@ -154,6 +166,8 @@ export function draftFromMealItem(it: MealItem): DraftItem {
     grams: s(it.grams),
     aiGrams: it.grams_source === 'ai' ? it.grams : null,
     confidence: it.grams_confidence,
+    valueName: it.name,
+    official: null,
     fromLabel: false,
     label: null,
     pick: null,
@@ -289,6 +303,25 @@ export function settleGrams(d: DraftItem): DraftItem {
   return { ...d, totalBasis: basisOf(d.total, g) };
 }
 
+/** 이름으로 영양값 찾기(POST /meals/lookup)에 보낼 값: 이름과 지금의 먹은 양 */
+export function lookupRequest(d: DraftItem) {
+  const unit = d.unit === 'serving' ? pieceUnit(d.servingName) : null;
+  const count = unit ? num(d.servings) : null;
+  const known = count !== null && Number.isFinite(count) && count > 0 ? round1(count) : null;
+  const grams = d.unit === 'g' ? validGrams(d.grams) : known !== null && d.pieceGrams ? round1(d.pieceGrams * known) : null;
+  return { name: d.name.trim(), unit: known === null ? null : unit, count: known, grams };
+}
+
+/**
+ * 찾은 값으로 채운다. 적어 둔 이름·카테고리는 그대로 두고 영양값과 먹은 양만 바꾼다.
+ * 먹은 양(g)을 직접 고쳤으면 그 양을 지킨다 (값만 새로 찾은 것으로).
+ */
+export function applyLookup(d: DraftItem, item: AnalyzedItem): DraftItem {
+  const next: DraftItem = { ...draftFromAnalysis(item, d.analysisIndex), key: d.key, name: d.name, category: d.category, note: d.note, valueName: d.name.trim() };
+  const typed = d.unit === 'g' ? validGrams(d.grams) : null;
+  return typed !== null && typed !== d.aiGrams && next.unit === 'g' ? changeGrams(next, d.grams) : next;
+}
+
 export interface DraftEval {
   grams: number | null;
   per100: Per100g | null;
@@ -414,6 +447,8 @@ const MACROS = [
   ['fat', '지방'],
 ] as const;
 
+const SOLD: ReadonlySet<Category> = new Set(['패스트푸드', '디저트/간식', '음료']);
+
 /** 음식 1개 편집: 이름 / 카테고리 / 먹은 양 / 영양값(100g당 또는 먹은 양 기준). 계산 결과를 바로 보여 준다. */
 export function ItemEditor({
   draft,
@@ -439,6 +474,32 @@ export function ItemEditor({
   const per100g = e.per100 ? itemNutrition(100, e.per100) : null;
   const set = (patch: Partial<DraftItem>) => onChange({ ...draft, ...patch });
   const label = index !== undefined ? `음식 ${index + 1}` : '음식';
+
+  // 이름을 고쳤으면 그 이름으로 영양값을 다시 찾을 수 있다 ("에그머핀" → "맥도날드 에그 맥머핀")
+  const latest = useRef(draft);
+  latest.current = draft;
+  const [finding, setFinding] = useState(false);
+  const [missed, setMissed] = useState<{ name: string; text: string } | null>(null);
+  const typedName = draft.name.trim();
+  const canFind = typedName.length >= 2 && typedName !== draft.valueName && !draft.fromLabel;
+  /** AI 가 어림한, 사 먹는 일이 많은 종류: 브랜드를 적으면 공식 값을 찾을 수 있다고 알려 준다 (집밥에는 띄우지 않는다) */
+  const guessed = draft.analysisIndex !== null && !draft.fromLabel && draft.official === null && !canFind && SOLD.has(draft.category);
+  const find = async () => {
+    const request = lookupRequest(draft);
+    setFinding(true);
+    setMissed(null);
+    try {
+      const { item } = await api<{ item: AnalyzedItem | null }>('/meals/lookup', { method: 'POST', body: request });
+      // 찾는 동안 이름을 또 고쳤으면 그 값은 쓰지 않는다
+      if (latest.current.name.trim() !== request.name) return;
+      if (item) onChange(applyLookup(latest.current, item));
+      else setMissed({ name: request.name, text: '찾지 못했어요. 브랜드와 메뉴를 함께 적어 보세요.' });
+    } catch (err) {
+      setMissed({ name: request.name, text: err instanceof ApiError ? err.message : '찾지 못했어요. 잠시 후 다시 해 주세요.' });
+    } finally {
+      setFinding(false);
+    }
+  };
 
   const switchMode = (mode: 'per100' | 'total') => {
     if (mode === draft.mode) return;
@@ -470,12 +531,13 @@ export function ItemEditor({
   const canUseServing = !byServing && draft.servingName !== '' && MACROS.some(([k]) => draft.perServing[k] !== '');
 
   const macroInputs = byServing ? draft.perServing : draft.mode === 'per100' ? draft.per100 : draft.total;
+  // 값을 직접 고치면 더는 업체의 공식 값이 아니다
   const setMacro = (k: keyof MacroInputs, v: string) =>
     byServing
-      ? set({ perServing: { ...draft.perServing, [k]: v } })
+      ? set({ perServing: { ...draft.perServing, [k]: v }, official: null })
       : draft.mode === 'per100'
-        ? set({ per100: { ...draft.per100, [k]: v } })
-        : onChange(changeTotal(draft, k, v));
+        ? set({ per100: { ...draft.per100, [k]: v }, official: null })
+        : onChange({ ...changeTotal(draft, k, v), official: null });
 
   return (
     <section className="editor" aria-label={label}>
@@ -491,6 +553,19 @@ export function ItemEditor({
           </IconButton>
         )}
       </div>
+      {guessed && <p className="field__hint namefind__hint">브랜드를 함께 적으면 공식 값을 찾아요</p>}
+      {canFind && (
+        <div className="namefind">
+          <button type="button" className="labelpick__all" disabled={finding} aria-busy={finding} onClick={() => void find()}>
+            {finding ? '찾는 중' : '이 이름으로 영양값 찾기'}
+          </button>
+          {missed?.name === typedName && (
+            <p className="field__hint" role="status">
+              {missed.text}
+            </p>
+          )}
+        </div>
+      )}
       {piece && (
         // 개수로 세는 음식: 몇 개(조각·장)를 먹었는지 바로 적거나 −/+ 로 1개씩 고친다
         <div className="field">
@@ -523,7 +598,7 @@ export function ItemEditor({
           </div>
           {draft.pieceGrams !== null && (
             <p className="field__hint">
-              AI 추정, {draft.servingName} 약 {n1(draft.pieceGrams)}g
+              {draft.official ? `${draft.official}, ${draft.servingName} ${n1(draft.pieceGrams)}g` : `AI 추정, ${draft.servingName} 약 ${n1(draft.pieceGrams)}g`}
             </p>
           )}
         </div>
@@ -607,7 +682,7 @@ export function ItemEditor({
           <Field
             label="먹은 양"
             unit="g"
-            hint={draft.aiGrams !== null && !draft.fromLabel && draft.confidence ? `AI 추정, ${CONFIDENCE_LABEL[draft.confidence]}` : undefined}
+            hint={draft.official ?? (draft.aiGrams !== null && !draft.fromLabel && draft.confidence ? `AI 추정, ${CONFIDENCE_LABEL[draft.confidence]}` : undefined)}
           >
             <input
               className="input"

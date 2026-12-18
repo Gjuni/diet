@@ -127,6 +127,16 @@ function jsonSchemaOf(req: GeminiRequest): Record<string, unknown> {
   return s;
 }
 
+const openaiContent = (parts: GeminiRequest['parts']) =>
+  parts.map((p) =>
+    'text' in p ? { type: 'input_text', text: p.text } : { type: 'input_image', image_url: `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`, detail: 'high' },
+  );
+/** Claude 는 사진을 글보다 먼저 준다 */
+const anthropicContent = (parts: GeminiRequest['parts']) => [
+  ...parts.filter((p) => 'inlineData' in p).map((p) => ({ type: 'image', source: { type: 'base64', media_type: p.inlineData.mimeType, data: p.inlineData.data } })),
+  ...parts.filter((p) => 'text' in p).map((p) => ({ type: 'text', text: p.text })),
+];
+
 function openaiRequest(r: PaidRoute, req: GeminiRequest) {
   return {
     url: `${r.apiBase}/responses`,
@@ -141,9 +151,7 @@ function openaiRequest(r: PaidRoute, req: GeminiRequest) {
       input: [
         {
           role: 'user',
-          content: req.parts.map((p) =>
-            'text' in p ? { type: 'input_text', text: p.text } : { type: 'input_image', image_url: `data:${p.inlineData.mimeType};base64,${p.inlineData.data}`, detail: 'high' },
-          ),
+          content: openaiContent(req.parts),
         },
       ],
       text: { format: { type: 'json_schema', name: 'answer', strict: true, schema: jsonSchemaOf(req) } },
@@ -155,8 +163,6 @@ function anthropicRequest(r: PaidRoute, req: GeminiRequest) {
   // 음식 분석의 스키마는 칸이 많아 강제 형식(output_config.format)으로 보내면 거절된다("compiled grammar is too large")
   // → 스키마를 지시문에 적고, 답은 다른 모델의 답과 똑같이 서버가 검증한다
   const system = `${req.systemPrompt}\n\n## 답의 형식 (JSON 스키마)\n아래 스키마에 맞는 JSON 하나만 답합니다. 설명이나 코드 울타리를 붙이지 않습니다.\n${JSON.stringify(jsonSchemaOf(req))}`;
-  const images = req.parts.filter((p) => 'inlineData' in p);
-  const texts = req.parts.filter((p) => 'text' in p);
   return {
     url: `${r.apiBase}/messages`,
     headers: { 'x-api-key': r.apiKey, 'anthropic-version': '2023-06-01' },
@@ -169,10 +175,7 @@ function anthropicRequest(r: PaidRoute, req: GeminiRequest) {
       messages: [
         {
           role: 'user',
-          content: [
-            ...images.map((p) => ({ type: 'image', source: { type: 'base64', media_type: p.inlineData.mimeType, data: p.inlineData.data } })),
-            ...texts.map((p) => ({ type: 'text', text: p.text })),
-          ],
+          content: anthropicContent(req.parts),
         },
       ],
     },
@@ -238,7 +241,7 @@ function readOpenai(b: OpenaiBody): Answer {
 
 function readAnthropic(b: AnthropicBody): Answer {
   if (b.stop_reason === 'refusal') throw new GeminiError('blocked', 'refusal');
-  if (b.stop_reason === 'max_tokens') throw new GeminiError('truncated', 'response truncated');
+  if (b.stop_reason === 'max_tokens' || b.stop_reason === 'pause_turn') throw new GeminiError('truncated', 'response truncated');
   const text = (b.content ?? []).filter((c) => c.type === 'text').map((c) => c.text ?? '').join('');
   const u = b.usage;
   return {
@@ -263,8 +266,13 @@ export function paidErrorKind(provider: PaidProvider, status: number, e: ErrorBo
   return 'other';
 }
 
-async function callPaid(r: PaidRoute, req: GeminiRequest, fetchImpl: FetchLike, timeoutMs: number, signal: AbortSignal): Promise<Omit<GeminiResult, 'attempts' | 'hedged'>> {
-  const { url, headers, body } = r.provider === 'openai' ? openaiRequest(r, req) : anthropicRequest(r, req);
+interface HttpRequest {
+  url: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown>;
+}
+
+async function callPaid(r: PaidRoute, { url, headers, body }: HttpRequest, fetchImpl: FetchLike, timeoutMs: number, signal: AbortSignal): Promise<Omit<GeminiResult, 'attempts' | 'hedged'>> {
   const timeout = AbortSignal.timeout(Math.max(1, timeoutMs));
   try {
     const res = await fetchImpl(url, {
@@ -281,7 +289,9 @@ async function callPaid(r: PaidRoute, req: GeminiRequest, fetchImpl: FetchLike, 
       const kind = paidErrorKind(r.provider, res.status, json.error);
       const retryAfter = Number(res.headers.get('retry-after'));
       const ms = kind === 'rate_limited' && retryAfter > 0 ? Math.min(retryAfter * 1000, 5 * 60_000) : BLOCK_MS[kind];
-      if (ms > 0) blocked.set(routeKey(r), { until: Date.now() + ms, kind });
+      // 검색 도구만 쓸 수 없는 것(403, 404)일 수 있다 → 그 일로 사진 분석까지 멈추지 않는다
+      const searchOnly = 'tools' in body && (res.status === 403 || kind === 'no_model');
+      if (ms > 0 && !searchOnly) blocked.set(routeKey(r), { until: Date.now() + ms, kind });
       const code = kind === 'credit' ? 'quota_exhausted' : kind === 'invalid_key' ? 'invalid_key' : kind === 'rate_limited' ? 'rate_limited' : res.status >= 500 ? 'upstream_error' : 'bad_request';
       console.warn(`[food-ai] ${r.model} 실패 status=${res.status} ${json.error?.code ?? json.error?.type ?? ''}${kind === 'credit' ? ' → 크레딧이 없어 다음 AI 로 넘어갑니다 (30분 뒤 다시 확인)' : ''}`);
       throw new GeminiError(code, `${r.provider} ${res.status}`, { httpStatus: res.status });
@@ -326,7 +336,7 @@ export async function askFood(req: GeminiRequest, deps: FoodAiDeps = {}): Promis
   const signal = deps.signal ? AbortSignal.any([deps.signal, others.signal]) : others.signal;
   /** 물을 차례: 유료 모델들 → 지금까지의 Gemini */
   const lanes: Array<() => Promise<GeminiResult>> = [
-    ...routes.map((r) => async () => ({ ...(await callPaid(r, req, fetchImpl, deadlineAt - Date.now(), signal)), attempts: 1, hedged: false })),
+    ...routes.map((r) => async () => ({ ...(await callPaid(r, r.provider === 'openai' ? openaiRequest(r, req) : anthropicRequest(r, req), fetchImpl, deadlineAt - Date.now(), signal)), attempts: 1, hedged: false })),
     () => generateJson({ ...req, deadlineMs: Math.max(1, deadlineAt - Date.now()) }, { ...deps, signal }),
   ];
 
@@ -379,6 +389,79 @@ export async function askFood(req: GeminiRequest, deps: FoodAiDeps = {}): Promis
   } finally {
     others.abort(); // 남은(진) 요청 취소
   }
+}
+
+// -----------------------------------------------------------------------------
+// 웹에서 찾기: 파는 음식의 공식 영양값 (officialFacts.ts)
+// -----------------------------------------------------------------------------
+export interface WebQuery {
+  systemPrompt: string;
+  /** 사진과 글 */
+  parts: GeminiRequest['parts'];
+  /** Gemini 형식의 스키마 (칸이 적어 두 회사 모두 강제 형식으로 보낸다) */
+  schema: Record<string, unknown>;
+  /** 검색 도구를 쓸 수 있는 횟수의 상한 (검색 1번에 약 $0.01) */
+  maxSearches: number;
+  deadlineMs: number;
+}
+
+function webRequest(r: PaidRoute, q: WebQuery): HttpRequest {
+  const schema = toJsonSchema(q.schema as unknown as GeminiSchema);
+  const where = { type: 'approximate', country: 'KR' };
+  if (r.provider === 'openai') {
+    return {
+      url: `${r.apiBase}/responses`,
+      headers: { authorization: `Bearer ${r.apiKey}` },
+      body: {
+        model: r.model,
+        store: false,
+        reasoning: { effort: r.effort },
+        max_output_tokens: MAX_OUTPUT_TOKENS,
+        instructions: q.systemPrompt,
+        input: [{ role: 'user', content: openaiContent(q.parts) }],
+        tools: [{ type: 'web_search', search_context_size: 'low', user_location: where }],
+        max_tool_calls: q.maxSearches,
+        text: { format: { type: 'json_schema', name: 'answer', strict: true, schema } },
+      },
+    };
+  }
+  return {
+    url: `${r.apiBase}/messages`,
+    headers: { 'x-api-key': r.apiKey, 'anthropic-version': '2023-06-01' },
+    body: {
+      model: r.model,
+      max_tokens: MAX_OUTPUT_TOKENS,
+      output_config: { effort: r.effort, format: { type: 'json_schema', schema } },
+      system: q.systemPrompt,
+      tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: q.maxSearches, user_location: where }],
+      messages: [{ role: 'user', content: anthropicContent(q.parts) }],
+    },
+  };
+}
+
+/** 웹에서 찾을 수 있는가 (검색 도구는 유료 모델에만 있다) */
+export const canSearchWeb = (deps: FoodAiDeps): boolean => paidAvailable(paidOf(deps));
+
+/**
+ * 웹을 검색해 답하게 한다. 순서는 음식 분석과 같다(ChatGPT → Claude). 앞의 AI 가 실패했을 때만 다음 AI 에게 묻는다
+ * (검색한 글까지 읽느라 한 번에 $0.05~0.2 가 든다 → 늦다고 둘에게 함께 묻지 않는다). 모두 실패하면 오류를 던진다.
+ */
+export async function askWeb(q: WebQuery, deps: FoodAiDeps): Promise<GeminiResult> {
+  const deadlineAt = Date.now() + q.deadlineMs;
+  const signal = deps.signal ?? new AbortController().signal;
+  let last = new GeminiError('not_configured', 'no web search route');
+  let attempts = 0;
+  for (const r of paidOf(deps).filter((x) => !blockOf(x))) {
+    const left = deadlineAt - Date.now();
+    if (signal.aborted || (attempts > 0 && left < 6_000)) break;
+    attempts += 1;
+    try {
+      return { ...(await callPaid(r, webRequest(r, q), deps.fetchImpl ?? fetch, left, signal)), attempts, hedged: false };
+    } catch (err) {
+      last = err as GeminiError;
+    }
+  }
+  throw Object.assign(last, { attempts });
 }
 
 /** 테스트용: 모듈 전역 상태 초기화 */

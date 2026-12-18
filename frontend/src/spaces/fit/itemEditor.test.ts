@@ -5,6 +5,7 @@ import {
   pieceUnit,
   stepPieces,
   applyLabelPick,
+  applyLookup,
   changeGrams,
   changeServings,
   changeTotal,
@@ -15,6 +16,7 @@ import {
   draftTotals,
   emptyDraft,
   evaluateDraft,
+  lookupRequest,
   servingAmountText,
   servingCountText,
   settleGrams,
@@ -383,5 +385,47 @@ describe('개수로 세는 음식 (사진 분석)', () => {
 
   it('1회 제공량·1인분은 개수로 세는 음식이 아니다', () => {
     for (const name of ['1회 제공량', '1인분', '1봉지', '', null]) expect(pieceUnit(name)).toBeNull();
+  });
+});
+
+describe('이름으로 영양값 찾기', () => {
+  const guess: AnalyzedItem = {
+    name: '에그머핀', category: '패스트푸드', amount_unit: 'serving', estimated_grams: null, grams_confidence: 'low', per_100g: { carbs: 22, protein: 11, fat: 12 },
+    serving: { name: '1개', count: 2, per: { carbs: 46, protein: 23, fat: 25 }, grams: 210 }, macros_estimated: false, note: null, from_label: false, label: null, nutrition: null,
+  };
+  const official: AnalyzedItem = {
+    ...guess, name: '맥도날드 에그 맥머핀', category: '기타', grams_confidence: 'high', serving: { name: '1개', count: 2, per: { carbs: 30.4, protein: 19, fat: 12, kcal: 306 }, grams: 140 },
+    official: { brand: '맥도날드', menu: '에그 맥머핀', official: true },
+  };
+
+  it('이름과 지금의 먹은 양을 보낸다: 개수로 세면 단위와 개수, 아니면 g', () => {
+    const d = { ...draftFromAnalysis(guess, 0), name: '맥도날드 에그 맥머핀' };
+    expect(lookupRequest(d)).toEqual({ name: '맥도날드 에그 맥머핀', unit: '개', count: 2, grams: 420 });
+    expect(lookupRequest({ ...emptyDraft(), name: ' 김치찌개 ' })).toEqual({ name: '김치찌개', unit: null, count: null, grams: null });
+    expect(lookupRequest({ ...emptyDraft(), name: '김치찌개', grams: '300' })).toMatchObject({ grams: 300, unit: null });
+  });
+
+  it('찾은 값으로 채운다: 이름·카테고리·분석 결과의 자리는 그대로, 값과 무게는 공식 값', () => {
+    const d = { ...draftFromAnalysis(guess, 3), name: '맥도날드 에그 맥머핀' };
+    const next = applyLookup(d, official);
+    expect(next).toMatchObject({ key: d.key, name: '맥도날드 에그 맥머핀', category: '패스트푸드', analysisIndex: 3, valueName: '맥도날드 에그 맥머핀', official: '맥도날드 공식 값', pieceGrams: 140, servings: '2' });
+    expect(eaten(next)!.kcal).toBe(612);
+    expect(draftToPayload(next, 'ai')).toMatchObject({ amount_unit: 'serving', servings: 2, analysis_index: 3 });
+  });
+
+  it('직접 적은 g 은 지키고, AI 가 어림한 g 은 공식 무게로 바꾼다', () => {
+    const fries: AnalyzedItem = { ...guess, name: '후렌치 후라이', amount_unit: 'g', serving: null, estimated_grams: 114, per_100g: { carbs: 36, protein: 4.4, fat: 13.6, kcal: 284.2 }, official: official.official };
+    const before = draftFromAnalysis({ ...fries, estimated_grams: 150, official: null }, 0);
+    expect(applyLookup(before, fries).grams).toBe('114');
+    const typed = applyLookup({ ...before, grams: '60' }, fries);
+    expect(typed.grams).toBe('60');
+    expect(eaten(typed)!.kcal).toBeCloseTo(170.5, 1);
+    expect(draftToPayload(typed, 'ai')).toMatchObject({ grams: 60, grams_source: 'user' });
+  });
+
+  it('출처: 공식 값이 아니면 비어 있고, 웹에서 찾은 값은 그렇게 적는다', () => {
+    expect(draftFromAnalysis(guess).official).toBeNull();
+    expect(draftFromAnalysis({ ...official, official: { brand: null, menu: '붕어빵', official: false } }).official).toBe('웹에서 찾은 값');
+    expect(draftFromAnalysis({ ...official, official: { brand: '써브웨이', menu: '에그마요', official: false } }).official).toBe('써브웨이, 웹에서 찾은 값');
   });
 });

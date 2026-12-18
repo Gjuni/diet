@@ -162,7 +162,7 @@ export const config = {
      */
     fallbackModels: splitKeys(str('GEMINI_FALLBACK_MODELS', 'gemini-3.1-flash-lite,gemini-3.6-flash')),
     /**
-     * 음식 사진의 100g당 영양값을 식약처 자료(data/foods.json)에서 찾아 넣을지. false 면 AI 추정값만 쓴다.
+     * 음식 사진의 100g당 영양값을 식약처 자료(services/foodData.ts)에서 찾아 넣을지. false 면 AI 추정값만 쓴다.
      */
     foodDbLookup: bool('FOOD_DB_LOOKUP', true),
     /**
@@ -280,8 +280,29 @@ export const config = {
     },
     /** 앞의 AI 가 이만큼 답이 없으면 다음 AI 에게도 묻고 먼저 온 답을 쓴다. 0 = 실패했을 때만 넘어간다 */
     hedgeAfterMs: int('FOOD_AI_HEDGE_AFTER_MS', 15_000),
+    /**
+     * 파는 음식의 공식 영양값을 웹에서 찾는다 (services/officialFacts.ts). 기본은 끔:
+     * 유료 모델에만 있는 기능이고 사진 한 장의 비용이 4~8배가 된다. 켜면 식약처 자료에 없는 메뉴만 찾는다.
+     */
+    webSearch: bool('FOOD_WEB_SEARCH', false),
+  },
+  /**
+   * 음식 영양성분 자료: 식품의약품안전처 식품영양성분DB API (공공데이터포털, services/mfdsApi.ts).
+   * 저장소에 자료 파일을 두지 않고 서버가 받아 온다. 키가 없으면 자료 없이 AI 추정값만 쓴다.
+   */
+  foodData: {
+    apiKey: str('MFDS_FOOD_API_KEY').trim(),
+    apiBase: str('MFDS_FOOD_API_BASE', 'https://apis.data.go.kr/1471000/FoodNtrCpntDbInfo03'),
+    /** 한 번의 요청을 기다리는 시간 (보통 1~11초 걸린다) */
+    timeoutMs: int('MFDS_FOOD_TIMEOUT_MS', 30_000),
+    /** 받아 둔 자료가 이만큼 지나면 다시 받는다 */
+    refreshDays: int('FOOD_DATA_REFRESH_DAYS', 7),
+    /** 받아 둔 자료를 두는 파일 (서버를 다시 켜도 바로 쓰게. git 에 올리지 않는다) */
+    cacheFile: str('FOOD_DATA_CACHE', path.join(BACKEND_ROOT, 'data', 'cache', 'food-data.json')),
   },
   analyzeDailyLimit: int('ANALYZE_DAILY_LIMIT', 50),
+  /** 이름으로 영양값 찾기: 사용자당 하루에 식약처 API·웹에서 찾을 수 있는 횟수 (받아 둔 자료에 있는 음식은 세지 않는다) */
+  foodLookupDailyLimit: int('FOOD_LOOKUP_DAILY_LIMIT', 30),
   /**
    * 사진 1장의 최대 크기. 앱이 올리기 전에 줄이므로 보통 300~600KB 다.
    * 분석 1건이 쓰는 메모리는 사진 크기의 4~5배라서(업로드 버퍼 + 암호화 사본 + 복호화 사본 + base64),

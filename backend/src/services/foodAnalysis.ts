@@ -20,10 +20,13 @@ import {
   type Per100g,
   type PerServing,
 } from '../lib/nutrition.js';
-import { getFoodDb, type FoodDb, type FoodDbEntry } from './foodDb.js';
+import { MFDS_SOURCE_URL, type BrandMenu, type BrandMenus } from './brandMenus.js';
+import { getFoodDb } from './foodData.js';
+import type { FoodDb, FoodDbEntry } from './foodDb.js';
 import { biasFamily, meanOf, unbias, type Macros } from './dishBias.js';
 import { cleanVisible, memoryPrompt, recallFoods, type MemoryFood } from './foodMemory.js';
 import { askFood, foodAiHasRoom, type FoodAiDeps } from './foodAi.js';
+import { completeMacros, searchFacts, type FactAsk, type WebFood } from './officialFacts.js';
 import { GeminiError, loadPrompt } from './gemini.js';
 import { categoryRatio, cleanBbox, fitToTotals, labelRisks, macroKcal, resolveLabel, type LabelView, type RawLabel } from './labelMath.js';
 
@@ -114,6 +117,8 @@ export const FOOD_RESPONSE_SCHEMA = {
           label: LABEL_SCHEMA,
           name: { type: 'STRING', description: '한국어 이름, 15자 이내. 재료·조리법을 나타내는 말은 남긴다' },
           generic_name: { type: 'STRING', nullable: true, description: '음식 자료에서 찾을 때 쓰는 흔한 이름. 영양성분만 읽은 항목이면 null' },
+          brand: { type: 'STRING', nullable: true, description: '포장·로고·컵·쟁반·글자로 알 수 있는 프랜차이즈나 제조사의 한국어 이름. 근거가 없으면 null' },
+          menu: { type: 'STRING', nullable: true, description: '그 브랜드에서 부르는 정식 메뉴(제품) 이름과 크기. brand 가 null 이면 null' },
           category: { type: 'STRING', enum: [...CATEGORIES] },
           count: num('개수로 세어 먹는 음식의 개수. 아니면 null'),
           unit: { type: 'STRING', nullable: true, enum: [...PIECE_UNITS], description: '개수로 세어 먹는 음식을 세는 단위. 아니면 null' },
@@ -142,7 +147,7 @@ export const FOOD_RESPONSE_SCHEMA = {
         required: ['from_label', 'label', 'name', 'generic_name', 'category', 'count', 'unit', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference', 'per_100g'],
         // label 을 먼저 쓰게 한다: 숫자를 읽어 적은 다음에 나머지를 채우는 순서가 된다
         propertyOrdering: [
-          'from_label', 'label', 'name', 'generic_name', 'category', 'count', 'unit', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference',
+          'from_label', 'label', 'name', 'generic_name', 'brand', 'menu', 'category', 'count', 'unit', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference',
           'per_100g', 'alcohol_abv', 'note', 'source_image', 'visible',
         ],
       },
@@ -177,7 +182,7 @@ const USER_INSTRUCTION_TWO =
 export const MAX_ITEMS = 10;
 const NAME_MAX = 15;
 /** 저장소에 남는 프롬프트·후처리의 판. 같은 사진의 이전 결과를 돌려줄 때, 판이 다르면 새로 분석한다 */
-export const ANALYSIS_VERSION = 6;
+export const ANALYSIS_VERSION = 7;
 
 // -----------------------------------------------------------------------------
 // 응답 검증 / 정규화
@@ -209,6 +214,8 @@ export const rawLabelSchema = z
 const rawItemSchema = z.object({
   name: z.string(),
   generic_name: z.string().nullable().optional(),
+  brand: z.string().nullable().optional().catch(null),
+  menu: z.string().nullable().optional().catch(null),
   visible: z.array(z.string()).nullable().optional().catch(null),
   mine: z.number().nullable().optional().catch(null),
   category: z.string(),
@@ -277,6 +284,8 @@ export interface AnalyzedItem {
   label: LabelView | null;
   /** 100g당 값(또는 탄·단·지의 비율)을 식약처 자료에서 찾아 넣었으면 그 자료. null 이면 AI 가 추정한 값이다 */
   db: FoodDbRef | null;
+  /** 웹에서 찾은 값을 쓴 항목이면 그 메뉴. official = 업체나 식약처의 공식 값 (아니면 영양정보 사이트의 값) */
+  official?: { brand: string | null; menu: string; official: boolean } | null;
   /** 기본 먹은 양 기준 섭취량 */
   nutrition: MacroTotals | null;
   verify: VerifyStatus | null;
@@ -592,7 +601,7 @@ function reapplyListTotal(items: AnalyzedItem[]): void {
 
 /** 저장할 때 음식에 붙여 두는 AI 원본: 이름·먹은 양·읽은 숫자·자료·검증 상태만 (그 밖의 것은 남기지 않는다) */
 export function slimAiRaw(item: AnalyzedItem): Record<string, unknown> {
-  const raw = item.ai_raw as { name?: unknown; estimated_grams?: unknown; label?: unknown; food_db?: unknown; visible?: unknown; remembered?: unknown };
+  const raw = item.ai_raw as { name?: unknown; estimated_grams?: unknown; label?: unknown; food_db?: unknown; visible?: unknown; remembered?: unknown; official?: unknown };
   const shown = item.serving?.per ?? item.per_100g;
   return {
     name: typeof raw.name === 'string' ? raw.name.slice(0, 40) : item.name,
@@ -604,6 +613,7 @@ export function slimAiRaw(item: AnalyzedItem): Record<string, unknown> {
     visible: cleanVisible(raw.visible),
     shown: { carbs: shown.carbs, protein: shown.protein, fat: shown.fat, kcal: shown.kcal ?? null },
     ...(typeof raw.remembered === 'string' ? { remembered: raw.remembered } : {}),
+    ...(raw.official ? { official: raw.official } : {}),
   };
 }
 
@@ -727,6 +737,9 @@ export function plausibleMatch(own: Per100g | null, entry: FoodDbEntry, ratioOnl
   return ratioOnly || (density <= 1.8 && density >= 1 / 1.8);
 }
 
+/** 웹에서 찾는 데 쓰는 시간 (가운데 값 13초, 느릴 때 23초) */
+const WEB_DEADLINE_MS = 25_000;
+
 /** 쓸 수 있는 100g당 추정인지 (음수·100g 초과·전부 0 이면 아니다) */
 const usable = (m: Macros | null | undefined): m is Macros =>
   !!m && [m.carbs, m.protein, m.fat].every((v) => fin(v) && v >= 0) && m.carbs + m.protein + m.fat <= 100 + 1e-9 && macroKcal(m) > 0;
@@ -810,6 +823,220 @@ export function withFoodDb(item: AnalyzedItem, entry: FoodDbEntry, matched: Food
   };
 }
 
+const OFFICIAL_NAME_MAX = 24;
+/** 사진에서 본 무게가 공식 무게와 이만큼 다르면 같은 분량이 아니다 (반만 남았거나, 크기가 다르다) */
+const SAME_PORTION = { min: 0.45, max: 2.2 } as const;
+
+/**
+ * 공식 무게를 아는 메뉴의 먹은 양(g). 사진으로 어림한 무게 대신 공식 무게를 쓴다.
+ *  - 개수로 센 음식: 개수 × 1개의 공식 무게.
+ *  - 나머지(감자튀김, 음료): 1회분의 공식 무게. 여러 개를 합쳐 적었으면 그 배수.
+ *  - 공식 무게와 너무 다르면 사진에서 본 양 그대로 둔다.
+ */
+function officialGrams(item: AnalyzedItem, serving: number | null): number | null {
+  const seen = item.estimated_grams;
+  if (!okGrams(serving)) return seen;
+  const count = pieceOf(item)?.count;
+  if (seen === null) return round1(serving * (count ?? 1));
+  const times = seen / (serving * (count ?? 1));
+  if (times < SAME_PORTION.min || (count && times > SAME_PORTION.max)) return seen;
+  return round1(serving * (count ?? (times < 1.75 ? 1 : Math.round(times))));
+}
+
+/**
+ * 웹에서 찾은 값을 항목에 넣는다. 사진의 추정과 100g당 열량이 너무 다르면 다른 음식이다 → null (추정값을 쓴다).
+ *  - 파는 메뉴: 열량·단백질·무게는 찾은 값 그대로. 업체가 적지 않은 탄수화물·지방은 남은 열량을 그 음식의 비율로 나눈 값.
+ *  - 브랜드가 없는 음식(붕어빵): 가게마다 다르므로 찾은 것은 "일반적인 값"이다 → 사진의 추정과 반씩 섞는다 (무게와 100g당 값 모두).
+ */
+export function withWebFood(item: AnalyzedItem, food: WebFood, opts: { trust?: boolean; /** 이름을 그대로 둔다 (이름이 같아서 찾은 메뉴다) */ keepName?: boolean } = {}): AnalyzedItem | null {
+  const own = rawPer100Of(item.ai_raw as unknown as RawItem);
+  const abv = Number(item.ai_raw.alcohol_abv) || 0;
+  const piece = pieceOf(item);
+  const seen = item.estimated_grams;
+  const typical = !food.brand && !food.official && !opts.trust;
+  let grams = officialGrams(item, food.serving_g);
+  if (typical && piece && seen !== null && okGrams(food.serving_g) && grams !== seen) grams = round1(Math.sqrt((seen / piece.count) * food.serving_g) * piece.count);
+  // 1회분의 무게를 모르면 사진에서 본 1회분(1개)의 무게로 나눈다
+  const basis = food.serving_g ?? (grams === null ? null : grams / (piece?.count ?? 1));
+  if (!basis) return null;
+  const density = (food.kcal / basis) * 100;
+  const ownDensity = own ? macroKcal(own) : 0;
+  if (!opts.trust && !abv && ownDensity > 0 && Math.max(density, ownDensity) > 40 && (density / ownDensity > 2.5 || density / ownDensity < 0.4)) return null;
+  const of100 = (v: number) => (v / basis) * 100;
+  // 술은 알코올의 열량이 들어 있다 → 남은 열량을 탄수화물·지방으로 나누지 않는다
+  const macros = abv > 0 && own ? { carbs: food.carbs === null ? own.carbs : of100(food.carbs), protein: food.protein === null ? own.protein : of100(food.protein), fat: food.fat === null ? own.fat : of100(food.fat) } : null;
+  const filled = macros ?? (({ carbs, protein, fat }) => ({ carbs: of100(carbs), protein: of100(protein), fat: of100(fat) }))(completeMacros(food, own ?? food.guess));
+  const per100 = normalizePer100(typical && own ? { ...meanOf(filled, own), kcal: (density + ownDensity) / 2 } : { ...filled, kcal: density });
+  if (!isValidPer100(per100)) return null;
+  const named = !typical && !opts.keepName && food.menu.length <= OFFICIAL_NAME_MAX ? food.menu : item.name;
+  return {
+    ...item,
+    // 찾은 메뉴가 무엇인지 보이게 정식 이름으로 적는다
+    name: named,
+    estimated_grams: grams,
+    grams_confidence: typical || grams === seen ? item.grams_confidence : 'high',
+    per_100g: per100,
+    // 이름이나 값을 어림했다는 메모는 공식 값을 쓰면 맞지 않는다
+    note: !typical && /추정/.test(item.note ?? '') ? null : item.note?.replace(/(?:^| · )알코올 [\d.]+% 의 열량 포함$/, '') || null,
+    db: null,
+    // 일반적인 값과 섞은 것은 여전히 추정이다 → 화면에 공식 값이라고 적지 않는다
+    official: typical ? null : { brand: food.brand, menu: food.menu, official: food.official },
+    nutrition: itemNutrition(grams, per100),
+    ai_raw: { ...item.ai_raw, official: { brand: food.brand, menu: food.menu, official: food.official, url: food.url, ...(typical ? { typical: true } : {}) } },
+  };
+}
+
+/** 사진에서 본 1개(1잔)의 양 g. 모르면 null */
+const eachGrams = (item: AnalyzedItem): number | null => (item.estimated_grams === null ? null : item.estimated_grams / (pieceOf(item)?.count ?? 1));
+
+/**
+ * 업체의 메뉴(식약처 자료)를 공식 값의 꼴로 바꾼다: 100g당 값 × 1개의 무게.
+ * 1개의 무게가 자료에 없으면 사진에서 본 양으로 계산한다 (each). 그것도 모르면 null.
+ */
+export function menuFood(menu: BrandMenu, each: number | null): WebFood | null {
+  const size = menu.size ?? each;
+  if (!size || size <= 0) return null;
+  const of = (v: number | null) => (v === null ? null : (v * size) / 100);
+  return { brand: menu.maker, menu: menu.name, official: true, serving_g: menu.size, kcal: (menu.kcal * size) / 100, carbs: of(menu.carbs), protein: of(menu.protein), fat: of(menu.fat), sugar: of(menu.sugar), sat: null, guess: null, url: MFDS_SOURCE_URL };
+}
+
+/** 브랜드를 알아본 음식에 그 업체 메뉴의 값을 넣는다. 사진의 추정과 너무 다르면(다른 메뉴다) null */
+export function withBrandMenu(item: AnalyzedItem, menu: BrandMenu, opts: { trust?: boolean; keepName?: boolean } = {}): AnalyzedItem | null {
+  const food = menuFood(menu, eachGrams(item));
+  return food ? withWebFood(item, food, opts) : null;
+}
+
+const BRAND_PICK_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    picks: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: { i: { type: 'INTEGER', description: '항목 번호' }, k: { type: 'INTEGER', nullable: true, description: '같은 메뉴인 후보의 번호. 없으면 null' } },
+        required: ['i', 'k'],
+        propertyOrdering: ['i', 'k'],
+      },
+    },
+  },
+  required: ['picks'],
+} as const;
+const brandPickSchema = z.object({ picks: z.array(z.object({ i: z.number().int(), k: z.number().int().nullable() })) });
+
+interface MenuPending {
+  i: number;
+  candidates: BrandMenu[];
+}
+
+/**
+ * 브랜드를 알아본 항목을 그 업체의 메뉴 목록과 맞춘다 (AI 를 부르지 않는다).
+ *  - exact: 이름이 같은 메뉴를 찾아 값을 넣은 항목
+ *  - pending: 같은 이름은 없고 비슷한 메뉴만 있는 항목 → pickBrandMenus 가 AI 에게 고르게 한다
+ * 영양성분을 읽은 항목(적힌 숫자가 정답이다)과 기억한 음식은 건드리지 않는다.
+ */
+export function matchBrandMenus(items: AnalyzedItem[], menus: BrandMenus | null): { exact: Map<number, AnalyzedItem>; pending: MenuPending[] } {
+  const exact = new Map<number, AnalyzedItem>();
+  const pending: MenuPending[] = [];
+  if (!menus || menus.size === 0) return { exact, pending };
+  items.forEach((item, i) => {
+    if (item.from_label || remembered(item) || item.amount_unit !== 'g') return;
+    const { brand, menu } = item.ai_raw as { brand?: unknown; menu?: unknown };
+    if (typeof brand !== 'string' || brand.trim().length < 2) return;
+    const texts = [menu, item.name].filter((t): t is string => typeof t === 'string' && t.trim().length >= 2);
+    const found = menus.find({ brand, texts, grams: eachGrams(item) });
+    const filled = found.exact ? withBrandMenu(item, found.exact, { keepName: true }) : null;
+    if (filled) exact.set(i, filled);
+    else if (found.candidates.length > 0) pending.push({ i, candidates: found.candidates });
+  });
+  return { exact, pending };
+}
+
+/**
+ * 비슷한 메뉴 가운데 같은 메뉴를 AI 에게 고르게 한다 (글자만 보내는 가벼운 요청 한 번).
+ * AI 는 후보 번호만 답한다 — 값은 자료에서 오므로 지어낼 수 없다. 고르지 못하거나 실패하면 그 항목은 추정값 그대로다.
+ */
+export async function pickBrandMenus(
+  items: AnalyzedItem[],
+  pending: MenuPending[],
+  deps: FoodAiDeps,
+  remainingMs: number,
+  run: Pick<FoodAnalysisRun, 'attempts' | 'tokensIn' | 'tokensOut'>,
+  opts: { trust?: boolean } = {},
+): Promise<Map<number, AnalyzedItem>> {
+  const out = new Map<number, AnalyzedItem>();
+  if (pending.length === 0 || remainingMs < 3_500) return out;
+  try {
+    const r = await askFood(
+      {
+        kind: 'analyze',
+        priority: 'interactive',
+        deadlineMs: Math.min(remainingMs - 500, 10_000),
+        temperature: 0,
+        systemPrompt: loadPrompt('brand_match'),
+        parts: [
+          {
+            text: JSON.stringify({
+              items: pending.map((p) => {
+                const item = items[p.i]!;
+                const { brand, menu } = item.ai_raw as { brand?: string | null; menu?: string | null };
+                const each = eachGrams(item);
+                return {
+                  i: p.i,
+                  brand,
+                  menu: menu ?? null,
+                  name: item.name,
+                  note: item.note,
+                  grams: each === null ? null : Math.round(each),
+                  // size = 1개(1잔)의 무게 g·mL, kcal = 그 1개의 열량 (무게를 모르면 100g당)
+                  candidates: p.candidates.map((c, k) => ({ k, name: c.name, size: c.size, kcal: Math.round((c.kcal * (c.size ?? 100)) / 100) })),
+                };
+              }),
+            }),
+          },
+        ],
+        responseSchema: BRAND_PICK_SCHEMA as unknown as Record<string, unknown>,
+      },
+      deps,
+    );
+    run.attempts += r.attempts;
+    run.tokensIn = (run.tokensIn ?? 0) + (r.tokensIn ?? 0);
+    run.tokensOut = (run.tokensOut ?? 0) + (r.tokensOut ?? 0);
+    const parsed = brandPickSchema.safeParse(JSON.parse(r.text));
+    if (!parsed.success) return out;
+    for (const pick of parsed.data.picks) {
+      const p = pending.find((x) => x.i === pick.i);
+      const menu = p && pick.k !== null ? p.candidates[pick.k] : undefined;
+      const filled = menu ? withBrandMenu(items[p!.i]!, menu, opts) : null;
+      if (filled) out.set(p!.i, filled);
+    }
+  } catch (err) {
+    // 고르기에 실패해도 분석 결과는 그대로 쓴다
+    if (err instanceof GeminiError) run.attempts += err.attempts;
+    else if (!(err instanceof SyntaxError)) throw err;
+  }
+  return out;
+}
+
+/** 열량이 이보다 적은 것(블랙커피, 물)은 찾지 않는다: 찾아도 달라지는 것이 없다 */
+const WORTH_SEARCHING_KCAL = 30;
+/** 브랜드를 모를 때 1개의 일반적인 값을 찾아볼 종류 (붕어빵, 호떡, 타코야끼) */
+const STREET: ReadonlySet<Category> = new Set(['디저트/간식', '분식']);
+
+/**
+ * 웹에서 값을 찾아볼 항목인가.
+ *  - menu: 파는 메뉴 — 브랜드를 알거나, 브랜드를 못 알아본 패스트푸드. 사진을 함께 보내 어느 메뉴인지부터 찾는다.
+ *  - typical: 개수로 세는 간식·길거리 음식인데 음식 자료에 같은 이름이 없는 것. 이름으로 1개의 일반적인 값을 찾는다.
+ * 영양성분을 읽은 항목(적힌 숫자가 정답이다)과 기억한 음식은 찾지 않는다.
+ */
+export function webNeed(item: AnalyzedItem, inDb: boolean): 'menu' | 'typical' | null {
+  if (item.from_label || remembered(item) || (item.nutrition?.kcal ?? 999) < WORTH_SEARCHING_KCAL) return null;
+  const { brand } = item.ai_raw as { brand?: unknown };
+  if (typeof brand === 'string' && brand.trim().length >= 2) return 'menu';
+  if (!pieceOf(item)) return null;
+  if (item.category === '패스트푸드') return 'menu';
+  return STREET.has(item.category) && !inDb ? 'typical' : null;
+}
+
 /** 먹은 양을 끝내 알 수 없는 음식 항목: 그 종류의 일반적인 1인분으로 채운다 (빈칸으로 두지 않는다) */
 function fillMissingGrams(item: AnalyzedItem): AnalyzedItem {
   if (item.amount_unit !== 'g' || item.estimated_grams !== null) return item;
@@ -836,6 +1063,46 @@ const genericOf = (item: AnalyzedItem): string | null => {
 };
 
 /**
+ * 파는 음식의 값을 웹에서 찾아 돌려준다 (찾은 항목만, 번호와 함께. null = 빼야 하는 항목). 실패하거나 시간이 모자라면 빈 목록 — 추정값이 그대로 남는다.
+ * 찾는 동안 기다리지 않고 추정값을 먼저 볼 수 있다: 시작할 때 onSpare 로 알리고, hurry 신호가 오면 그만 찾는다 (앱의 "바로 보기").
+ */
+async function fillFromWeb(
+  items: AnalyzedItem[],
+  inDb: (i: number) => boolean,
+  deps: WebDeps,
+  remainingMs: number,
+  run: Pick<FoodAnalysisRun, 'attempts' | 'tokensIn' | 'tokensOut'>,
+  /** 식약처 자료에서 이미 그 메뉴의 값을 찾은 항목 (찾지 않는다) */
+  skip: ReadonlySet<number> = new Set(),
+): Promise<Array<[number, AnalyzedItem | null]>> {
+  if (!deps.web || deps.hurry?.aborted) return [];
+  const asks = { menu: [] as FactAsk[], typical: [] as FactAsk[] };
+  items.forEach((item, i) => {
+    const need = skip.has(i) ? null : webNeed(item, inDb(i));
+    if (!need) return;
+    const { brand, menu } = item.ai_raw as { brand?: string | null; menu?: string | null };
+    const piece = pieceOf(item);
+    const each = item.estimated_grams === null ? null : Math.round(item.estimated_grams / (piece?.count ?? 1));
+    asks[need].push({ i, name: item.name, brand: need === 'menu' ? (brand ?? null) : null, menu: need === 'menu' ? (menu ?? null) : null, count: piece?.count ?? null, unit: piece?.unit ?? null, grams_each: each });
+  });
+  if (asks.menu.length + asks.typical.length === 0) return [];
+  const deadline = Math.min(remainingMs - 1_000, WEB_DEADLINE_MS);
+  const jobs = [asks.menu.length > 0 ? searchFacts(asks.menu, deps.images ?? [], deps, deadline, run) : null, asks.typical.length > 0 ? searchFacts(asks.typical, [], deps, deadline, run) : null];
+  deps.onSpare?.();
+  const hurried = new Promise<null>((resolve) => deps.hurry?.addEventListener('abort', () => resolve(null), { once: true }));
+  const found = await Promise.all(jobs.map((j) => (j ? Promise.race([j, hurried]) : null)));
+  const all = found.flatMap((m) => [...(m ?? [])]);
+  const filled = all.flatMap(([i, food]): Array<[number, AnalyzedItem | null]> => {
+    const next = food === 'part' ? null : withWebFood(items[i]!, food);
+    return next ? [[i, next]] : [];
+  });
+  // 다른 메뉴의 공식 값에 이미 들어 있는 항목은 뺀다 (그 메뉴의 값을 실제로 넣었을 때만)
+  return filled.length > 0 ? [...filled, ...all.filter(([, food]) => food === 'part').map(([i]): [number, null] => [i, null])] : [];
+}
+
+type WebDeps = FoodAiDeps & { /** 파는 음식의 값을 웹에서 찾는다 */ web?: boolean; images?: AnalysisImage[] };
+
+/**
  * 음식 항목마다 자료에서 같은 음식을 찾는다.
  *  ① 이름이 같으면(띄어쓰기·낱말 순서·표기 차이는 무시) 바로 쓴다. 없으면 세부 종류("차돌짬뽕" → 짬뽕_차돌박이), 흔한 이름("짬뽕") 순으로 찾아 사진의 추정과 반씩 섞는다.
  *  ② 같은 이름이 없으면 비슷한 이름의 후보를 뽑아, 같은 음식이 있는지 AI 에게 고르게 한다 (글자만 보내는 가벼운 요청 한 번).
@@ -844,18 +1111,27 @@ const genericOf = (item: AnalyzedItem): string | null => {
  *     그것도 없으면 그 음식의 일반적인 100g당 값을 추정하게 한다. 끝내 없으면 종류별 일반 비율이 남는다.
  *     어느 경우든 열량은 적힌 값이고, 탄·단·지는 kcal = 4·탄 + 4·단 + 9·지 가 되게 나눈다.
  * 영양성분에 탄·단·지까지 적혀 있던 항목은 건드리지 않는다.
+ *
+ * 브랜드를 알아본 음식은 먼저 그 업체의 메뉴 목록(자료의 프랜차이즈 메뉴)에서 같은 메뉴를 찾는다 (matchBrandMenus). 찾으면 그 값이 먼저다:
+ * 무게와 열량을 어림하지 않고 업체가 낸 1개의 무게와 값을 쓴다.
+ * 웹에서 찾기(fillFromWeb)는 설정으로 켰을 때만, 자료에서 찾지 못한 파는 음식에 쓴다.
  */
 export async function fillFromFoodDb(
   items: AnalyzedItem[],
   db: FoodDb,
-  deps: FoodAiDeps,
+  deps: WebDeps,
   remainingMs: number,
   run: Pick<FoodAnalysisRun, 'attempts' | 'tokensIn' | 'tokensOut'>,
 ): Promise<AnalyzedItem[]> {
   const out = [...items];
+  const brand = matchBrandMenus(items, db.menus);
+  for (const [i, item] of brand.exact) out[i] = item;
+  // 비슷한 메뉴 고르기와 웹에서 찾기는 아래의 자료 맞추기와 함께 시작하고, 끝에서 기다려 넣는다
+  const fromMenus = pickBrandMenus(items, brand.pending, deps, remainingMs, run);
+  const fromWeb = fillFromWeb(items, (i) => db.findExact(items[i]!.name) !== null, deps, remainingMs, run, new Set(brand.exact.keys()));
   const pending: Array<{ i: number; candidates: FoodDbEntry[] }> = [];
   out.forEach((item, i) => {
-    if (!needsDb(item)) return;
+    if (brand.exact.has(i) || !needsDb(item)) return;
     const generic = genericOf(item);
     const exact = db.findExact(item.name);
     if (exact) {
@@ -875,7 +1151,19 @@ export async function fillFromFoodDb(
     pending.push({ i, candidates });
   });
   // 따로 물어볼 시간이 없거나 실패하면 사진의 추정만으로 치우침을 바로잡는다
-  const finish = () => out.map((item) => fillMissingGrams(item.ai_raw.est === undefined ? withAiPer100(item, null) : item));
+  const finish = async () => {
+    const drop = new Set<number>();
+    for (const [i, item] of await fromWeb) {
+      if (item) out[i] = item;
+      else drop.add(i);
+    }
+    // 업체의 메뉴 목록에서 고른 값이 웹에서 찾은 값보다 먼저다
+    for (const [i, item] of await fromMenus) {
+      out[i] = item;
+      drop.delete(i);
+    }
+    return out.filter((_, i) => !drop.has(i)).map((item) => fillMissingGrams(item.ai_raw.official || item.ai_raw.est !== undefined ? item : withAiPer100(item, null)));
+  };
   if (pending.length === 0 || remainingMs < 3_500) return finish();
 
   try {
@@ -985,7 +1273,7 @@ export interface AnalysisImage {
  */
 export async function runFoodAnalysis(
   images: AnalysisImage[],
-  deps: FoodAiDeps & { deadlineMs?: number; /** 음식 자료. null 이면 찾지 않는다 (기본: 설정에 따라 data/foods.json) */ foodDb?: FoodDb | null; /** 이 사용자가 값을 정확히 아는 음식 (foodMemory) */ memory?: MemoryFood[] } = {},
+  deps: FoodAiDeps & { deadlineMs?: number; /** 음식 자료. null 이면 찾지 않는다 (기본: 설정에 따라 식약처에서 받아 둔 자료) */ foodDb?: FoodDb | null; /** 파는 음식의 값을 웹에서 찾는가 (기본: 설정대로. 유료 모델이 없으면 찾지 않는다) */ web?: boolean; /** 이 사용자가 값을 정확히 아는 음식 (foodMemory) */ memory?: MemoryFood[] } = {},
 ): Promise<FoodAnalysisRun> {
   const { model } = config.gemini;
   const run: FoodAnalysisRun = {
@@ -1019,7 +1307,7 @@ export async function runFoodAnalysis(
     // 음식 사진이면 100g당 값을 AI 의 기억 대신 식약처 자료에서 찾아 넣는다 (못 찾은 음식은 AI 추정값 그대로)
     const foodDb = deps.foodDb === undefined ? (config.gemini.foodDbLookup ? getFoodDb() : null) : deps.foodDb;
     const known = recallFoods(value.items, memory).map((item) => ({ ...item, ai_raw: { ...item.ai_raw, model: usedModel } }));
-    const items = foodDb ? await fillFromFoodDb(known, foodDb, deps, deadlineAt - Date.now(), run) : known.map(fillMissingGrams);
+    const items = foodDb ? await fillFromFoodDb(known, foodDb, { ...deps, web: deps.web ?? config.foodAi.webSearch, images }, deadlineAt - Date.now(), run) : known.map(fillMissingGrams);
     reapplyListTotal(items);
     run.result = { ...value, items: items.map(toPieces), model: usedModel };
     run.errorCode = null;

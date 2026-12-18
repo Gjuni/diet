@@ -1,14 +1,12 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { BACKEND_ROOT } from '../config.js';
+import type { BrandMenus } from './brandMenus.js';
 
 /**
- * 음식 영양성분 자료 (식품의약품안전처 "전국통합식품영양성분정보(음식)표준데이터", 공공데이터포털 15100070).
- * data/foods.json 은 scripts/build-food-db.mjs 가 원본에서 추려 만든다.
+ * 음식 영양성분 자료 (식품의약품안전처 식품영양성분DB 의 음식 묶음). 자료는 services/foodData.ts 가 식약처 API 에서 받아 만든다.
  *
  * 쓰는 곳: 사진 분석이 음식 이름을 알아내면, 100g당 영양값은 AI 의 기억 대신 이 자료에서 찾아 넣는다.
  *  - findExact: 이름이 같은 음식 (띄어쓰기·낱말 순서 차이는 같은 것으로 본다: "돌솥비빔밥" = "돌솥 비빔밥", "참치김밥" = "김밥_참치")
  *  - candidates: 이름이 비슷한 음식 몇 개 (같은 음식인지는 호출한 쪽이 따로 확인한다)
+ *  - menus: 프랜차이즈 업체의 메뉴 목록 (브랜드를 알아본 음식의 공식 값. services/brandMenus.ts)
  */
 export interface FoodDbEntry {
   name: string;
@@ -105,7 +103,11 @@ export class FoodDb {
   /** 기본 이름 → 세부 종류들: "짬뽕" → [짬뽕_차돌박이 (차돌박이), 짬뽕_삼선 (삼선) …] */
   private readonly variants = new Map<string, Array<{ it: Indexed; parts: string[] }>>();
 
-  constructor(entries: FoodDbEntry[]) {
+  constructor(
+    entries: FoodDbEntry[],
+    /** 프랜차이즈 업체의 메뉴 목록. 없으면 null */
+    readonly menus: BrandMenus | null = null,
+  ) {
     this.items = entries.map((entry) => {
       const keys = [...new Set(spellings(entry.name).map(nameKey).filter((k) => k.length >= 2))];
       const rank = ORIGIN_ORDER.indexOf(entry.origin);
@@ -183,22 +185,4 @@ export class FoodDb {
     scored.sort((a, b) => b.score - a.score || a.it.rank - b.it.rank || a.it.entry.name.length - b.it.entry.name.length);
     return scored.slice(0, limit).map((s) => s.it.entry);
   }
-}
-
-type Row = [string, string | null, string, string, number, number, number, number, number | null];
-
-let shared: FoodDb | null = null;
-
-/** data/foods.json 을 읽어 둔다 (처음 한 번). 파일이 없으면 빈 자료 — 사진 분석은 AI 추정값으로 계속 돈다 */
-export function getFoodDb(): FoodDb {
-  if (shared) return shared;
-  const file = path.join(BACKEND_ROOT, 'data', 'foods.json');
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as { foods: Row[] };
-    shared = new FoodDb(raw.foods.map(([name, , group, origin, kcal, carbs, protein, fat, serving_g]) => ({ name, group, origin, kcal, carbs, protein, fat, serving_g })));
-  } catch (err) {
-    console.warn(`[food-db] ${file} 을 읽지 못했습니다: ${(err as Error).message}`);
-    shared = new FoodDb([]);
-  }
-  return shared;
 }

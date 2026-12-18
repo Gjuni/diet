@@ -155,8 +155,10 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 - 가입 승인(`SIGNUP_REQUIRES_APPROVAL`, 기본 `true`): 새로 가입한 계정은 "승인 대기"가 되고, 관리자가 관리자 화면에서 "활성"을 눌러야 로그인할 수 있다.
 
 ### 음식 영양성분 자료
-- 음식 사진의 100g당 영양값은 식약처 "전국통합식품영양성분정보(음식)표준데이터"(공공데이터포털 15100070)에서 찾아 넣는다. 추린 자료가 `backend/data/foods.json` 에 있고, 서버가 시작할 때 읽는다.
-- 자료를 새로 받으려면: `cd backend && node scripts/build-food-db.mjs fetch <폴더> && node scripts/build-food-db.mjs build <폴더>`
+- 음식 사진의 100g당 영양값과 프랜차이즈 메뉴의 값은 식약처 "식품영양성분DB정보" API(공공데이터포털)에서 받은 자료에서 찾아 넣는다. 저장소에는 자료 파일이 없다.
+- `backend/.env` 에 `MFDS_FOOD_API_KEY`(공공데이터포털에서 활용신청한 일반 인증키)를 넣으면, 서버가 켤 때 음식 3천여 개와 프랜차이즈 메뉴 1만 5천여 개를 받아 `backend/data/cache/food-data.json` 에 두고 7일마다 다시 받는다(1~7분).
+- 미리 받아 두려면: `cd backend && npm run food:sync` (운영 서버: `npm run food:sync:prod`). 배포 스크립트(`deploy/update.sh`)가 다시 켜기 전에 받는다.
+- 이름으로 찾기("이 이름으로 영양값 찾기")는 받아 둔 자료에 없으면 같은 API 에서 제품(가공식품)을 찾는다.
 - `FOOD_DB_LOOKUP=false` 로 끄면 AI 추정값만 쓴다.
 
 ### 운동

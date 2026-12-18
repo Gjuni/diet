@@ -8,7 +8,7 @@ import { macroKcal, type RawLabel } from './labelMath.js';
 /**
  * 한 번 정확히 안 음식을 기억해 다음 사진 분석에 쓴다 (반드시 그 사용자의 기록만).
  *
- *  - 기억하는 값: 메뉴·영양성분표에서 읽은 값, 사용자가 직접 적거나 고친 값. AI 가 추정한 값은 기억하지 않는다
+ *  - 기억하는 값: 메뉴·영양성분표에서 읽은 값, 웹에서 찾은 그 메뉴의 공식 값, 사용자가 직접 적거나 고친 값. AI 가 추정한 값은 기억하지 않는다
  *    (틀린 추정이 굳거나, 분석이 좋아져도 옛날 값이 나오는 일이 없게).
  *  - 같은 음식인지는 사진을 본 AI 가 고르고(mine), 서버가 재료로 한 번 더 확인한다: 차돌짬뽕에 짬뽕의 값을 넣지 않는다.
  *  - 따로 저장하는 것은 없다. 식사 기록에서 그때그때 찾는다. 찾다가 실패해도 분석은 그대로 된다.
@@ -55,6 +55,8 @@ interface Row {
   label: RawLabel | null;
   shown: { carbs: number; protein: number; fat: number; kcal: number | null } | null;
   visible: unknown;
+  /** 웹에서 찾은 공식 값을 썼던 항목 (officialFacts) */
+  official: { brand?: string | null; typical?: boolean } | null;
 }
 
 const num = (v: number | string | null): number | null => (v === null ? null : Number(v));
@@ -73,7 +75,9 @@ function toMemory(r: Row): MemoryFood | null {
   const typed = r.typed && (serving || r.grams_source === 'user');
   const column = r.label?.per_serving ?? r.label?.per_total ?? null;
   const read = !!r.label && [r.label.per_serving, r.label.per_total, r.label.per_100].some((c) => typeof c?.kcal === 'number');
-  if ((!edited && !typed && !read) || nameKey(r.name).length < 2 || r.name === NAMELESS || (now.kcal ?? macroKcal(now)) <= 0) return null;
+  // 파는 메뉴의 공식 값: 다음 사진에 포장이 보이지 않아도 같은 메뉴로 알아보면 다시 찾지 않고 쓴다
+  const official = !!r.official?.brand && r.official.typical !== true;
+  if ((!edited && !typed && !read && !official) || nameKey(r.name).length < 2 || r.name === NAMELESS || (now.kcal ?? macroKcal(now)) <= 0) return null;
 
   const base = { name: r.name, category: r.category, visible: cleanVisible(r.visible) };
   if (serving) {
@@ -82,6 +86,11 @@ function toMemory(r: Row): MemoryFood | null {
   }
   const per100 = normalizePer100(now);
   if (!isValidPer100(per100)) return null;
+  const weight = num(r.grams);
+  if (official && !edited && weight !== null && weight > 0) {
+    const f = weight / 100;
+    return { ...base, per100, portion: { per: { carbs: per100.carbs * f, protein: per100.protein * f, fat: per100.fat * f, kcal: (per100.kcal ?? macroKcal(per100)) * f }, grams: weight, each: false } };
+  }
   // 표에 무게가 없고 열량만 적혀 있었다 → 믿을 수 있는 것은 "1인분의 열량"이고, 100g당 값은 그때 어림한 무게로 나눈 값이다
   const weightless = read && !edited && !r.label!.serving_grams && !r.label!.total_grams && !r.label!.per_100;
   const density = per100.kcal ?? macroKcal(per100);
@@ -100,7 +109,7 @@ export async function loadFoodMemory(db: Db, userId: string): Promise<FoodMemory
       `SELECT mi.name, mi.category, mi.amount_unit, mi.grams, mi.grams_source,
               mi.carbs_per_100g AS carbs, mi.protein_per_100g AS protein, mi.fat_per_100g AS fat, mi.kcal_per_100g AS kcal,
               mi.serving_name, mi.carbs_per_serving AS s_carbs, mi.protein_per_serving AS s_protein, mi.fat_per_serving AS s_fat, mi.kcal_per_serving AS s_kcal,
-              m.eaten_at, (mi.ai_raw IS NULL) AS typed, mi.ai_raw->'label' AS label, mi.ai_raw->'shown' AS shown, mi.ai_raw->'visible' AS visible
+              m.eaten_at, (mi.ai_raw IS NULL) AS typed, mi.ai_raw->'label' AS label, mi.ai_raw->'shown' AS shown, mi.ai_raw->'visible' AS visible, mi.ai_raw->'official' AS official
          FROM meals m JOIN meal_items mi ON mi.meal_id = m.id
         WHERE m.user_id = $1 AND m.local_date >= $2
         ORDER BY m.eaten_at DESC, mi.position

@@ -8,3 +8,5 @@ coverage/
 .DS_Store
 Thumbs.db
 .pglite/
+# 서버가 식약처 API 에서 받아 둔 음식 자료
+backend/data/cache/

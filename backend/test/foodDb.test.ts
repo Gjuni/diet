@@ -1,10 +1,11 @@
 import { dishKind, unbias } from '../src/services/dishBias.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fillFromFoodDb, plausibleMatch, runFoodAnalysis, validateFoodAnalysis, withFoodDb, type AnalyzedItem } from '../src/services/foodAnalysis.js';
-import { FoodDb, getFoodDb, nameKey, type FoodDbEntry } from '../src/services/foodDb.js';
+import { FoodDb, nameKey, type FoodDbEntry } from '../src/services/foodDb.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
 import { answerChunks, sse } from './helpers/fakeGemini.js';
+import { realDb } from './helpers/foodFixture.js';
 
 const entry = (name: string, kcal: number, carbs: number, protein: number, fat: number, extra: Partial<FoodDbEntry> = {}): FoodDbEntry => ({
   name,
@@ -74,10 +75,13 @@ describe('음식 자료에서 이름으로 찾기', () => {
     expect(DB.candidates('파인애플')).toEqual([]);
   });
 
-  it('저장소의 자료 파일을 읽는다', () => {
-    const db = getFoodDb();
-    expect(db.size).toBeGreaterThan(3000);
-    expect(db.findExact('김밥')).toMatchObject({ name: '김밥', kcal: 140, serving_g: 230 });
+  it('식약처 API 가 준 줄로 자료를 만든다 (음식 묶음만, 같은 이름은 믿을 만한 줄부터)', () => {
+    const db = realDb();
+    expect(db.size).toBeGreaterThan(40);
+    expect(db.findExact('김밥')).toMatchObject({ name: '김밥', origin: '가정식(분석값)', kcal: 140, serving_g: 230 });
+    // 품목대표에 섞여 오는 원재료(농축수산물)는 넣지 않는다
+    expect(db.candidates('멥쌀')).toEqual([]);
+    expect(db.menus!.size).toBeGreaterThan(30);
   });
 });
 
@@ -189,8 +193,8 @@ describe('먹은 양: 자료의 1인분을 사전값으로 쓴다', () => {
 describe('미세하게 다른 음식: 차돌짬뽕에 짬뽕의 값을 넣지 않는다', () => {
   const seen = (name: string, generic: string, per = { carbs: 10, protein: 5, fat: 4 }) => item(name, { per_100g: per, ai_raw: { name, generic_name: generic, per_100g: per } });
 
-  it('저장소의 자료에서 세부 종류를 찾는다 (줄여 쓴 말, 낱말 순서가 달라도)', () => {
-    const db = getFoodDb();
+  it('만든 자료에서 세부 종류를 찾는다 (줄여 쓴 말, 낱말 순서가 달라도)', () => {
+    const db = realDb();
     const find = (name: string, generic: string) => db.findVariant(name, generic)?.name ?? null;
     expect(find('차돌짬뽕', '짬뽕')).toBe('짬뽕_차돌박이');
     expect(find('차돌박이 짬뽕', '짬뽕')).toBe('짬뽕_차돌박이');
@@ -203,7 +207,7 @@ describe('미세하게 다른 음식: 차돌짬뽕에 짬뽕의 값을 넣지 �
 
   it('AI 를 더 부르지 않고 차돌박이 짬뽕의 값을 쓴다 (사진의 추정과 반씩)', async () => {
     const fetchImpl = vi.fn();
-    const [plain, beef] = await fillFromFoodDb([seen('짬뽕', '짬뽕'), seen('차돌짬뽕', '짬뽕')], getFoodDb(), { pool: new GeminiKeyPool(['k1']), fetchImpl }, 10_000, usage());
+    const [plain, beef] = await fillFromFoodDb([seen('짬뽕', '짬뽕'), seen('차돌짬뽕', '짬뽕')], realDb(), { pool: new GeminiKeyPool(['k1']), fetchImpl }, 10_000, usage());
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(plain!.db).toMatchObject({ name: '짬뽕', matched: 'name' });
     expect(beef!.db).toMatchObject({ name: '짬뽕_차돌박이', matched: 'similar' });
@@ -385,8 +389,8 @@ describe('자료를 그대로 믿지 않는다: 다른 음식에 맞춰지거나
     expect(withFoodDb(it_, measured, 'name').per_100g).toEqual({ carbs: 20.5, protein: 12.4, fat: 10.7, kcal: 227 });
   });
 
-  it('저장소의 자료: 밀키트가 없고, 성분을 더하면 100g 이 안 되던 계산값이 바로잡혀 있다', () => {
-    const db = getFoodDb();
+  it('만든 자료: 밀키트가 없고, 성분을 더하면 100g 이 안 되던 계산값이 바로잡혀 있다', () => {
+    const db = realDb();
     expect(db.candidates('양갈비구이', 20).some((c) => c.name.includes('간편조리'))).toBe(false);
     expect(db.findExact('탕수육')!.kcal).toBeGreaterThan(160); // 전에는 113
     expect(db.findExact('돼지갈비구이')!.protein).toBeGreaterThan(12); // 전에는 8
