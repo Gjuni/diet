@@ -43,7 +43,7 @@ export interface DraftItem {
   confidence: Confidence | null;
   /** 지금의 영양값이 어느 이름의 것인지. 이름을 고치면 달라진다 → 그 이름으로 값을 다시 찾을 수 있다 */
   valueName: string;
-  /** 웹에서 찾은 값이면 그 출처 ("맥도날드 공식 값"). 추정값이면 null */
+  /** 값의 출처 ("맥도날드 공식 값", "전에 기록한 값"). AI 가 어림한 값이면 null */
   official: string | null;
   /** 영양성분표에서 읽은 값인지 */
   fromLabel: boolean;
@@ -85,8 +85,8 @@ let seq = 0;
 const key = () => `d${Date.now().toString(36)}${(seq++).toString(36)}`;
 const s = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v));
 
-/** 공식 값의 출처를 짧게 */
-const officialText = (o: AnalyzedItem['official']): string | null => (!o ? null : o.official ? `${o.brand ?? '식약처'} 공식 값` : o.brand ? `${o.brand}, 웹에서 찾은 값` : '웹에서 찾은 값');
+/** 값의 출처를 짧게: 업체가 낸 값, 전에 기록한 값. AI 가 어림한 값이면 null */
+const sourceText = (it: AnalyzedItem): string | null => (it.official ? `${it.official.brand} 공식 값` : it.mine ? '전에 기록한 값' : null);
 
 const inputsOf = (v: Per100g | PerServing): MacroInputs => ({ carbs: s(v.carbs), protein: s(v.protein), fat: s(v.fat), kcal: s(v.kcal) });
 
@@ -139,7 +139,7 @@ export function draftFromAnalysis(it: AnalyzedItem, index: number | null = null)
     aiGrams: it.estimated_grams,
     confidence: it.grams_confidence,
     valueName: it.name,
-    official: officialText(it.official),
+    official: sourceText(it),
     fromLabel: it.from_label === true,
     label,
     pick: first ? { kind: first.kind, count: 1 } : null,
@@ -303,12 +303,18 @@ export function settleGrams(d: DraftItem): DraftItem {
   return { ...d, totalBasis: basisOf(d.total, g) };
 }
 
-/** 이름으로 영양값 찾기(POST /meals/lookup)에 보낼 값: 이름과 지금의 먹은 양 */
+/**
+ * 이름으로 영양값 찾기(POST /meals/lookup)에 보낼 값: 이름과 지금의 먹은 양.
+ * 먹은 양(g)은 그 음식의 것일 때만 보낸다: 사진에서 본 양이거나 직접 적은 양.
+ * 앞서 다른 이름으로 찾아 채워진 양은 보내지 않는다 (짬뽕 700g 이 과자의 양이 되면 안 된다) → 새 음식의 1인분으로 채워진다.
+ */
 export function lookupRequest(d: DraftItem) {
   const unit = d.unit === 'serving' ? pieceUnit(d.servingName) : null;
   const count = unit ? num(d.servings) : null;
   const known = count !== null && Number.isFinite(count) && count > 0 ? round1(count) : null;
-  const grams = d.unit === 'g' ? validGrams(d.grams) : known !== null && d.pieceGrams ? round1(d.pieceGrams * known) : null;
+  const fromPhoto = d.analysisIndex !== null;
+  const typed = d.unit === 'g' ? validGrams(d.grams) : null;
+  const grams = d.unit === 'g' ? (typed !== null && (fromPhoto || typed !== d.aiGrams) ? typed : null) : fromPhoto && known !== null && d.pieceGrams ? round1(d.pieceGrams * known) : null;
   return { name: d.name.trim(), unit: known === null ? null : unit, count: known, grams };
 }
 
@@ -493,7 +499,7 @@ export function ItemEditor({
       // 찾는 동안 이름을 또 고쳤으면 그 값은 쓰지 않는다
       if (latest.current.name.trim() !== request.name) return;
       if (item) onChange(applyLookup(latest.current, item));
-      else setMissed({ name: request.name, text: '찾지 못했어요. 브랜드와 메뉴를 함께 적어 보세요.' });
+      else setMissed({ name: request.name, text: '찾지 못했어요. 음식 이름을 다시 적어 보세요.' });
     } catch (err) {
       setMissed({ name: request.name, text: err instanceof ApiError ? err.message : '찾지 못했어요. 잠시 후 다시 해 주세요.' });
     } finally {
@@ -531,7 +537,7 @@ export function ItemEditor({
   const canUseServing = !byServing && draft.servingName !== '' && MACROS.some(([k]) => draft.perServing[k] !== '');
 
   const macroInputs = byServing ? draft.perServing : draft.mode === 'per100' ? draft.per100 : draft.total;
-  // 값을 직접 고치면 더는 업체의 공식 값이 아니다
+  // 값을 직접 고치면 더는 업체의 값도, 전에 기록한 값도 아니다
   const setMacro = (k: keyof MacroInputs, v: string) =>
     byServing
       ? set({ perServing: { ...draft.perServing, [k]: v }, official: null })

@@ -280,11 +280,6 @@ export const config = {
     },
     /** 앞의 AI 가 이만큼 답이 없으면 다음 AI 에게도 묻고 먼저 온 답을 쓴다. 0 = 실패했을 때만 넘어간다 */
     hedgeAfterMs: int('FOOD_AI_HEDGE_AFTER_MS', 15_000),
-    /**
-     * 파는 음식의 공식 영양값을 웹에서 찾는다 (services/officialFacts.ts). 기본은 끔:
-     * 유료 모델에만 있는 기능이고 사진 한 장의 비용이 4~8배가 된다. 켜면 식약처 자료에 없는 메뉴만 찾는다.
-     */
-    webSearch: bool('FOOD_WEB_SEARCH', false),
   },
   /**
    * 음식 영양성분 자료: 식품의약품안전처 식품영양성분DB API (공공데이터포털, services/mfdsApi.ts).
@@ -301,7 +296,7 @@ export const config = {
     cacheFile: str('FOOD_DATA_CACHE', path.join(BACKEND_ROOT, 'data', 'cache', 'food-data.json')),
   },
   analyzeDailyLimit: int('ANALYZE_DAILY_LIMIT', 50),
-  /** 이름으로 영양값 찾기: 사용자당 하루에 식약처 API·웹에서 찾을 수 있는 횟수 (받아 둔 자료에 있는 음식은 세지 않는다) */
+  /** 이름으로 영양값 찾기: 사용자당 하루에 받아 둔 자료 밖(AI 의 어림, 식약처 API)에서 찾을 수 있는 횟수 (전에 기록한 음식, 받아 둔 자료에 있는 음식은 세지 않는다) */
   foodLookupDailyLimit: int('FOOD_LOOKUP_DAILY_LIMIT', 30),
   /**
    * 사진 1장의 최대 크기. 앱이 올리기 전에 줄이므로 보통 300~600KB 다.

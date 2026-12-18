@@ -14,15 +14,11 @@ export interface MfdsRow {
   name: string;
   /** 음식 / 가공식품 / 원재료성 */
   group: string;
-  /** 품목대표(true) / 상용제품(false: 업체의 메뉴·제품) */
-  representative: boolean;
   /** 식품대분류: 찌개 및 전골류, 빵 및 과자류 … */
   category: string;
   /** 식품기원 코드 (가정식·외식·급식·프랜차이즈를 가른다) */
   originCode: string | null;
   maker: string | null;
-  /** 분석 / 산출 / 수집 */
-  method: string | null;
   /** 영양값의 기준: 100g 이면 'g', 100mL 이면 'mL'. 그 밖의 기준이면 null (쓰지 않는다) */
   basis: 'g' | 'mL' | null;
   /** 아래는 기준량(100g·100mL)당. 비어 있으면 null */
@@ -65,7 +61,6 @@ export interface MfdsDeps {
   fetchImpl?: typeof fetch;
   apiKey?: string;
   timeoutMs?: number;
-  signal?: AbortSignal;
 }
 
 export const MFDS_MAX_ROWS = 500;
@@ -96,11 +91,9 @@ export function toMfdsRow(raw: unknown): MfdsRow | null {
   return {
     name,
     group: text(r.DB_GRP_NM),
-    representative: text(r.DB_CLASS_NM) === '품목대표',
     category: text(r.FOOD_CAT1_NM),
     originCode: text(r.FOOD_OR_CD) || null,
     maker: text(r.MAKER_NM) || null,
-    method: text(r.CRT_MTH_NM) || null,
     basis,
     kcal: num(r.AMT_NUM1),
     water: num(r.AMT_NUM2),
@@ -128,7 +121,7 @@ export async function fetchMfds(query: MfdsQuery, deps: MfdsDeps = {}): Promise<
   let res: Response;
   let body: string;
   try {
-    res = await (deps.fetchImpl ?? fetch)(`${config.foodData.apiBase}/getFoodNtrCpntDbInq03?${q}`, { signal: deps.signal ? AbortSignal.any([deps.signal, timeout]) : timeout });
+    res = await (deps.fetchImpl ?? fetch)(`${config.foodData.apiBase}/getFoodNtrCpntDbInq03?${q}`, { signal: timeout });
     body = await res.text();
   } catch (err) {
     // fetch 의 오류에는 주소(인증키 포함)가 들어 있을 수 있다 → 종류만 남긴다

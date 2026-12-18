@@ -4,7 +4,7 @@ import { nameKey } from './foodDb.js';
  * 프랜차이즈 메뉴 (식약처 자료의 "상용제품" 가운데 음식 묶음: 업체가 낸 값). (docs/DECISIONS.md 49)
  *
  * 사진의 포장에서 브랜드를 알아보면, 무게와 열량을 어림하는 대신 그 업체의 메뉴 목록에서 같은 메뉴를 찾아 쓴다:
- * 빅맥은 223g, 582kcal 이다. 업체가 열량과 단백질만 낸 메뉴가 많다 → 비어 있는 탄수화물·지방은 열량 식으로 채운다 (officialFacts.completeMacros).
+ * 빅맥은 223g, 582kcal 이다. 업체가 열량과 단백질만 낸 메뉴가 많다 → 비어 있는 탄수화물·지방은 열량 식으로 채운다 (officialFood.completeMacros).
  *
  * 자료의 이름은 "분류_메뉴 [온도] [(크기)]" 꼴이다: "버거_빅맥 버거", "커피_아메리카노 아이스(ICED)", "라떼_제주 까망 라떼 핫(HOT) (Grande)".
  * 사진에서 읽은 이름("빅맥", "아이스 아메리카노 L")과는 낱말 순서·띄어쓰기·분류 낱말이 다르므로, 온도와 크기를 떼어 내고 견준다.
@@ -75,7 +75,6 @@ function parse(text: string, drop: ReadonlySet<string> = new Set()): Parsed {
 
 interface Indexed extends Parsed {
   menu: BrandMenu;
-  makerKey: string;
   bigrams: Set<string>[];
 }
 
@@ -130,7 +129,7 @@ export class BrandMenus {
       if (wordKey.length >= 2) for (const c of p.cores) if (c.length > wordKey.length + 1 && (c.endsWith(wordKey) || c.startsWith(wordKey))) cores.add(c.endsWith(wordKey) ? c.slice(0, -wordKey.length) : c.slice(wordKey.length));
       if (cores.size === 0) continue;
       const list = this.byMaker.get(makerKey) ?? [];
-      list.push({ menu, makerKey, cores: [...cores], temp: p.temp, size: p.size, bigrams: [...cores].map(bigramsOf) });
+      list.push({ menu, cores: [...cores], temp: p.temp, size: p.size, bigrams: [...cores].map(bigramsOf) });
       this.byMaker.set(makerKey, list);
       this.count += 1;
     }

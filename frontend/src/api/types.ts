@@ -252,8 +252,10 @@ export interface AnalyzedItem {
   from_label: boolean;
   /** 영양성분에서 읽은, 고를 수 있는 분량들 (아니면 null) */
   label: LabelView | null;
-  /** 웹에서 찾은 값을 쓴 항목이면 그 메뉴 (official = 업체·식약처의 공식 값, 아니면 영양정보 사이트의 값) */
-  official?: { brand: string | null; menu: string; official: boolean } | null;
+  /** 업체가 낸 값(식약처 자료의 그 업체 메뉴·제품)을 쓴 항목이면 그 업체와 메뉴 */
+  official?: { brand: string; menu: string } | null;
+  /** 전에 기록한 값을 그대로 쓴 항목 (이름으로 찾기) */
+  mine?: boolean;
   nutrition: { carbs_g: number; protein_g: number; fat_g: number; kcal: number } | null;
 }
 

@@ -395,7 +395,7 @@ describe('이름으로 영양값 찾기', () => {
   };
   const official: AnalyzedItem = {
     ...guess, name: '맥도날드 에그 맥머핀', category: '기타', grams_confidence: 'high', serving: { name: '1개', count: 2, per: { carbs: 30.4, protein: 19, fat: 12, kcal: 306 }, grams: 140 },
-    official: { brand: '맥도날드', menu: '에그 맥머핀', official: true },
+    official: { brand: '맥도날드', menu: '에그 맥머핀' },
   };
 
   it('이름과 지금의 먹은 양을 보낸다: 개수로 세면 단위와 개수, 아니면 g', () => {
@@ -403,6 +403,19 @@ describe('이름으로 영양값 찾기', () => {
     expect(lookupRequest(d)).toEqual({ name: '맥도날드 에그 맥머핀', unit: '개', count: 2, grams: 420 });
     expect(lookupRequest({ ...emptyDraft(), name: ' 김치찌개 ' })).toEqual({ name: '김치찌개', unit: null, count: null, grams: null });
     expect(lookupRequest({ ...emptyDraft(), name: '김치찌개', grams: '300' })).toMatchObject({ grams: 300, unit: null });
+  });
+
+  it('앞서 다른 이름으로 찾아 채워진 양은 보내지 않는다 (직접 고친 양과 사진에서 본 양만 보낸다)', () => {
+    const jjamppong: AnalyzedItem = { ...guess, name: '차돌짬뽕', amount_unit: 'g', serving: null, estimated_grams: 700, per_100g: { carbs: 8.4, protein: 4, fat: 2.9 } };
+    const filled = applyLookup({ ...emptyDraft(), name: '차돌짬뽕' }, jjamppong);
+    expect(filled.grams).toBe('700');
+    expect(lookupRequest({ ...filled, name: '포카칩' })).toEqual({ name: '포카칩', unit: null, count: null, grams: null });
+    expect(lookupRequest({ ...filled, name: '포카칩', grams: '66' })).toMatchObject({ grams: 66 });
+    // 사진에서 본 양은 이름을 고쳐도 그 음식의 양이다
+    expect(lookupRequest({ ...draftFromAnalysis(jjamppong, 0), name: '삼선짬뽕' })).toMatchObject({ grams: 700 });
+    // 개수로 세는 음식: 앞서 찾은 1개의 무게를 다른 음식에 넘기지 않는다
+    const donut = applyLookup({ ...emptyDraft(), name: '도넛' }, official);
+    expect(lookupRequest({ ...donut, name: '왕만두' })).toEqual({ name: '왕만두', unit: '개', count: 2, grams: null });
   });
 
   it('찾은 값으로 채운다: 이름·카테고리·분석 결과의 자리는 그대로, 값과 무게는 공식 값', () => {
@@ -423,9 +436,19 @@ describe('이름으로 영양값 찾기', () => {
     expect(draftToPayload(typed, 'ai')).toMatchObject({ grams: 60, grams_source: 'user' });
   });
 
-  it('출처: 공식 값이 아니면 비어 있고, 웹에서 찾은 값은 그렇게 적는다', () => {
+  it('출처: AI 가 어림한 값이면 비어 있고, 업체가 낸 값과 전에 기록한 값은 그렇게 적는다', () => {
     expect(draftFromAnalysis(guess).official).toBeNull();
-    expect(draftFromAnalysis({ ...official, official: { brand: null, menu: '붕어빵', official: false } }).official).toBe('웹에서 찾은 값');
-    expect(draftFromAnalysis({ ...official, official: { brand: '써브웨이', menu: '에그마요', official: false } }).official).toBe('써브웨이, 웹에서 찾은 값');
+    expect(draftFromAnalysis(official).official).toBe('맥도날드 공식 값');
+    expect(draftFromAnalysis({ ...guess, mine: true }).official).toBe('전에 기록한 값');
+  });
+
+  it('전에 기록한 값을 받으면 그때의 양과 값으로 채우고, 값을 고치면 출처가 지워진다', () => {
+    const past: AnalyzedItem = { ...guess, name: '우리집 김밥', category: '분식', amount_unit: 'g', serving: null, estimated_grams: 250, grams_confidence: 'high', per_100g: { carbs: 20, protein: 5, fat: 4.5, kcal: 140.5 }, mine: true };
+    const next = applyLookup({ ...emptyDraft(), name: '우리집 김밥' }, past);
+    expect(next).toMatchObject({ name: '우리집 김밥', category: '한식', grams: '250', official: '전에 기록한 값', valueName: '우리집 김밥' });
+    expect(eaten(next)!.kcal).toBeCloseTo(351.3, 1);
+    // 이름으로 어림한 값: 출처는 비어 있고 정확도가 낮음으로 온다 → 화면에 "AI 추정"으로 보인다
+    const rough = applyLookup({ ...emptyDraft(), name: '차돌짬뽕' }, { ...past, name: '차돌짬뽕', mine: undefined, grams_confidence: 'low', estimated_grams: 600 });
+    expect(rough).toMatchObject({ official: null, confidence: 'low', aiGrams: 600, grams: '600' });
   });
 });

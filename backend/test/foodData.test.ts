@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BrandMenus } from '../src/services/brandMenus.js';
 import { __resetFoodAiForTests } from '../src/services/foodAi.js';
-import { fillFromFoodDb, runFoodAnalysis, type AnalyzedItem } from '../src/services/foodAnalysis.js';
+import { fillFromFoodDb, type AnalyzedItem } from '../src/services/foodAnalysis.js';
 import { __setFoodDataForTests, buildFoodData, downloadFoodRows, getFoodDb, readFoodCache, refreshFoodData } from '../src/services/foodData.js';
 import { FoodDb } from '../src/services/foodDb.js';
 import { __resetProductsForTests, lookupFoodByName, searchProducts } from '../src/services/foodLookup.js';
@@ -35,7 +35,7 @@ describe('식약처 API 호출', () => {
     const r = await fetchMfds({ name: '비비고 왕교자', maker: '씨제이', cls: '상용제품', rows: 9999 }, { fetchImpl: fetchImpl as unknown as typeof fetch, apiKey: KEY });
     expect(r).toEqual({
       total: 1,
-      rows: [{ name: '비비고 왕교자', group: '가공식품', representative: false, category: '만두류', originCode: null, maker: '씨제이제일제당㈜', method: '수집', basis: 'g', kcal: 190, water: null, protein: 7, fat: 9, ash: null, carbs: 20, sugar: 2, size: 1050, servingRef: 150 }],
+      rows: [{ name: '비비고 왕교자', group: '가공식품', category: '만두류', originCode: null, maker: '씨제이제일제당㈜', basis: 'g', kcal: 190, water: null, protein: 7, fat: 9, ash: null, carbs: 20, sugar: 2, size: 1050, servingRef: 150 }],
     });
     const url = new URL(fetchImpl.mock.calls[0]![0]);
     expect(url.pathname).toBe('/1471000/FoodNtrCpntDbInfo03/getFoodNtrCpntDbInq03');
@@ -258,7 +258,7 @@ describe('사진 분석: 브랜드를 알아본 음식은 그 업체의 메뉴 �
       estimated_grams: 223, // 사진으로 본 210g 이 아니라 업체가 낸 223g
       grams_confidence: 'high',
       per_100g: { kcal: 261, carbs: 22.4, protein: 12.1, fat: 13.9 },
-      official: { brand: '맥도날드', menu: '빅맥 버거', official: true },
+      official: { brand: '맥도날드', menu: '빅맥 버거' },
       note: null,
       db: null,
     });
@@ -277,7 +277,7 @@ describe('사진 분석: 브랜드를 알아본 음식은 그 업체의 메뉴 �
   it('음료: 크기를 적지 않았으면 본 양에 가까운 것. 열량이 거의 없어도 업체 값을 쓴다', async () => {
     const drink = seen('아이스 아메리카노', { brand: '메가커피', menu: '아이스 아메리카노', count: null, unit: null, grams_each: null, per_100g: { carbs: 0.5, protein: 0.1, fat: 0 } }, { category: '음료', estimated_grams: 600, per_100g: { carbs: 0.5, protein: 0.1, fat: 0 } });
     const [ame] = await fillFromFoodDb([drink], db, { pool: new GeminiKeyPool(['k1']), fetchImpl: vi.fn(), tuning }, 10_000, usage());
-    expect(ame).toMatchObject({ name: '아이스 아메리카노', estimated_grams: 710, official: { brand: '메가MGC커피', official: true } });
+    expect(ame).toMatchObject({ name: '아이스 아메리카노', estimated_grams: 710, official: { brand: '메가MGC커피' } });
     expect(Math.round(ame!.nutrition!.kcal)).toBe(14);
   });
 
@@ -300,7 +300,7 @@ describe('사진 분석: 브랜드를 알아본 음식은 그 업체의 메뉴 �
       10_000,
       run,
     );
-    expect(out[0]).toMatchObject({ name: '맥스파이시상하이 버거', estimated_grams: 246, official: { brand: '맥도날드', official: true } });
+    expect(out[0]).toMatchObject({ name: '맥스파이시상하이 버거', estimated_grams: 246, official: { brand: '맥도날드' } });
     expect(Math.round(out[0]!.nutrition!.kcal)).toBe(502);
     // 고르지 않은 항목은 추정값 그대로다 (공식 값이라고 하지 않는다)
     expect(out[1]!.official ?? null).toBeNull();
@@ -323,21 +323,6 @@ describe('사진 분석: 브랜드를 알아본 음식은 그 업체의 메뉴 �
     expect(out[0]).toBe(label);
     for (const it_ of out.slice(1)) expect(it_.official ?? null).toBeNull();
   });
-
-  it('웹에서 찾기는 기본으로 꺼져 있다: 유료 모델이 있어도 검색 도구를 쓰지 않는다', async () => {
-    const bodies: any[] = [];
-    const photo = { image_type: 'food', is_food: true, items: [{ name: '토마토 치킨버거', brand: '버거왕', menu: '토마토 치킨버거', category: '패스트푸드', estimated_grams: 200, grams_confidence: 'medium', per_100g: { carbs: 22, protein: 12, fat: 12 }, count: 1, unit: '개', grams_each: 200, note: null, from_label: false, label: null }] };
-    const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => {
-      const body = JSON.parse(init.body as string);
-      bodies.push(body);
-      const answer = bodies.length === 1 ? photo : { picks: [] };
-      return json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify(answer) }] }], usage: { input_tokens: 1, output_tokens: 1 } });
-    });
-    const paid = [{ provider: 'openai' as const, model: 'gpt-test', effort: 'medium', apiKey: 'k', apiBase: 'https://api.openai.com/v1', keyId: 'o1' }];
-    const r = await runFoodAnalysis([{ data: Buffer.from('jpg'), mimeType: 'image/jpeg' }], { fetchImpl: fetchImpl as unknown as typeof fetch, pool: new GeminiKeyPool([]), paid, paidHedgeAfterMs: 0, foodDb: db });
-    expect(r.result?.items).toHaveLength(1);
-    expect(bodies.some((b) => b.tools)).toBe(false);
-  });
 });
 
 describe('이름으로 영양값 찾기: 받아 둔 자료 → 식약처 API 의 제품', () => {
@@ -351,31 +336,51 @@ describe('이름으로 영양값 찾기: 받아 둔 자료 → 식약처 API 의
       return page(hit);
     });
   const mfds = (fetchImpl: unknown) => ({ fetchImpl: fetchImpl as typeof fetch, apiKey: KEY });
+  /**
+   * AI 흉내. 이름을 어림하는 요청에는 "제품 이름이고 값은 모른다"고 답하고(→ 식약처 API 의 답을 기다린다),
+   * 비슷한 제품 가운데 고르는 요청에는 pick 이 고른 이름의 번호를 답한다.
+   */
+  const ai = (pick: () => string | null = () => null) => {
+    const picks: any[] = [];
+    const fetchImpl = vi.fn(async (_u: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string);
+      const sent = JSON.parse(body.contents[0].parts[0].text);
+      if (!(body.systemInstruction.parts[0].text as string).includes('메뉴 목록')) return sse(answerChunks({ k: null, packaged: true, per_100g: null, serving_g: null }), init.signal);
+      picks.push(sent.items[0]);
+      const k = (sent.items[0].candidates as Array<{ k: number; name: string }>).find((c) => c.name === pick())?.k ?? null;
+      return sse(answerChunks({ picks: [{ i: 0, k }] }), init.signal);
+    });
+    return { picks, fetchImpl, deps: { foodDb: db, pool: new GeminiKeyPool(['k1']), fetchImpl, tuning } };
+  };
 
   it('브랜드로 시작하는 이름은 그 업체의 메뉴에서 찾는다 (API·AI 를 부르지 않는다)', async () => {
     const none = vi.fn();
     const run = { ...usage(), remote: false };
     const r = await lookupFoodByName({ name: '맥도날드 빅맥', unit: '개', count: 2, grams: 420 }, { foodDb: db, fetchImpl: none, mfds: mfds(none) }, run);
-    expect(r).toMatchObject({ name: '맥도날드 빅맥', amount_unit: 'serving', serving: { name: '1개', count: 2, grams: 223 }, official: { brand: '맥도날드', official: true } });
+    expect(r).toMatchObject({ name: '맥도날드 빅맥', amount_unit: 'serving', serving: { name: '1개', count: 2, grams: 223 }, official: { brand: '맥도날드', menu: '빅맥 버거' } });
     expect(Math.round(r!.nutrition!.kcal)).toBe(1164);
     expect(none).not.toHaveBeenCalled();
     expect(run.remote).toBe(false);
     // 양을 모르면 업체가 낸 1개의 무게
-    expect(await lookupFoodByName({ name: '스타벅스 아이스 카페 라떼' }, { foodDb: db, mfds: mfds(none) })).toMatchObject({ estimated_grams: 355, official: { brand: '스타벅스' } });
+    expect(await lookupFoodByName({ name: '스타벅스 아이스 카페 라떼' }, { foodDb: db, fetchImpl: none, mfds: mfds(none) })).toMatchObject({ estimated_grams: 355, official: { brand: '스타벅스' } });
+    // "맥도날드 1955 버거": 숫자로 시작하는 메뉴 이름을 브랜드에 붙여 읽지 않는다
+    expect(await lookupFoodByName({ name: '맥도날드 1955 버거' }, { foodDb: db, fetchImpl: none, mfds: mfds(none) })).toMatchObject({ estimated_grams: 264, official: { menu: '1955 버거' } });
   });
 
   it('받아 둔 자료에 없으면 식약처 API 에서 제품을 찾는다. 여러 번 나눠 먹는 포장은 1회 섭취참고량을 쓴다', async () => {
     const fetchImpl = api([product('비비고 왕교자'), product('비비고 왕교자 김치'), product('왕교자 젤리', { MAKER_NM: '서주푸드(주)2공장' })]);
+    const a = ai();
     const run = { ...usage(), remote: false };
-    const r = await lookupFoodByName({ name: '비비고 왕교자' }, { foodDb: db, mfds: mfds(fetchImpl) }, run);
-    expect(r).toMatchObject({ name: '비비고 왕교자', estimated_grams: 150, per_100g: { kcal: 190, carbs: 20, protein: 7, fat: 9 }, official: { brand: '씨제이제일제당', menu: '비비고 왕교자', official: true } });
+    const r = await lookupFoodByName({ name: '비비고 왕교자' }, { ...a.deps, mfds: mfds(fetchImpl) }, run);
+    expect(r).toMatchObject({ name: '비비고 왕교자', estimated_grams: 150, per_100g: { kcal: 190, carbs: 20, protein: 7, fat: 9 }, official: { brand: '씨제이제일제당', menu: '비비고 왕교자' } });
     expect(Math.round(r!.nutrition!.kcal)).toBe(285);
-    expect(run).toMatchObject({ remote: true, attempts: 0 });
+    expect(run).toMatchObject({ remote: true, attempts: 1 });
+    expect(a.picks).toEqual([]); // 이름이 같은 제품이 있으면 고르라고 묻지 않는다
     // 먹은 양을 알면 그 양으로 계산한다
-    expect(Math.round((await lookupFoodByName({ name: '비비고 왕교자', grams: 300 }, { foodDb: db, mfds: mfds(fetchImpl) }))!.nutrition!.kcal)).toBe(570);
-    // 같은 이름은 다시 묻지 않는다
+    expect(Math.round((await lookupFoodByName({ name: '비비고 왕교자', grams: 300 }, { ...a.deps, mfds: mfds(fetchImpl) }))!.nutrition!.kcal)).toBe(570);
+    // 같은 이름은 API 에 다시 묻지 않는다
     const asked = fetchImpl.mock.calls.length;
-    await lookupFoodByName({ name: '비비고  왕교자' }, { foodDb: db, mfds: mfds(fetchImpl) });
+    await lookupFoodByName({ name: '비비고  왕교자' }, { ...a.deps, mfds: mfds(fetchImpl) });
     expect(fetchImpl.mock.calls.length).toBe(asked);
   });
 
@@ -384,7 +389,7 @@ describe('이름으로 영양값 찾기: 받아 둔 자료 → 식약처 API 의
     const fetchImpl = api([ramen('415', '120g'), ramen('420', '120g'), ramen('425', '120g'), product('신라면블랙', { MAKER_NM: '(주)농심' })]);
     const hit = await searchProducts('농심 신라면', mfds(fetchImpl));
     expect(hit!.exact).toMatchObject({ maker: '농심', name: '신라면', kcal: 420, size: 120 });
-    const r = await lookupFoodByName({ name: '농심 신라면' }, { foodDb: db, mfds: mfds(fetchImpl) });
+    const r = await lookupFoodByName({ name: '농심 신라면' }, { ...ai().deps, mfds: mfds(fetchImpl) });
     expect(r).toMatchObject({ estimated_grams: 120, official: { brand: '농심' } });
     expect(Math.round(r!.nutrition!.kcal)).toBe(504);
   });
@@ -392,35 +397,23 @@ describe('이름으로 영양값 찾기: 받아 둔 자료 → 식약처 API 의
   it('이름이 같은 제품이 없으면 비슷한 것 가운데 AI 가 고른다. 고르지 않으면 null', async () => {
     const fetchImpl = api([product('비비고 왕교자 김치'), product('비비고 왕교자 골드', { AMT_NUM1: '200.000' })]);
     let wanted: string | null = '비비고 왕교자 골드';
-    const sent: any[] = [];
-    const ai = vi.fn(async (_u: string, init: RequestInit) => {
-      const item = JSON.parse(JSON.parse(init.body as string).contents[0].parts[0].text).items[0];
-      sent.push(item);
-      const k = (item.candidates as Array<{ k: number; name: string }>).find((c) => c.name === wanted)?.k ?? null;
-      return sse(answerChunks({ picks: [{ i: 0, k }] }), init.signal);
-    });
-    const deps = { foodDb: db, mfds: mfds(fetchImpl), pool: new GeminiKeyPool(['k1']), fetchImpl: ai, tuning };
+    const a = ai(() => wanted);
     const run = { ...usage(), remote: false };
-    const r = await lookupFoodByName({ name: '비비고 왕교자 만두' }, deps, run);
-    expect(r).toMatchObject({ name: '비비고 왕교자 만두', estimated_grams: 150, per_100g: { kcal: 200 }, official: { menu: '비비고 왕교자 골드', official: true } });
-    expect(run).toMatchObject({ remote: true, attempts: 1 });
-    expect(sent[0].candidates.map((c: { name: string }) => c.name).sort()).toEqual(['비비고 왕교자 골드', '비비고 왕교자 김치']);
+    const r = await lookupFoodByName({ name: '비비고 왕교자 만두' }, { ...a.deps, mfds: mfds(fetchImpl) }, run);
+    expect(r).toMatchObject({ name: '비비고 왕교자 만두', estimated_grams: 150, per_100g: { kcal: 200 }, official: { menu: '비비고 왕교자 골드' } });
+    expect(run).toMatchObject({ remote: true, attempts: 2 });
+    expect(a.picks[0].candidates.map((c: { name: string }) => c.name).sort()).toEqual(['비비고 왕교자 골드', '비비고 왕교자 김치']);
     __resetProductsForTests();
     wanted = null;
-    expect(await lookupFoodByName({ name: '비비고 왕교자 만두' }, deps)).toBeNull();
+    expect(await lookupFoodByName({ name: '비비고 왕교자 만두' }, { ...a.deps, mfds: mfds(fetchImpl) })).toBeNull();
   });
 
-  it('어디에도 없거나 API 가 실패하면 null. 하루 횟수를 다 썼으면 API 를 부르지 않는다', async () => {
-    const empty = api([]);
-    expect(await lookupFoodByName({ name: '아무도모르는음식' }, { foodDb: db, mfds: mfds(empty) })).toBeNull();
+  it('API 가 실패하거나 키가 없으면 제품은 찾지 못한다 (AI 가 값을 모르면 null)', async () => {
     const down = vi.fn(async () => new Response('x', { status: 503 }));
-    const run = { ...usage(), remote: false };
-    expect(await lookupFoodByName({ name: '어떤제품' }, { foodDb: db, mfds: mfds(down) }, run)).toBeNull();
-    expect(run.remote).toBe(false);
-    const never = vi.fn();
-    expect(await lookupFoodByName({ name: '어떤제품' }, { foodDb: db, mfds: mfds(never), remote: false, web: true })).toBeNull();
-    expect(never).not.toHaveBeenCalled();
-    // 키가 없으면(테스트 환경) 찾지 않는다
+    expect(await lookupFoodByName({ name: '어떤제품' }, { ...ai().deps, mfds: mfds(down) })).toBeNull();
+    expect(down).toHaveBeenCalled();
+    // 키가 없으면(테스트 환경) API 를 부르지 않는다
     expect(await searchProducts('어떤제품')).toBeNull();
+    expect(await lookupFoodByName({ name: '어떤제품' }, ai().deps)).toBeNull();
   });
 });
