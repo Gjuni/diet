@@ -9,7 +9,7 @@ import { parseStoredPassword, verifyPassword, type StoredPassword } from '../lib
 import { addDays, clock, todayKst } from '../lib/time.js';
 import { signAdminToken } from '../lib/tokens.js';
 import { verifyTotp } from '../lib/totp.js';
-import { closeAccount, purgeUserRecords } from './authService.js';
+import { closeAccount } from './authService.js';
 import { seedUserDefaults } from './defaults.js';
 import { paidStatus } from './foodAi.js';
 import { keyFingerprint, quotaDayKey } from './geminiKeyPool.js';
@@ -22,7 +22,7 @@ import { getLabelVerifier } from './verifyLabel.js';
  *  - ADMIN_TOTP_SECRET 을 넣으면 인증 앱의 6자리 코드도 있어야 한다 (2단계 인증).
  *  - 로그인하면 관리자 전용 토큰(1시간)을 준다. 일반 계정의 토큰과 키가 달라 서로 바꿔 쓸 수 없다.
  *  - 볼 수 있는 것: 가입한 계정(활성 / 승인 대기), 서버 여유 공간·메모리·DB 크기, AI 사용량.
- *  - 할 수 있는 것: 가입 승인(활성으로), 계정 삭제(기록까지 모두), 기록만 지우기.
+ *  - 할 수 있는 것: 가입 승인(활성으로), 계정 삭제(기록까지 모두).
  */
 
 interface AdminAccount {
@@ -169,7 +169,7 @@ export async function approveUser(userId: string): Promise<void> {
   console.info(`[admin] 가입 승인 user=${userId}`);
 }
 
-/** 지우는 요청에는 대상 계정의 이메일을 함께 적는다: 다른 계정을 잘못 지우는 실수와, 토큰만으로 아무 계정이나 지우는 일을 줄인다 */
+/** 계정을 지우는 요청에는 대상 계정의 이메일을 함께 적는다: 다른 계정을 잘못 지우는 실수와, 토큰만으로 아무 계정이나 지우는 일을 줄인다 */
 async function assertTargetEmail(userId: string, email: string): Promise<void> {
   const row = await queryOne<{ email: string }>(pool, `SELECT email FROM users WHERE id = $1 AND deleted_at IS NULL`, [userId]);
   if (!row) throw notFound('계정을 찾을 수 없습니다.');
@@ -181,16 +181,6 @@ export async function deleteUser(userId: string, email: string): Promise<void> {
   await assertTargetEmail(userId, email);
   await withTransaction((db) => closeAccount(db, userId));
   console.info(`[admin] 계정 삭제 user=${userId}`);
-}
-
-/** 기록만 지우기: 계정·프로필(목표 칼로리 등)은 남기고 식사·운동·가계부·체중 기록을 모두 지운다. 기본 카테고리는 다시 만든다 */
-export async function resetUserRecords(userId: string, email: string): Promise<void> {
-  await assertTargetEmail(userId, email);
-  await withTransaction(async (db) => {
-    await purgeUserRecords(db, userId);
-    await seedUserDefaults(db, userId);
-  });
-  console.info(`[admin] 기록 삭제 user=${userId}`);
 }
 
 // -----------------------------------------------------------------------------

@@ -5,7 +5,7 @@ import { clientInfo } from '../lib/http.js';
 import { TokenError, verifyAdminToken } from '../lib/tokens.js';
 import { parse, parseUuidParam } from '../lib/validate.js';
 import { adminLoginLimiter } from '../middleware/rateLimits.js';
-import { adminAccount, adminLogin, approveUser, deleteUser, listUsers, overview, resetUserRecords } from '../services/adminService.js';
+import { adminAccount, adminLogin, approveUser, deleteUser, listUsers, overview } from '../services/adminService.js';
 
 /**
  * 관리자 API (/api/admin)
@@ -27,7 +27,7 @@ const loginSchema = z.object({
   /** 인증 앱의 6자리 코드 (2단계 인증을 켰을 때) */
   code: z.string().max(12).optional(),
 });
-/** 지우는 요청: 대상 계정의 이메일을 함께 적는다 */
+/** 계정을 지우는 요청: 대상 계정의 이메일을 함께 적는다 */
 const targetSchema = z.object({ email: z.string({ message: '대상 계정의 이메일을 적어 주세요.' }).min(1).max(254) });
 
 adminRouter.post('/login', adminLoginLimiter, async (req, res) => {
@@ -68,10 +68,4 @@ adminRouter.post('/users/:id/approve', async (req, res) => {
 adminRouter.delete('/users/:id', async (req, res) => {
   await deleteUser(parseUuidParam(req.params.id), parse(targetSchema, req.body).email);
   res.json({ deleted: true });
-});
-
-/** POST /api/admin/users/:id/reset-records — 계정은 남기고 기록만 모두 지운다 */
-adminRouter.post('/users/:id/reset-records', async (req, res) => {
-  await resetUserRecords(parseUuidParam(req.params.id), parse(targetSchema, req.body).email);
-  res.json({ reset: true });
 });

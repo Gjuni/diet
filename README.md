@@ -117,7 +117,7 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 | stats | `GET /stats/weight?range=1w\|1m\|3m\|all`, `GET /stats/weekly-calories`, `GET /stats/macro-ratio?range=week\|1m\|3m` |
 | adjustments | `GET /adjustments`, `POST /adjustments/:id/reject` |
 | coach | `POST /coach/target-advice`(목표 칼로리 추천) |
-| admin | `POST /admin/login` · `GET /admin/overview`(서버·DB·AI 사용량) · `GET /admin/users` · `POST /admin/users/:id/approve` · `POST /admin/users/:id/reset-records` · `DELETE /admin/users/:id` — 관리자 토큰 필요 |
+| admin | `POST /admin/login` · `GET /admin/overview`(서버·DB·AI 사용량) · `GET /admin/users` · `POST /admin/users/:id/approve` · `DELETE /admin/users/:id` — 관리자 토큰 필요 |
 | **workouts** | `GET /workouts/categories`(카테고리·종목 트리) · `POST/PATCH/DELETE /workouts/categories[/:id]` · `POST/PATCH/DELETE /workouts/exercises[/:id]` · `GET /workouts/days/:date` · `POST /workouts/sessions`(`{ exercise_id, date, time?, sets[] }`) · `PATCH/DELETE /workouts/sessions/:id`(세트 전체 교체) · `GET /workouts/stats?range=1w\|1m\|3m\|1y` |
 | **money** | `GET /money/categories` · `POST/PATCH/DELETE /money/categories[/:id]`(삭제는 soft) · `GET /money/records?month=YYYY-MM&q=검색어` · `POST /money/records`(`{ kind, category_id, amount, memo?, occurred_at }`) · `PATCH/DELETE /money/records/:id` · `POST /money/scans?wait=초&fixed=1`(사진 1장 읽기) · `GET /money/scans/:id?wait=초&seen=상태` · `DELETE /money/scans/:id` · `POST /money/batch`(`{ batch_id, records[], fixed[] }`, 한 번에 저장) · `GET /money/calendar?month=YYYY-MM` · `GET /money/stats?range=1w\|1m\|3m\|1y` |
 | **home** | `GET /home/today` — 오늘 지출, 섭취 kcal/목표, 운동 여부, 최근 체중 |
@@ -151,7 +151,7 @@ TEST_DATABASE_URL=postgres://<CREATEDB 권한 계정>:<비밀번호>@127.0.0.1:5
 ### 관리자 화면과 가입 승인
 - 관리자 로그인은 `/adminLogin`, 관리자 화면은 `/admin` (로그인하지 않고 `/admin` 에 오면 `/adminLogin` 으로 간다). 일반 로그인(`/login`)과 주소도 API 도 다르다. 관리자 계정은 `backend/.env` 의 `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` 로만 정한다(비밀번호 자체는 적지 않는다).
   해시 만들기: `cd backend && npm run admin:hash` (운영 서버: `npm run -s admin:hash:prod`) → 나온 한 줄을 `ADMIN_PASSWORD_HASH=` 뒤에 넣고 백엔드를 다시 시작한다.
-- 가입한 계정(활성 / 승인 대기), 서버의 저장 공간·메모리, DB 크기, AI 사용량을 보고, 가입 승인·계정 삭제·기록만 지우기를 한다.
+- 가입한 계정(활성 / 승인 대기), 서버의 저장 공간·메모리, DB 크기, AI 사용량을 보고, 가입 승인·계정 삭제를 한다.
 - 가입 승인(`SIGNUP_REQUIRES_APPROVAL`, 기본 `true`): 새로 가입한 계정은 "승인 대기"가 되고, 관리자가 관리자 화면에서 "활성"을 눌러야 로그인할 수 있다.
 
 ### 음식 영양성분 자료

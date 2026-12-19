@@ -511,7 +511,7 @@ export async function deleteAccount(userId: string, password: string): Promise<v
 }
 
 /** 계정의 기록을 모두 지운다 (식사·운동·가계부·고정 지출·체중·주간 조정·AI 사용 기록·가져오기 이력). 계정과 프로필은 건드리지 않는다 */
-export async function purgeUserRecords(db: Db, userId: string): Promise<void> {
+async function purgeUserRecords(db: Db, userId: string): Promise<void> {
   await query(db, `DELETE FROM meals WHERE user_id = $1`, [userId]);
   // 가계부·운동: 참조하는 쪽(기록 → 종목/카테고리)부터 지운다. 세트는 세션과 함께 지워진다(CASCADE).
   await query(db, `DELETE FROM money.fixed_expenses WHERE user_id = $1`, [userId]);

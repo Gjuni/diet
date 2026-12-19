@@ -12,7 +12,7 @@ import { adminSession, useAdminToken } from './adminSession';
  *    이메일·비밀번호는 서버의 환경변수에만 있다.
  *  - 관리자 토큰은 메모리에만 둔다 → 새로 고치면 다시 로그인한다. 로그인하지 않고 /admin 에 오면 /adminLogin 으로 보낸다.
  *  - 보는 것: 가입한 계정(활성 / 승인 대기), 서버 여유 공간·메모리·DB 크기, AI 사용량.
- *  - 하는 것: 가입 승인("활성" 버튼), 기록만 지우기, 계정 삭제(기록까지 모두).
+ *  - 하는 것: 가입 승인("활성" 버튼), 계정 삭제(기록까지 모두).
  */
 
 interface Overview {
@@ -190,7 +190,7 @@ function LoginForm({ onLogin }: { onLogin: (token: string) => void }) {
   );
 }
 
-function UserCard({ user, busy, onApprove, onReset, onDelete }: { user: AdminUser; busy: boolean; onApprove: () => Promise<void>; onReset: () => Promise<void>; onDelete: () => Promise<void> }) {
+function UserCard({ user, busy, onApprove, onDelete }: { user: AdminUser; busy: boolean; onApprove: () => Promise<void>; onDelete: () => Promise<void> }) {
   const pending = user.status === 'pending';
   return (
     <li className="admin-user">
@@ -221,12 +221,8 @@ function UserCard({ user, busy, onApprove, onReset, onDelete }: { user: AdminUse
           {user.has_profile ? '' : ' · 프로필 없음'}
         </p>
       )}
+      {/* 버튼은 이 줄에 하나만 둔다: 한 번 누르면 글자가 길어지는데, 옆에 다른 버튼이 있으면 줄이 바뀌어 누른 자리에 그 버튼이 온다 */}
       <div className="admin-user__actions">
-        {!pending && (
-          <ConfirmButton quiet confirmLabel="한 번 더 누르면 기록을 모두 지워요" disabled={busy} onConfirm={onReset}>
-            기록만 지우기
-          </ConfirmButton>
-        )}
         <ConfirmButton quiet confirmLabel="한 번 더 누르면 계정과 기록을 모두 지워요" disabled={busy} onConfirm={onDelete}>
           계정 삭제
         </ConfirmButton>
@@ -259,7 +255,7 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
     void load();
   }, [load]);
 
-  /** body: 지우는 요청에는 대상 계정의 이메일을 함께 보낸다 (서버가 대상이 맞는지 다시 본다) */
+  /** body: 계정을 지우는 요청에는 대상 계정의 이메일을 함께 보낸다 (서버가 대상이 맞는지 다시 본다) */
   const act = async (path: string, method: string, done: string, body?: unknown) => {
     setBusy(true);
     try {
@@ -318,7 +314,6 @@ function Dashboard({ token, onLogout }: { token: string; onLogout: () => void })
                 user={u}
                 busy={busy}
                 onApprove={() => act(`/users/${u.id}/approve`, 'POST', `${u.nickname} 님을 활성으로 바꿨어요.`)}
-                onReset={() => act(`/users/${u.id}/reset-records`, 'POST', `${u.nickname} 님의 기록을 모두 지웠어요.`, { email: u.email })}
                 onDelete={() => act(`/users/${u.id}`, 'DELETE', `${u.nickname} 님의 계정과 기록을 지웠어요.`, { email: u.email })}
               />
             ))}

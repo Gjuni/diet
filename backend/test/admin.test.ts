@@ -165,39 +165,48 @@ describe('관리자 화면의 자료', () => {
     expect(JSON.stringify(r.body)).not.toContain('password');
   });
 
-  it('기록만 지우기: 계정과 프로필은 남고 식사·운동 기록·고정 지출이 없어진다. 기본 카테고리는 다시 생긴다', async () => {
-    const day = Number(((await app.as(alice).get('/time')).body.kst_date as string).slice(8));
-    expect((await app.as(alice).post('/money/fixed', { name: '월세', amount: 500_000, day })).status).toBe(201);
-    expect((await queryOne<{ n: number }>(pool, `SELECT count(*)::int AS n FROM money.records WHERE user_id = $1`, [alice.id]))!.n).toBe(1);
-    // 지우는 요청에는 대상 계정의 이메일을 함께 적어야 한다 (없거나 다르면 지우지 않는다)
-    expect((await admin('POST', `/users/${alice.id}/reset-records`)).status).toBe(400);
-    expect((await admin('POST', `/users/${alice.id}/reset-records`, { email: bob.email })).body.error.code).toBe('EMAIL_MISMATCH');
-    expect((await queryOne<{ n: number }>(pool, `SELECT count(*)::int AS n FROM money.records WHERE user_id = $1`, [alice.id]))!.n).toBe(1);
+  it('기록만 지우는 기능은 없다: 그 주소는 없는 주소와 같은 답을 하고 기록은 그대로다', async () => {
     const r = await admin('POST', `/users/${alice.id}/reset-records`, { email: alice.email });
-    expect(r.body).toEqual({ reset: true });
-    const a = app.as(alice);
-    expect((await a.get('/money/fixed')).body.items).toEqual([]);
-    expect((await queryOne<{ n: number }>(pool, `SELECT (SELECT count(*) FROM money.fixed_expenses WHERE user_id = $1)::int + (SELECT count(*) FROM money.records WHERE user_id = $1)::int + (SELECT count(*) FROM money.fixed_expense_runs)::int AS n`, [alice.id]))!.n).toBe(0);
-    expect((await a.get('/me')).body.profile).not.toBeNull();
-    const today = (await a.get('/time')).body.kst_date;
-    expect((await a.get(`/days/${today}`)).body.meals).toEqual([]);
-    expect((await a.get(`/workouts/days/${today}`)).body.sessions).toEqual([]);
-    expect(((await a.get('/workouts/categories')).body.categories as unknown[]).length).toBeGreaterThan(0);
-    expect((await admin('GET', '/users')).body.users.find((u: { id: string }) => u.id === alice.id)).toMatchObject({ meals: 0, workout_sessions: 0 });
+    expect(r.status).toBe(404);
+    expect(r.body.error.code).toBe('NOT_FOUND');
+    expect((await admin('GET', '/users')).body.users.find((u: { id: string }) => u.id === alice.id)).toMatchObject({ meals: 1, workout_sessions: 1 });
   });
 
   it('계정 삭제: 기록이 모두 지워지고, 그 계정은 바로 로그아웃되며 다시 로그인할 수 없다', async () => {
     const b = app.as(bob);
+    const today = (await b.get('/time')).body.kst_date as string;
     await b.post('/meals', { eaten_at: new Date().toISOString(), meal_slot: 'dinner', source: 'manual', items: [{ name: '라면', category: '분식', grams: 550, per_100g: { carbs: 13.7, protein: 1.7, fat: 2.3 } }] });
-    expect((await b.post('/money/fixed', { name: '구독', amount: 17_000, day: 1 })).status).toBe(201);
+    const squat = ((await b.get('/workouts/categories')).body.categories as Array<{ exercises: Array<{ id: number; name: string }> }>).flatMap((c) => c.exercises).find((e) => e.name === '스쿼트')!.id;
+    expect((await b.post('/workouts/sessions', { exercise_id: squat, date: today, sets: [{ weight_kg: 40, reps: 8 }] })).status).toBe(201);
+    // 오늘이 기록하는 날인 고정 지출 → 가계부 기록도 하나 생긴다
+    expect((await b.post('/money/fixed', { name: '구독', amount: 17_000, day: Number(today.slice(8)) })).status).toBe(201);
+    const left = async (id: string) =>
+      (await queryOne<{ n: number }>(
+        pool,
+        `SELECT (SELECT count(*) FROM meals WHERE user_id = $1)::int + (SELECT count(*) FROM workout_sessions WHERE user_id = $1)::int
+              + (SELECT count(*) FROM exercises WHERE user_id = $1)::int + (SELECT count(*) FROM workout_categories WHERE user_id = $1)::int
+              + (SELECT count(*) FROM money.records WHERE user_id = $1)::int + (SELECT count(*) FROM money.fixed_expenses WHERE user_id = $1)::int
+              + (SELECT count(*) FROM money.categories WHERE user_id = $1)::int + (SELECT count(*) FROM user_profiles WHERE user_id = $1)::int
+              + (SELECT count(*) FROM refresh_tokens WHERE user_id = $1)::int AS n`,
+        [id],
+      ))!.n;
+    const before = await left(bob.id);
+    expect(before).toBeGreaterThan(5);
+    expect((await queryOne<{ n: number }>(pool, `SELECT count(*)::int AS n FROM money.records WHERE user_id = $1`, [bob.id]))!.n).toBe(1);
+    // 지우는 요청에는 대상 계정의 이메일을 함께 적어야 한다 (없거나 다르면 지우지 않는다)
+    expect((await admin('DELETE', `/users/${bob.id}`)).status).toBe(400);
     expect((await admin('DELETE', `/users/${bob.id}`, { email: alice.email })).body.error.code).toBe('EMAIL_MISMATCH');
+    expect(await left(bob.id)).toBe(before);
+    const aliceBefore = await left(alice.id);
     const r = await admin('DELETE', `/users/${bob.id}`, { email: bob.email });
+    expect(r.status).toBe(200);
     expect(r.body).toEqual({ deleted: true });
-    expect((await queryOne<{ n: number }>(pool, `SELECT count(*)::int AS n FROM money.fixed_expenses WHERE user_id = $1`, [bob.id]))!.n).toBe(0);
+    expect(await left(bob.id)).toBe(0);
+    expect((await queryOne<{ n: number }>(pool, `SELECT count(*)::int AS n FROM money.fixed_expense_runs`))!.n).toBe(0);
+    // 다른 계정의 기록은 그대로다
+    expect(await left(alice.id)).toBe(aliceBefore);
     expect((await b.get('/me')).status).toBe(401);
     expect((await app.call('POST', '/auth/login', { body: { email: bob.email, password: 'maple-river-4821' } })).status).toBe(401);
-    expect((await queryOne<{ n: number }>(pool, `SELECT count(*)::int AS n FROM meals WHERE user_id = $1`, [bob.id]))!.n).toBe(0);
-    expect((await queryOne<{ n: number }>(pool, `SELECT count(*)::int AS n FROM user_profiles WHERE user_id = $1`, [bob.id]))!.n).toBe(0);
     expect(((await admin('GET', '/users')).body.users as Array<{ id: string }>).some((u) => u.id === bob.id)).toBe(false);
     // 같은 이메일로 다시 가입할 수 있다
     expect((await app.call('POST', '/auth/signup', { body: { email: bob.email, password: 'maple-river-4821', nickname: '밥2' } })).status).toBe(201);
