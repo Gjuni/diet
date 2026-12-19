@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { isValidPer100, servingNutrition } from '../src/lib/nutrition.js';
-import { aiFailure, alcoholKcalPer100, runFoodAnalysis, slimAiRaw, validateFoodAnalysis } from '../src/services/foodAnalysis.js';
+import { aiFailure, alcoholKcalPer100, slimAiRaw, validateFoodAnalysis } from '../src/services/foodAnalysis.js';
+import { runFoodAnalysis } from '../src/services/foodPipeline.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
 import { answerChunks, errorResponse, keyOf, rateLimit, sse } from './helpers/fakeGemini.js';
@@ -285,10 +286,10 @@ describe('영양성분: 표기 열량을 그대로 쓴다', () => {
     expect(guessed).toMatchObject({ from_label: false, amount_unit: 'g', estimated_grams: 40, label: null });
   });
 
-  it('저장할 때 붙이는 AI 원본은 이름·먹은 양·읽은 숫자·보여 준 값·보이던 재료·자료·검증 상태뿐이다', () => {
+  it('저장할 때 붙이는 AI 원본은 이름·양·읽은 숫자·자료·검증 상태뿐이다', () => {
     const [it] = analyze([labelled({ serving_name: '1개', per_serving: col(70, 9, 1, 3.5) }, { name: '초코파이', note: '메모', per_100g: { carbs: 50, protein: 5.6, fat: 19.4 } })]).items;
     const raw = slimAiRaw(it!);
-    expect(Object.keys(raw).sort()).toEqual(['estimated_grams', 'food_db', 'label', 'name', 'shown', 'verify', 'visible']);
+    expect(Object.keys(raw).sort()).toEqual(['estimated_grams', 'food_db', 'label', 'name', 'verify']);
     expect(raw).toMatchObject({ name: '초코파이', estimated_grams: null, verify: 'ok' });
   });
 });

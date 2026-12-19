@@ -8,14 +8,13 @@ import {
   ANALYSIS_VERSION,
   aiFailure,
   aiFailureInfo,
-  runFoodAnalysis,
   slimAiRaw,
   type AnalysisImage,
   type AnalyzedItem,
   type FoodAnalysis,
 } from './foodAnalysis.js';
-import { loadFoodMemory, withUserGrams } from './foodMemory.js';
 import { foodAiConfigured, foodAiExhausted } from './foodAi.js';
+import { runFoodAnalysis } from './foodPipeline.js';
 import { getKeyPool } from './gemini.js';
 import { TempImageStore } from './tempImageStore.js';
 import { verifyCloseup, verifyFirstPass, type PendingCloseup, type VerifyTally } from './verifyLabel.js';
@@ -339,18 +338,19 @@ export class AnalysisJobService {
         return;
       }
       const deadlineAt = Date.now() + Math.min(config.gemini.timeoutMs, job.expires_at.getTime() - Date.now());
-      // 이 사용자가 전에 정확히 알게 된 음식 (기록에서 찾는다. 없거나 실패하면 빈 목록)
-      const memory = await loadFoodMemory(pool, job.user_id);
       const spare = { ready: false, hurry: new AbortController() };
       this.spares.set(id, spare);
       const run = await runFoodAnalysis(images, {
         signal: ctrl.signal,
         deadlineMs: deadlineAt - Date.now(),
-        memory: memory.foods,
         hurry: spare.hurry.signal,
         onSpare: () => {
           spare.ready = true;
           this.events.emit(id); // 기다리던 앱에 "바로 볼 수 있다"고 알린다
+        },
+        // 사진 모델의 답을 받았다: 남은 단계(다시 보기, 자료 찾기)는 건너뛸 수 있는 것이 아니다
+        onFirstLook: () => {
+          spare.ready = false;
         },
       }).finally(() => this.spares.delete(id));
 
@@ -396,8 +396,7 @@ export class AnalysisJobService {
         await this.finish(id, { status: 'canceled', errorCode: 'canceled', attempts: run.attempts });
         return;
       }
-      const items = withUserGrams(checked.items, memory.grams);
-      const result: StoredResult = { ...run.result, items };
+      const result: StoredResult = { ...run.result, items: checked.items };
       const latencyMs = Date.now() - now.getTime();
       if (checked.pending) await this.askCloseup(id, { ...result, pending: checked.pending }, { ...usage, latencyMs });
       else await this.finish(id, { status: 'succeeded', result, ...usage, latencyMs });

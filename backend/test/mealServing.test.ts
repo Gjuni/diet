@@ -166,7 +166,7 @@ async function insertJob(userId: string, status: string, result: unknown): Promi
 }
 
 describe('분석 결과로 저장할 때', () => {
-  it('AI 원본은 서버가 작업 결과에서 붙인다 (이름·먹은 양·읽은 숫자·보여 준 값·보이던 재료·자료·검증 상태만). 클라이언트가 보낸 원본은 받지 않는다', async () => {
+  it('AI 원본은 서버가 작업 결과에서 붙인다 (이름·양·읽은 숫자·자료·검증 상태만). 클라이언트가 보낸 원본은 받지 않는다', async () => {
     const jobId = await insertJob(alice.id, 'succeeded', analysed());
     const view = (await app.as(alice).get(`/meals/analyze/${jobId}`)).body.job;
     // 화면으로는 AI 원본과 검증 기록이 나가지 않는다
@@ -188,7 +188,7 @@ describe('분석 결과로 저장할 때', () => {
     });
     expect(res.status).toBe(201);
     const rows = await query<{ name: string; ai_raw: Record<string, unknown> | null }>(db, `SELECT name, ai_raw FROM meal_items WHERE meal_id = $1 ORDER BY position`, [res.body.meal.id]);
-    expect(Object.keys(rows[0]!.ai_raw!).sort()).toEqual(['estimated_grams', 'food_db', 'label', 'name', 'shown', 'verify', 'visible']);
+    expect(Object.keys(rows[0]!.ai_raw!).sort()).toEqual(['estimated_grams', 'food_db', 'label', 'name', 'verify']);
     expect(rows[0]!.ai_raw).toMatchObject({ name: '미숫가루라떼', verify: 'ok', label: { per_serving: { kcal: 255 } } });
     expect(JSON.stringify(rows[0]!.ai_raw)).not.toMatch(/injected|사진 속 메모/);
     expect(rows[1]!.ai_raw).toBeNull();
@@ -303,27 +303,60 @@ describe('사진 올리기: 2장까지, 장당 2MB, 모두 이미지여야 한�
   });
 });
 
+const realFetch = globalThis.fetch;
+/** Gemini 로 가는 요청만 가로챈다 (테스트 앱으로 가는 요청은 그대로) */
+const withGemini = async (answer: (n: number, init: RequestInit) => Response, run: (calls: () => number) => Promise<void>) => {
+  let n = 0;
+  globalThis.fetch = (async (url: string, init: RequestInit) => (String(url).includes('generativelanguage') ? answer(++n, init) : realFetch(url, init))) as typeof fetch;
+  clock.now = () => new Date(); // 다시 시도하는 시간은 실제 시계로 잰다
+  __resetGeminiStateForTests();
+  try {
+    await run(() => n);
+  } finally {
+    globalThis.fetch = realFetch;
+    clock.now = () => now;
+    __resetGeminiStateForTests();
+  }
+};
+const photo = (tag: number) => [{ data: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, tag)]), mimeType: 'image/jpeg' }];
+
+describe('사진 분석은 그 사진만 본다: 전에 기록한 음식과 양을 끌어오지 않는다', () => {
+  it('전에 "오뚜기밥 흰밥 105g"을 적어 둔 사용자가 밥 사진을 올려도, 사진에서 본 이름과 양 그대로다', async () => {
+    // 전에 직접 적은 기록 (제품 이름, 반 공기). AI 가 예전처럼 "목록의 1번과 같다"(mine)고 답해도 쓰지 않는다
+    const saved = await app.as(alice).post('/meals', { eaten_at: at('08:00'), source: 'manual', items: [{ name: '오뚜기밥 흰밥', category: '한식', grams: 105, grams_source: 'user', per_100g: { carbs: 31.4, protein: 3, fat: 0.7, kcal: 145.7 } }] });
+    expect(saved.status).toBe(201);
+    const RICE = {
+      image_type: 'food', is_food: true, list_total_kcal: null,
+      items: [{ from_label: false, label: null, name: '흰밥', generic_name: '쌀밥', category: '한식', count: null, unit: null, grams_each: null, estimated_grams: 200, grams_confidence: 'medium', reference: '밥공기', per_100g: { carbs: 35, protein: 3, fat: 0.3 }, where: [0.2, 0.2, 0.8, 0.8], left: 'full', mine: 1 }],
+    };
+    const sent: string[] = [];
+    await withGemini(
+      (_n, init) => {
+        sent.push(String(init.body));
+        return sse(answerChunks(RICE), init.signal);
+      },
+      async () => {
+        const jobs = getAnalysisJobs();
+        const job = await jobs.submit(alice.id, photo(9));
+        let view = await jobs.waitFor(alice.id, job.id, 300);
+        for (let i = 0; i < 40 && view.status !== 'succeeded'; i++) view = await jobs.waitFor(alice.id, job.id, 300);
+        expect(view.status).toBe('succeeded');
+        expect(view.result!.items).toHaveLength(1);
+        expect(view.result!.items[0]).toMatchObject({ name: '흰밥', estimated_grams: 200, grams_confidence: 'medium', per_100g: { carbs: 35, protein: 3, fat: 0.3 } });
+        expect(view.result!.items[0]).not.toHaveProperty('mine');
+        // AI 에게 보낸 요청 어디에도 전에 먹은 음식의 이름이 없다
+        expect(sent.length).toBeGreaterThan(0);
+        expect(sent.join('\n')).not.toMatch(/오뚜기/);
+      },
+    );
+  }, 30_000);
+});
+
 describe('AI 서버가 잠깐 붐빌 때: 실패로 끝내지 않고 사진을 든 채 다시 시도한다', () => {
   const ANSWER = {
     image_type: 'food', is_food: true, list_total_kcal: null,
     items: [{ from_label: false, label: null, name: '양갈비구이', generic_name: '양갈비구이', category: '양식', count: 6, grams_each: 50, estimated_grams: 300, grams_confidence: 'medium', reference: '접시', per_100g: { carbs: 0, protein: 25, fat: 18 } }],
   };
-  const realFetch = globalThis.fetch;
-  /** Gemini 로 가는 요청만 가로챈다 (테스트 앱으로 가는 요청은 그대로) */
-  const withGemini = async (answer: (n: number, init: RequestInit) => Response, run: (calls: () => number) => Promise<void>) => {
-    let n = 0;
-    globalThis.fetch = (async (url: string, init: RequestInit) => (String(url).includes('generativelanguage') ? answer(++n, init) : realFetch(url, init))) as typeof fetch;
-    clock.now = () => new Date(); // 다시 시도하는 시간은 실제 시계로 잰다
-    __resetGeminiStateForTests();
-    try {
-      await run(() => n);
-    } finally {
-      globalThis.fetch = realFetch;
-      clock.now = () => now;
-      __resetGeminiStateForTests();
-    }
-  };
-  const photo = (tag: number) => [{ data: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64, tag)]), mimeType: 'image/jpeg' }];
 
   it('한 번의 시도가 모두 503 으로 끝나도, 작업은 "실패"가 아니라 대기로 돌아갔다가 성공한다', async () => {
     await withGemini(

@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { BACKEND_ROOT, config } from '../config.js';
 import { detectImageMime } from '../lib/image.js';
-import { runFoodAnalysis, type AnalysisImage, type AnalyzedItem } from '../services/foodAnalysis.js';
+import type { AnalysisImage, AnalyzedItem } from '../services/foodAnalysis.js';
+import { runFoodAnalysis } from '../services/foodPipeline.js';
 import { getLabelVerifier, verifyCloseup, verifyFirstPass } from '../services/verifyLabel.js';
 
 /**
- * 평가 세트 실행: `npm run eval` (일부만: `npm run eval -- 키오스크`)
+ * 평가 세트 실행: `npm run eval` (일부만: `npm run eval -- 키오스크`, 무료 Gemini 만으로: `npm run eval -- --free`)
  *
  *  eval/cases.json 의 사진을 실제 모델로 분석해, 사람이 적어 둔 정답과 칸 단위로 비교한다.
  *  프롬프트·모델·해상도·후처리를 바꿀 때마다 돌려서 좋아졌는지 나빠졌는지 본다 (단위 테스트는 가짜 응답으로 후처리만 본다).
@@ -41,21 +42,23 @@ const load = (file: string): AnalysisImage => {
   if (!mimeType) throw new Error(`이미지가 아닙니다: ${file}`);
   return { data, mimeType };
 };
+/** --free: 유료 모델을 건너뛰고 무료 Gemini 만으로 돌린다 (크레딧이 끝난 뒤의 정확도를 본다. 크레딧도 쓰지 않는다) */
+const AI = process.argv.includes('--free') ? { paid: [] } : {};
 const near = (a: number | null | undefined, b: number, tol: number) => typeof a === 'number' && Math.abs(a - b) <= tol;
 const amountOf = (it: AnalyzedItem) => (it.amount_unit === 'serving' ? `${it.serving?.name} × ${it.serving?.count}` : `${it.estimated_grams}g`);
 
 async function runCase(c: Case) {
   const images = c.images.map(load);
   const started = Date.now();
-  const run = await runFoodAnalysis(images, { deadlineMs: config.gemini.timeoutMs });
+  const run = await runFoodAnalysis(images, { ...AI, deadlineMs: config.gemini.timeoutMs });
   if (!run.result) return { ok: 0, total: 1, lines: [`  분석 실패: ${run.errorCode}`], ms: Date.now() - started, kcalErrors: [] as number[], verify: '-' };
-  const first = await verifyFirstPass(run.result, images, { remainingMs: 20_000 });
+  const first = await verifyFirstPass(run.result, images, { ...AI, remainingMs: 20_000 });
   let items = first.items;
   let closeup = '';
   if (first.pending) {
     closeup = ` · 확대 요청 [${first.pending.bbox.map((v) => v.toFixed(2)).join(', ')}]`;
     if (c.closeup) {
-      const r = await verifyCloseup(items[first.pending.item]!, first.pending, load(c.closeup), { remainingMs: config.verify.closeupTimeoutMs });
+      const r = await verifyCloseup(items[first.pending.item]!, first.pending, load(c.closeup), { ...AI, remainingMs: config.verify.closeupTimeoutMs });
       items = items.map((it, i) => (i === first.pending!.item ? r.item : it));
     }
   }
@@ -97,7 +100,7 @@ async function main() {
   const cases = (JSON.parse(fs.readFileSync(path.join(DIR, 'cases.json'), 'utf8')) as Case[]).filter((c) => filter.length === 0 || filter.some((f) => c.name.includes(f)));
   if (config.gemini.apiKeys.length === 0) throw new Error('GEMINI_API_KEYS 가 없습니다 (.env).');
   const verifier = getLabelVerifier().status();
-  console.log(`모델 ${config.gemini.model} · 검증 ${verifier.configured ? verifier.model : '없음 (Gemini 만으로)'} · ${cases.length}건\n`);
+  console.log(`모델 ${process.argv.includes('--free') ? '무료 Gemini 만' : '설정대로(유료 먼저)'} · 기본 ${config.gemini.model} · 검증 ${verifier.configured ? verifier.model : '없음 (Gemini 만으로)'} · ${cases.length}건\n`);
   let ok = 0;
   let total = 0;
   const errors: number[] = [];

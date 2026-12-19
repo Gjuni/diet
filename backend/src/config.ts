@@ -280,6 +280,11 @@ export const config = {
     },
     /** 앞의 AI 가 이만큼 답이 없으면 다음 AI 에게도 묻고 먼저 온 답을 쓴다. 0 = 실패했을 때만 넘어간다 */
     hedgeAfterMs: int('FOOD_AI_HEDGE_AFTER_MS', 15_000),
+    /**
+     * 사진에서 찾은 음식을 한 번 더 확인할지 (services/foodConfirm.ts): 사진을 다시 보고 정말 있는지, 무엇인지, 얼마인지 따로 본다.
+     * false 면 처음 본 결과를 그대로 쓴다.
+     */
+    confirm: bool('FOOD_CONFIRM', true),
   },
   /**
    * 음식 영양성분 자료: 식품의약품안전처 식품영양성분DB API (공공데이터포털, services/mfdsApi.ts).

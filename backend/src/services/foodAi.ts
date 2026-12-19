@@ -67,6 +67,12 @@ const paidOf = (deps: FoodAiDeps): PaidRoute[] => deps.paid ?? (deps.pool || dep
 /** 지금 쓸 수 있는 유료 모델이 있는가 */
 const paidAvailable = (routes: PaidRoute[]): boolean => routes.some((r) => !blockOf(r));
 
+/** 모델을 만든 곳. 같은 곳의 모델이 두 번 본 것은 같은 쪽으로 틀릴 수 있어서 "따로 본 두 사람"으로 치지 않는다 */
+export const vendorOf = (model: string): 'openai' | 'anthropic' | 'google' => (model.startsWith('gpt') || /^o\d/.test(model) ? 'openai' : model.startsWith('claude') ? 'anthropic' : 'google');
+
+/** 지금 물을 수 있는 유료 모델의 이름 (물어볼 순서대로). 없으면 빈 배열 = Gemini 만 쓴다 */
+export const paidModelsNow = (deps: FoodAiDeps): string[] => paidOf(deps).filter((r) => !blockOf(r)).map((r) => r.model);
+
 /** 음식을 분석할 수 있는 키가 하나라도 있는가 / 오늘 쓸 수 있는 것이 하나도 남지 않았는가 */
 export const foodAiConfigured = (): boolean => getPaidRoutes().length > 0 || getKeyPool().size > 0;
 export const foodAiExhausted = (): boolean => !paidAvailable(getPaidRoutes()) && analysisExhausted();

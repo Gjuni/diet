@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { config } from '../config.js';
 import { HttpError } from '../lib/errors.js';
 import {
   ALCOHOL_G_PER_ML,
@@ -21,11 +20,9 @@ import {
   type PerServing,
 } from '../lib/nutrition.js';
 import { MFDS_SOURCE_URL, type BrandMenu, type BrandMenus } from './brandMenus.js';
-import { getFoodDb } from './foodData.js';
 import type { FoodDb, FoodDbEntry } from './foodDb.js';
-import { biasFamily, meanOf, unbias, type Macros } from './dishBias.js';
-import { cleanVisible, memoryPrompt, recallFoods, type MemoryFood } from './foodMemory.js';
-import { askFood, foodAiHasRoom, type FoodAiDeps } from './foodAi.js';
+import { biasFamily, meanOf, unbias, type BiasFamily, type Macros } from './dishBias.js';
+import { askFood, vendorOf, type FoodAiDeps } from './foodAi.js';
 import { completeMacros, type OfficialFood } from './officialFood.js';
 import { GeminiError, loadPrompt } from './gemini.js';
 import { categoryRatio, fitToTotals, labelRisks, macroKcal, resolveLabel, type LabelView, type RawLabel } from './labelMath.js';
@@ -98,6 +95,8 @@ export const PIECE_UNITS = ['개', '조각', '장', '줄', '마리', '대', '꼬
 
 const IMAGE_TYPES = ['food', 'label', 'nutrition_screen', 'menu_kcal', 'mixed', 'none'] as const;
 export type ImageType = (typeof IMAGE_TYPES)[number];
+/** 음식이 담겨 있는 정도. trace(다 먹고 자국만 남았다)는 음식이 아니다 → 항목으로 두지 않는다 */
+const LEFT = ['full', 'some', 'trace'] as const;
 
 export const FOOD_RESPONSE_SCHEMA = {
   type: 'OBJECT',
@@ -123,7 +122,7 @@ export const FOOD_RESPONSE_SCHEMA = {
           count: num('개수로 세어 먹는 음식의 개수. 아니면 null'),
           unit: { type: 'STRING', nullable: true, enum: [...PIECE_UNITS], description: '개수로 세어 먹는 음식을 세는 단위. 아니면 null' },
           grams_each: num('1개(조각·장·줄)의 무게 g. 아니면 null'),
-          estimated_grams: num('먹은 양 g (음식 사진). 영양성분만 읽은 항목이면 null'),
+          estimated_grams: num('사진에 보이는 양 g (음식 사진). 영양성분만 읽은 항목이면 null'),
           grams_confidence: { type: 'STRING', enum: ['high', 'medium', 'low'] },
           reference: { type: 'STRING', nullable: true, description: '크기의 기준으로 삼은 물체. 없으면 null' },
           per_100g: {
@@ -139,16 +138,19 @@ export const FOOD_RESPONSE_SCHEMA = {
             propertyOrdering: ['carbs', 'protein', 'fat'],
           },
           alcohol_abv: num('술이면 알코올 도수(%). 술이 아니거나 영양성분표를 읽었으면 null'),
-          note: { type: 'STRING', nullable: true, description: '짧은 메모 (예: 밥 별도)' },
+          note: { type: 'STRING', nullable: true, description: '짧은 메모 (예: 소스 포함)' },
           source_image: { type: 'INTEGER', nullable: true, description: '사진이 2장일 때 이 항목을 정한 사진의 번호' },
+          // 근거: 그 음식을 사진의 어디에서, 얼마나 담긴 것으로 보았는가. 자국뿐인 항목은 서버가 빼고, 검수(foodConfirm)가 그 위치를 다시 본다
+          where: { type: 'ARRAY', nullable: true, items: { type: 'NUMBER' }, description: '그 음식의 위치 [왼쪽, 위, 오른쪽, 아래], 사진 대비 0~1. 영양성분만 읽은 항목이면 null' },
+          left: { type: 'STRING', nullable: true, enum: [...LEFT], description: '담겨 있는 정도: full 넉넉히 / some 먹다 남았지만 먹을 양이 있다 / trace 다 먹고 자국만 남았다 (반찬처럼 원래 양이 적은 것은 trace 가 아니다)' },
           // 맨 마지막에 쓰게 한다: 앞에 두었더니 메뉴 목록과 짝짓는 일(10번 규칙)을 덜 했다
           visible: { type: 'ARRAY', nullable: true, items: { type: 'STRING' }, description: '음식 사진에서 눈에 보이는 주재료·고명과 국물의 색, 5개까지 낱말로. 음식 사진이 아니면 null' },
         },
-        required: ['from_label', 'label', 'name', 'generic_name', 'category', 'count', 'unit', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference', 'per_100g'],
+        required: ['from_label', 'label', 'name', 'generic_name', 'category', 'count', 'unit', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference', 'per_100g', 'where', 'left'],
         // label 을 먼저 쓰게 한다: 숫자를 읽어 적은 다음에 나머지를 채우는 순서가 된다
         propertyOrdering: [
           'from_label', 'label', 'name', 'generic_name', 'brand', 'menu', 'category', 'count', 'unit', 'grams_each', 'estimated_grams', 'grams_confidence', 'reference',
-          'per_100g', 'alcohol_abv', 'note', 'source_image', 'visible',
+          'per_100g', 'alcohol_abv', 'note', 'source_image', 'where', 'left', 'visible',
         ],
       },
     },
@@ -158,31 +160,10 @@ export const FOOD_RESPONSE_SCHEMA = {
   propertyOrdering: ['image_type', 'image_types', 'is_food', 'list_total_kcal', 'list_total', 'items'],
 } as const;
 
-/** 기억한 음식이 있을 때만 쓰는 칸(mine)을 더한 스키마. 없는 사용자의 요청은 그대로다 */
-const ITEM_SCHEMA = FOOD_RESPONSE_SCHEMA.properties.items.items;
-const FOOD_RESPONSE_SCHEMA_WITH_MEMORY = {
-  ...FOOD_RESPONSE_SCHEMA,
-  properties: {
-    ...FOOD_RESPONSE_SCHEMA.properties,
-    items: {
-      ...FOOD_RESPONSE_SCHEMA.properties.items,
-      items: {
-        ...ITEM_SCHEMA,
-        properties: { ...ITEM_SCHEMA.properties, mine: { type: 'INTEGER', nullable: true, description: '전에 먹은 음식 목록에 같은 메뉴가 있으면 그 번호. 없거나 확실하지 않으면 null' } },
-        required: [...ITEM_SCHEMA.required, 'mine'],
-        propertyOrdering: [...ITEM_SCHEMA.propertyOrdering, 'mine'],
-      },
-    },
-  },
-};
-
-const USER_INSTRUCTION = '첨부한 사진 속 음식(또는 영양성분)을 분석해, 지정된 JSON 형식으로만 답하세요.';
-const USER_INSTRUCTION_TWO =
-  '사진이 2장입니다. 같은 끼니의 사진입니다. 첫 번째 사진과 두 번째 사진을 10번 규칙에 따라 함께 분석해, 지정된 JSON 형식으로만 답하세요.';
 export const MAX_ITEMS = 10;
 const NAME_MAX = 15;
 /** 저장소에 남는 프롬프트·후처리의 판. 같은 사진의 이전 결과를 돌려줄 때, 판이 다르면 새로 분석한다 */
-export const ANALYSIS_VERSION = 7;
+export const ANALYSIS_VERSION = 8;
 
 // -----------------------------------------------------------------------------
 // 응답 검증 / 정규화
@@ -217,7 +198,8 @@ const rawItemSchema = z.object({
   brand: z.string().nullable().optional().catch(null),
   menu: z.string().nullable().optional().catch(null),
   visible: z.array(z.string()).nullable().optional().catch(null),
-  mine: z.number().nullable().optional().catch(null),
+  where: z.array(z.number()).nullable().optional().catch(null),
+  left: z.enum(LEFT).nullable().optional().catch(null),
   category: z.string(),
   count: n,
   unit: z.string().nullable().optional().catch(null),
@@ -296,6 +278,17 @@ export interface AnalyzedItem {
   /** AI 가 답한 원본 항목 (서버가 다시 계산하거나 저장할 때 쓴다. 클라이언트로는 보내지 않는다) */
   ai_raw: Record<string, unknown>;
 }
+
+/** 2단계(foodConfirm)가 항목에 남기는 기록(ai_raw.confirm): 사진을 다시 보고 따로 본 것. 4단계가 종류·영양값을 견줄 때 쓴다 */
+export interface ConfirmNote {
+  model: string;
+  /** false = 다시 본 쪽은 다른 음식이라고 봤다 */
+  same: boolean | null;
+  name: string | null;
+  grams: number | null;
+  per_100g: Macros | null;
+}
+export const confirmOf = (item: Pick<AnalyzedItem, 'ai_raw'>): ConfirmNote | null => (item.ai_raw.confirm as ConfirmNote | undefined) ?? null;
 
 export interface FoodAnalysis {
   is_food: boolean;
@@ -514,6 +507,8 @@ export function validateFoodAnalysis(raw: unknown, opts: { repair?: boolean } = 
       // 쓸 숫자가 없는 표: AI 가 적은 추정값이 있으면 음식으로 다루고, 없으면 그 항목은 버린다
       if (!it.per_100g) continue;
     }
+    // 자국만 남았다고 스스로 적은 것은 음식이 아니다 (빈 접시의 양념, 한 입도 안 되는 부스러기)
+    if (it.left === 'trace') continue;
     if (!it.per_100g) return { ok: false, reason: 'missing_per_100g' };
     const { carbs, protein, fat } = it.per_100g;
     if ([carbs, protein, fat].some((v) => !Number.isFinite(v) || v < 0)) return { ok: false, reason: 'negative_macro' };
@@ -596,26 +591,20 @@ function applyListTotal(a: FoodAnalysis, total: z.infer<typeof rawColumnSchema>)
  * 음식 자료를 찾은 뒤에 합계를 한 번 더 맞춘다: 자료에서 찾은 음식은 탄·단·지의 비율이 바뀌었으므로,
  * 그 비율을 몫으로 삼아 다시 나눈다 (자료의 비율이 반영되면서도 더하면 적힌 합계와 같다).
  */
-function reapplyListTotal(items: AnalyzedItem[]): void {
+export function reapplyListTotal(items: AnalyzedItem[]): void {
   const total = items[0]?.ai_raw.list_total as z.infer<typeof rawColumnSchema> | undefined;
   if (total) applyListTotal({ is_food: true, image_types: [], items }, total);
 }
 
-/** 저장할 때 음식에 붙여 두는 AI 원본: 이름·먹은 양·읽은 숫자·자료·검증 상태만 (그 밖의 것은 남기지 않는다) */
+/** 저장할 때 음식에 붙여 두는 AI 원본: 이름·양·읽은 숫자·자료·검증 상태만 (그 밖의 것은 남기지 않는다) */
 export function slimAiRaw(item: AnalyzedItem): Record<string, unknown> {
-  const raw = item.ai_raw as { name?: unknown; estimated_grams?: unknown; label?: unknown; food_db?: unknown; visible?: unknown; remembered?: unknown; official?: unknown };
-  const shown = item.serving?.per ?? item.per_100g;
+  const raw = item.ai_raw as { name?: unknown; estimated_grams?: unknown; label?: unknown; food_db?: unknown };
   return {
     name: typeof raw.name === 'string' ? raw.name.slice(0, 40) : item.name,
     estimated_grams: fin(raw.estimated_grams) ? raw.estimated_grams : null,
     label: raw.label ?? null,
     food_db: raw.food_db ?? null,
     verify: item.verify,
-    // 다음에 같은 음식을 알아볼 때 쓴다 (foodMemory): 보이던 재료, 화면에 보여 준 값(사용자가 고쳤는지 견준다)
-    visible: cleanVisible(raw.visible),
-    shown: { carbs: shown.carbs, protein: shown.protein, fat: shown.fat, kcal: shown.kcal ?? null },
-    ...(typeof raw.remembered === 'string' ? { remembered: raw.remembered } : {}),
-    ...(raw.official ? { official: raw.official } : {}),
   };
 }
 
@@ -715,9 +704,6 @@ const matchSchema = z.object({
   ),
 });
 
-/** AI 가 본 먹은 양이 자료의 1인분에서 이만큼 벗어나면 1인분 쪽으로 당긴다 (사진만으로는 무게가 크게 틀릴 수 있다) */
-const SERVING_RANGE = { min: 0.4, max: 2.0 } as const;
-
 /** 열량이 탄·단·지에서 오는 몫 (합 1). 열량이 없으면 null */
 const energyShare = (m: { carbs: number; protein: number; fat: number }): [number, number, number] | null => {
   const k = macroKcal(m);
@@ -743,32 +729,53 @@ export function plausibleMatch(own: Per100g | null, entry: FoodDbEntry, ratioOnl
 const usable = (m: Macros | null | undefined): m is Macros =>
   !!m && [m.carbs, m.protein, m.fat].every((v) => fin(v) && v >= 0) && m.carbs + m.protein + m.fat <= 100 + 1e-9 && macroKcal(m) > 0;
 
+/** 사진을 보고 적은 100g당 값들: 1단계의 것과, 2단계가 다시 보고 따로 적은 것(있으면). 치우침은 본 모델의 계열마다 다르다 */
+function photoLooks(item: AnalyzedItem): Array<{ m: Macros; family: BiasFamily; model: string }> {
+  const own = rawPer100Of(item.ai_raw as unknown as RawItem);
+  const again = confirmOf(item);
+  const first = String(item.ai_raw.model ?? '');
+  return [
+    ...(usable(own) ? [{ m: own, family: biasFamily(first), model: first }] : []),
+    ...(again && usable(again.per_100g) ? [{ m: again.per_100g, family: biasFamily(again.model), model: again.model }] : []),
+  ];
+}
+
 /**
- * AI 의 100g당 추정: 사진을 보고 적은 값(own)과 자료를 참고해 따로 적은 값(est)을 평균하고, 음식 종류별 치우침을 바로잡는다.
+ * AI 의 100g당 추정: 사진을 보고 적은 값과 자료를 참고해 따로 적은 값(est)을 평균하고, 음식 종류별 치우침을 바로잡는다.
  * 서로 다른 방법으로 한 추정이라 틀리는 방향이 달라서, 평균이 어느 한쪽보다 낫다 (docs/DECISIONS.md 34).
+ * 사진을 두 번 봤으면(2단계) 본 것마다 그렇게 한 뒤 다시 평균한다 → 같은 사진의 값이 볼 때마다 덜 흔들린다.
  * 물·차처럼 열량이 거의 없는 것은 그대로 둔다.
  */
 function aiPer100(item: AnalyzedItem, est: Macros | null): Macros | null {
-  const own = rawPer100Of(item.ai_raw as unknown as RawItem);
-  const both = usable(own) && usable(est);
-  const m = both ? meanOf(own, est) : usable(own) ? own : usable(est) ? est : null;
-  return m && macroKcal(m) >= 10 ? unbias(m, [item.name, genericOf(item)], both ? 'mean' : 'one', biasFamily(String(item.ai_raw.model ?? ''))) : m;
+  const names = [item.name, genericOf(item)];
+  const fix = (m: Macros, from: 'one' | 'mean', family: BiasFamily) => (macroKcal(m) >= 10 ? unbias(m, names, from, family) : m);
+  const looks = photoLooks(item);
+  if (looks.length === 0) return usable(est) ? fix(est, 'one', biasFamily(String(item.ai_raw.model ?? ''))) : null;
+  const each = looks.map(({ m, family }) => (usable(est) ? fix(meanOf(m, est), 'mean', family) : fix(m, 'one', family)));
+  const avg = (pick: (m: Macros) => number) => each.reduce((sum, m) => sum + pick(m), 0) / each.length;
+  return { carbs: avg((m) => m.carbs), protein: avg((m) => m.protein), fat: avg((m) => m.fat) };
 }
 
 /**
  * 자료의 100g당 값.
- *  - 같은 이름의 실측값: 그대로 쓴다.
- *  - 재료량으로 계산한 값이거나 "비슷한 이름"으로 고른 것: AI 의 추정과 반씩 섞는다.
+ *  - 같은 이름의 실측값(실험실에서 잰 값): 그대로 쓴다.
+ *  - 재료량으로 계산한 값, "비슷한 이름"으로 고른 것: AI 의 추정과 반씩 섞는다.
+ *  - 업체가 낸 값(어느 업체의 것인지 모르는 채로 이름만 같다): 사진에서 본 음식(seen)이면 본 값과 반씩 섞는다.
+ *    열량만 적힌 줄은 음식을 본 것이 아니어서 섞을 "본 값"이 없다 → 전처럼 그대로 쓴다.
  */
-function dbPer100(entry: FoodDbEntry, ai: Macros | null, matched: FoodDbRef['matched']): Per100g {
+function dbPer100(entry: FoodDbEntry, ai: Macros | null, matched: FoodDbRef['matched'], seen: boolean): Per100g {
   const db = { carbs: entry.carbs, protein: entry.protein, fat: entry.fat, kcal: entry.kcal };
-  if (!ai || macroKcal(ai) <= 0 || (matched === 'name' && !/계산/.test(entry.origin))) return normalizePer100(db);
+  const asIs = matched === 'name' && (measured(entry) || (!seen && !/계산/.test(entry.origin)));
+  if (!ai || macroKcal(ai) <= 0 || asIs) return normalizePer100(db);
   return normalizePer100({ ...meanOf(db, ai), kcal: (db.kcal + macroKcal(ai)) / 2 });
 }
 
+/** 실험실에서 잰 값인가 (가정식·외식의 분석값). 재료량으로 계산한 값과 업체가 낸 값은 아니다 */
+const measured = (entry: Pick<FoodDbEntry, 'origin'>) => /분석값/.test(entry.origin);
+
 /** 자료에 없는 음식 사진의 항목: AI 의 추정(평균·보정)으로 바꾼다 */
 function withAiPer100(item: AnalyzedItem, est: Macros | null): AnalyzedItem {
-  if (item.from_label || item.db || remembered(item)) return item;
+  if (item.from_label || item.db) return item;
   const own = rawPer100Of(item.ai_raw as unknown as RawItem);
   const ai = aiPer100(item, est);
   // 술처럼 탄·단·지 밖의 열량(알코올)이 있는 항목은 건드리지 않는다
@@ -791,14 +798,13 @@ export function withNameEstimate(item: AnalyzedItem, est: Macros): AnalyzedItem 
 
 /**
  * 자료의 값을 항목에 넣는다.
- *  - 음식 사진: 100g당 값을 자료의 값으로 바꾼다. 먹은 양은 사진을 보고 추정한 값을 쓰되,
- *    자료의 1인분에서 크게 벗어나면 1인분 쪽으로 당기고(정확도 낮음), 추정하지 못했으면 1인분을 쓴다.
+ *  - 음식 사진: 100g당 값을 자료의 값으로 바꾼다. 양은 사진에서 본 값 그대로이고, 전혀 알 수 없을 때만 자료의 1인분을 쓴다(정확도 낮음).
  *  - 열량만 적힌 줄: 탄·단·지를 자료의 비율로 다시 나눈다 (열량은 적힌 값 그대로).
  */
 export function withFoodDb(item: AnalyzedItem, entry: FoodDbEntry, matched: FoodDbRef['matched'], est: Macros | null = null): AnalyzedItem {
   const ai = aiPer100(item, est);
   if (matched !== 'name' && !plausibleMatch(ai, entry, item.from_label)) return item;
-  const per100 = dbPer100(entry, ai, matched);
+  const per100 = dbPer100(entry, ai, matched, !item.from_label);
   if (!isValidPer100(per100)) return item;
   const db: FoodDbRef = { name: entry.name, origin: entry.origin, serving_g: entry.serving_g, matched };
   // 저장할 때 함께 남긴다: 어느 자료의 값을 썼는지
@@ -808,18 +814,10 @@ export function withFoodDb(item: AnalyzedItem, entry: FoodDbEntry, matched: Food
     const again = labelItem(item.ai_raw as unknown as RawItem, per100, { db, verify: item.verify }, hasFoodPhoto(item), from);
     return again ? { ...again, ai_raw: { ...again.ai_raw, food_db: ai_raw.food_db } } : item;
   }
-  let grams = item.estimated_grams;
-  let confidence = item.grams_confidence;
-  if (okGrams(entry.serving_g)) {
-    if (grams === null) {
-      grams = round1(entry.serving_g);
-      confidence = 'low';
-    } else if (!pieceOf(item) && (grams < entry.serving_g * SERVING_RANGE.min || grams > entry.serving_g * SERVING_RANGE.max)) {
-      // 개수로 센 음식은 당기지 않는다: 만두 1개를 1인분(250g) 쪽으로 늘리면 1개의 값이 틀린다
-      grams = round1(Math.min(entry.serving_g * SERVING_RANGE.max, Math.max(entry.serving_g * SERVING_RANGE.min, grams)));
-      confidence = 'low';
-    }
-  }
+  // 양은 사진에서 본 것이 먼저다. 자료의 1인분은 양을 전혀 알 수 없을 때만 쓴다 (본 양을 1인분 쪽으로 당기지 않는다: 여럿이 먹는 냄비, 덜어 먹은 반찬)
+  const unseen = item.estimated_grams === null && okGrams(entry.serving_g);
+  const grams = unseen ? round1(entry.serving_g!) : item.estimated_grams;
+  const confidence = unseen ? ('low' as const) : item.grams_confidence;
   return {
     ...item,
     estimated_grams: grams,
@@ -936,14 +934,14 @@ interface MenuPending {
  * 브랜드를 알아본 항목을 그 업체의 메뉴 목록과 맞춘다 (AI 를 부르지 않는다).
  *  - exact: 이름이 같은 메뉴를 찾아 값을 넣은 항목
  *  - pending: 같은 이름은 없고 비슷한 메뉴만 있는 항목 → pickBrandMenus 가 AI 에게 고르게 한다
- * 영양성분을 읽은 항목(적힌 숫자가 정답이다)과 기억한 음식은 건드리지 않는다.
+ * 영양성분을 읽은 항목(적힌 숫자가 정답이다)은 건드리지 않는다.
  */
 export function matchBrandMenus(items: AnalyzedItem[], menus: BrandMenus | null): { exact: Map<number, AnalyzedItem>; pending: MenuPending[] } {
   const exact = new Map<number, AnalyzedItem>();
   const pending: MenuPending[] = [];
   if (!menus || menus.size === 0) return { exact, pending };
   items.forEach((item, i) => {
-    if (item.from_label || remembered(item) || item.amount_unit !== 'g') return;
+    if (item.from_label || item.amount_unit !== 'g') return;
     const { brand, menu } = item.ai_raw as { brand?: unknown; menu?: unknown };
     if (typeof brand !== 'string' || brand.trim().length < 2) return;
     const texts = [menu, item.name].filter((t): t is string => typeof t === 'string' && t.trim().length >= 2);
@@ -1022,15 +1020,13 @@ export async function pickBrandMenus(
 }
 
 /** 먹은 양을 끝내 알 수 없는 음식 항목: 그 종류의 일반적인 1인분으로 채운다 (빈칸으로 두지 않는다) */
-function fillMissingGrams(item: AnalyzedItem): AnalyzedItem {
+export function fillMissingGrams(item: AnalyzedItem): AnalyzedItem {
   if (item.amount_unit !== 'g' || item.estimated_grams !== null) return item;
   const grams = DEFAULT_SERVING_G[item.category];
   return { ...item, estimated_grams: grams, grams_confidence: 'low', nutrition: itemNutrition(grams, item.per_100g) };
 }
 
-/** 기억한 값을 넣은 항목 (foodMemory): 다시 찾거나 보정하지 않는다 */
-const remembered = (item: AnalyzedItem) => item.ai_raw.remembered !== undefined;
-const needsDb = (item: AnalyzedItem) => !remembered(item) && (!item.from_label || item.macros_estimated);
+const needsDb = (item: AnalyzedItem) => !item.from_label || item.macros_estimated;
 /** 열량만 적힌 줄: 탄·단·지의 비율만 있으면 된다 (열량은 적힌 값). 같은 음식이 자료에 없으면 가장 가까운 음식이라도 찾는다 */
 const needsRatioOnly = (item: AnalyzedItem) => item.from_label && item.macros_estimated;
 /** AI 가 그 음식의 100g당 값을 적지 않아서 종류별 일반 비율로 나눠 둔 항목 → 더 찾아본다 */
@@ -1076,12 +1072,16 @@ export async function fillFromFoodDb(
     if (brand.exact.has(i) || !needsDb(item)) return;
     const generic = genericOf(item);
     const exact = db.findExact(item.name);
-    if (exact) {
+    // 이름이 같아도 같은 음식이라고 단정할 수 없는 것: 괄호 안의 다른 이름으로 찾은 줄(쑥전(부침개)), 어느 업체의 것인지 모르는 업체의 값
+    // → "비슷한 이름"으로 다룬다 (사진에서 본 값과 반씩 섞고, 터무니없이 다르면 쓰지 않는다).
+    // 사진에서 본 음식에만 그렇게 한다: 열량만 적힌 메뉴 목록의 줄은 음식을 본 것이 아니어서 섞을 "본 값"이 없다 → 전처럼 자료의 비율을 그대로 쓴다
+    const loose = !!exact && !item.from_label && (db.viaAlias(item.name) || /업체/.test(exact.origin));
+    if (exact && !loose) {
       out[i] = withFoodDb(item, exact, 'name');
       return;
     }
     // "차돌짬뽕": 자료의 세부 종류(짬뽕_차돌박이) → 흔한 이름(짬뽕). 어느 쪽이든 같은 음식은 아니므로 사진의 추정과 반씩 섞는다
-    const near = generic ? (db.findVariant(item.name, generic) ?? db.findExact(generic)) : null;
+    const near = exact ?? (generic ? (db.findVariant(item.name, generic) ?? db.findExact(generic)) : null);
     const mixed = near ? withFoodDb(item, near, 'similar') : item;
     if (mixed.db) {
       out[i] = mixed;
@@ -1119,7 +1119,7 @@ export async function fillFromFoodDb(
                 // same = 같은 음식일 때만 고른다 (자료의 값으로 바꾼다) / closest = 가장 가까운 음식이라도 고른다 (비율만 쓴다)
                 need: needsRatioOnly(out[p.i]!) ? 'closest' : 'same',
                 // measured = 실험실에서 잰 값. 값은 100g당
-                candidates: p.candidates.map((c, k) => ({ k, name: c.name, group: c.group, measured: !/계산/.test(c.origin), kcal: c.kcal, carbs: c.carbs, protein: c.protein, fat: c.fat })),
+                candidates: p.candidates.map((c, k) => ({ k, name: c.name, group: c.group, measured: measured(c), kcal: c.kcal, carbs: c.carbs, protein: c.protein, fat: c.fat })),
               })),
             }),
           },
@@ -1157,6 +1157,83 @@ export async function fillFromFoodDb(
 }
 
 // -----------------------------------------------------------------------------
+// 4단계: 정한 영양값을 사진에서 본 것과 다시 견준다
+// -----------------------------------------------------------------------------
+/** 찾은 값의 100g당 열량이 사진에서 본 값의 이 배수를 벗어나면 같은 음식이 아니다 (업체의 값을 견줄 때와 같은 폭) */
+const SAME_FOOD = { min: 0.4, max: 2.5 } as const;
+/** 사진을 두 번 본 값이 서로 이 배수 안일 때만 "본 값"이 찾은 값을 뒤집을 수 있다 */
+const LOOKS_AGREE = 1.5;
+/** 양이 자료의 1인분에서 이 배수를 벗어나면 드문 양이다 → 양을 바꾸지는 않고, 따로 본 확인이 없으면 정확도만 낮춘다 */
+const RARE_AMOUNT = 3;
+
+/**
+ * 사진에서 본 100g당 값(치우침을 바로잡은 것)의 평균과, 따로 본 두 값이 서로 맞는지.
+ * "따로 본"은 다른 회사의 모델이 본 것만이다: 같은 회사의 모델이 두 번 본 값은 같은 쪽으로 틀린다(국물 음식을 둘 다 높게 본다) → 실측값을 뒤집을 근거가 못 된다.
+ */
+function seenPer100(item: AnalyzedItem): { mean: Macros; agree: boolean } | null {
+  const names = [item.name, genericOf(item)];
+  const seen = photoLooks(item);
+  const looks = seen.map(({ m, family }) => (macroKcal(m) >= 10 ? unbias(m, names, 'one', family) : m));
+  if (looks.length === 0) return null;
+  const kcals = looks.map((m) => macroKcal(m));
+  const avg = (pick: (m: Macros) => number) => looks.reduce((sum, m) => sum + pick(m), 0) / looks.length;
+  const apart = new Set(seen.map((l) => vendorOf(l.model))).size > 1;
+  return { mean: { carbs: avg((m) => m.carbs), protein: avg((m) => m.protein), fat: avg((m) => m.fat) }, agree: apart && Math.max(...kcals) <= Math.min(...kcals) * LOOKS_AGREE };
+}
+
+/**
+ * 자료(식약처)와 업체의 값은 "이름"으로 찾은 것이다. 이름이 틀렸으면 값도 틀린다 → 값을 넣은 뒤에 사진에서 본 것과 한 번 더 견준다.
+ *  ① 다른 회사의 두 모델이 따로 본 값은 서로 맞는데 찾은 값만 터무니없이 다르다(100g당 열량이 2.5배 넘게): 같은 음식이 아니다 → 찾은 값을 버리고 사진에서 본 값을 쓴다.
+ *  ② 2단계가 다른 음식이라고 본 항목: 이름으로 찾은 실측값을 그대로 믿지 않는다 → 사진에서 본 값과 반씩 섞는다.
+ *  ③ 양이 자료의 1인분과 3배 넘게 다른데 다른 회사의 모델이 확인해 준 것도 아니다: 양은 사진에서 본 대로 두고 정확도만 낮춘다.
+ * before = 값을 찾기 전의 항목(2단계까지), after = 값을 넣은 항목(3단계). 비슷한 이름으로 고른 값은 넣을 때 이미 견줬다(plausibleMatch).
+ * 영양성분을 읽은 항목은 적힌 숫자가 정답이므로 건드리지 않는다. 술은 알코올의 열량이 따로 있어 100g당 열량을 견주지 않는다.
+ */
+export function recheckNutrition(before: AnalyzedItem[], after: AnalyzedItem[]): AnalyzedItem[] {
+  return after.map((item, i) => {
+    const from = before[i];
+    if (!from || item.from_label) return item;
+    const checked = rareAmount(recheckValues(from, item), from);
+    return checked;
+  });
+}
+
+function recheckValues(from: AnalyzedItem, item: AnalyzedItem): AnalyzedItem {
+  const byName = !!item.official || item.db?.matched === 'name';
+  const seen = byName && !(Number(item.ai_raw.alcohol_abv) > 0) ? seenPer100(from) : null;
+  if (!seen) return item;
+  const found = item.per_100g.kcal ?? macroKcal(item.per_100g);
+  const looked = macroKcal(seen.mean);
+  if (seen.agree && Math.max(found, looked) > 40 && (found > looked * SAME_FOOD.max || found < looked * SAME_FOOD.min)) {
+    const est = item.ai_raw.est as Macros | undefined;
+    return fillMissingGrams(withAiPer100({ ...from, grams_confidence: 'low' }, usable(est) ? est : null));
+  }
+  // 재료량으로 계산한 값과 업체가 낸 값은 넣을 때 이미 반씩 섞었다 (dbPer100)
+  if (item.db && measured(item.db) && confirmOf(from)?.same === false) {
+    const per100 = normalizePer100({ ...meanOf(item.per_100g, seen.mean), kcal: (found + looked) / 2 });
+    if (isValidPer100(per100)) {
+      // 식사와 함께 남는 기록(ai_raw.food_db)에도 섞은 값이라고 적는다
+      const kept = item.ai_raw.food_db;
+      const ai_raw = kept && typeof kept === 'object' ? { ...item.ai_raw, food_db: { ...kept, matched: 'similar' } } : item.ai_raw;
+      return { ...item, per_100g: per100, db: { ...item.db, matched: 'similar' }, nutrition: itemNutrition(item.estimated_grams, per100), ai_raw };
+    }
+  }
+  return item;
+}
+
+function rareAmount(item: AnalyzedItem, from: AnalyzedItem): AnalyzedItem {
+  const serving = item.db?.serving_g;
+  const grams = item.estimated_grams;
+  if (!okGrams(serving) || grams === null || pieceOf(item) || item.official || item.grams_confidence === 'low') return item;
+  if (grams <= serving * RARE_AMOUNT && grams >= serving / RARE_AMOUNT) return item;
+  // 다른 회사의 모델이 따로 재서 비슷한 양을 봤으면 드문 양이어도 믿는다 (여럿이 먹는 냄비)
+  const again = confirmOf(from);
+  const first = Number(from.ai_raw.estimated_grams);
+  const backed = !!again && again.grams !== null && first > 0 && vendorOf(again.model) !== vendorOf(String(from.ai_raw.model ?? '')) && Math.max(first, again.grams) <= Math.min(first, again.grams) * 1.6;
+  return backed ? item : { ...item, grams_confidence: 'low' };
+}
+
+// -----------------------------------------------------------------------------
 // 영양성분을 읽은 항목: 잘못 읽었을 수 있다는 신호
 // -----------------------------------------------------------------------------
 /** 사진이 여러 장일 때 그 항목의 영양성분이 있는 사진 (0 부터). 모르면 0 */
@@ -1178,119 +1255,8 @@ export function withLabel(item: AnalyzedItem, label: RawLabel, verify: VerifySta
   return toPieces({ ...again, ai_raw: { ...item.ai_raw, label } });
 }
 
-/** 다시 볼 때 쓰는 추론 수준 (지금보다 한 단계 위. 이미 가장 높으면 다시 보지 않는다) */
-const DEEPER_THINKING: Record<string, string | undefined> = { minimal: 'low', low: 'medium', medium: 'high' };
-
 export interface AnalysisImage {
   data: Buffer;
   mimeType: string;
 }
 
-/**
- * 사진 1~2장 분석 (DB 와 무관한 순수 실행부).
- *  - 키 풀 / 스트리밍 / failover / hedging 은 askFood(유료 모델 → Gemini)가 담당
- *  - 응답 JSON 이 스키마·값 범위 검증에 실패하면 다른 모델에게 1회 더 요청하고, 그래도 맞지 않으면 고칠 수 있는 만큼 고쳐 쓴다
- *  - 1장일 때의 요청은 2장 지원과 상관없이 같다 (2장 안내는 2장일 때만 붙는다)
- */
-export async function runFoodAnalysis(
-  images: AnalysisImage[],
-  deps: FoodAiDeps & { deadlineMs?: number; /** 음식 자료. null 이면 찾지 않는다 (기본: 설정에 따라 식약처에서 받아 둔 자료) */ foodDb?: FoodDb | null; /** 이 사용자가 값을 정확히 아는 음식 (foodMemory) */ memory?: MemoryFood[] } = {},
-): Promise<FoodAnalysisRun> {
-  const { model } = config.gemini;
-  const run: FoodAnalysisRun = {
-    result: null,
-    errorCode: null,
-    attempts: 0,
-    tokensIn: null,
-    tokensOut: null,
-    latencyMs: 0,
-    keyId: null,
-    model,
-  };
-
-  const systemPrompt = loadPrompt('food_analysis');
-  const memory = deps.memory ?? [];
-  const parts = [
-    { text: images.length > 1 ? USER_INSTRUCTION_TWO : USER_INSTRUCTION },
-    ...images.slice(0, 2).map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.data.toString('base64') } })),
-    ...(memory.length > 0 ? [{ text: memoryPrompt(memory) }] : []),
-  ];
-  const started = Date.now();
-  const deadlineAt = started + (deps.deadlineMs ?? config.gemini.timeoutMs);
-  /** 아무것도 찾지 못한 사진을 한 번 더 살펴봤는지 (한 단계 더 깊이 추론하게 해서 한 번만) */
-  let lookedAgain = false;
-  const deeper = DEEPER_THINKING[config.gemini.photoThinkingLevel.toLowerCase()];
-  /** 쓸 수는 있지만 더 나은 답을 찾아보려고 미뤄 둔 답: 아무것도 없다는 답, 규칙에 맞지 않는 답. 다시 보는 데 실패하면 이것을 쓴다 */
-  let spare: { value: FoodAnalysis; model: string } | null = null;
-  let lastModel: string | undefined;
-
-  const settle = async (value: FoodAnalysis, usedModel: string) => {
-    // 음식 사진이면 100g당 값을 AI 의 기억 대신 식약처 자료에서 찾아 넣는다 (못 찾은 음식은 AI 추정값 그대로)
-    const foodDb = deps.foodDb === undefined ? (config.gemini.foodDbLookup ? getFoodDb() : null) : deps.foodDb;
-    const known = recallFoods(value.items, memory).map((item) => ({ ...item, ai_raw: { ...item.ai_raw, model: usedModel } }));
-    const items = foodDb ? await fillFromFoodDb(known, foodDb, deps, deadlineAt - Date.now(), run) : known.map(fillMissingGrams);
-    reapplyListTotal(items);
-    run.result = { ...value, items: items.map(toPieces), model: usedModel };
-    run.errorCode = null;
-  };
-
-  for (let i = 0; i < 2 && !run.result; i++) {
-    const remaining = deadlineAt - Date.now();
-    if (remaining < (deps.tuning?.minAttemptMs ?? 2_000) + 500) {
-      run.errorCode ??= 'timeout';
-      break;
-    }
-    try {
-      const r = await askFood(
-        {
-          kind: 'analyze',
-          photo: true,
-          priority: 'interactive',
-          deadlineMs: remaining,
-          temperature: config.gemini.temperature,
-          // 같은 사진을 같은 설정으로 다시 보내면 같은 답이 나온다 → 다시 볼 때는 한 단계 더 깊이 추론하게 한다
-          ...(lookedAgain && deeper ? { thinkingLevel: deeper } : {}),
-          ...(lastModel ? { avoidModel: lastModel } : {}),
-          systemPrompt,
-          parts,
-          responseSchema: (memory.length > 0 ? FOOD_RESPONSE_SCHEMA_WITH_MEMORY : FOOD_RESPONSE_SCHEMA) as unknown as Record<string, unknown>,
-        },
-        deps,
-      );
-      run.attempts += r.attempts;
-      run.tokensIn = (run.tokensIn ?? 0) + (r.tokensIn ?? 0);
-      run.tokensOut = (run.tokensOut ?? 0) + (r.tokensOut ?? 0);
-      run.keyId = r.keyId;
-      run.model = r.model;
-      lastModel = r.model;
-
-      const answer: unknown = JSON.parse(r.text);
-      let v = validateFoodAnalysis(answer);
-      if (!v.ok) {
-        console.warn(`[ai] 분석 결과 검증 실패 (${v.reason}) ${r.model} → ${i === 0 ? '다른 모델로 재시도' : '고쳐서 사용'}`);
-        const fixed = validateFoodAnalysis(answer, { repair: true });
-        if (i === 0) {
-          if (fixed.ok) spare = { value: fixed.value, model: r.model };
-        } else if (fixed.ok) v = fixed;
-      }
-      // 아무것도 찾지 못했다(항목 0개): 어려운 사진일 수 있다 → 시간과 하루 예산이 남아 있으면 한 번만 더 본다
-      if (v.ok && v.value.items.length === 0 && deeper && !lookedAgain && i === 0 && deadlineAt - Date.now() > 10_000 && foodAiHasRoom(deps)) {
-        lookedAgain = true;
-        spare = { value: v.value, model: r.model };
-        continue;
-      }
-      if (v.ok) await settle(v.value, r.model);
-      else run.errorCode = 'schema_mismatch';
-    } catch (err) {
-      if (!(err instanceof GeminiError)) throw err;
-      run.attempts += err.attempts;
-      run.errorCode = err.code;
-      run.keyId = err.keyId ?? run.keyId;
-      break; // 키 문제/끊김은 askFood 안에서 이미 다른 키·다른 모델로 재시도했다
-    }
-  }
-  // 다시 보려다 실패했으면(시간 초과·혼잡) 미뤄 둔 답을 쓴다. 취소한 작업은 그대로 끝낸다
-  if (!run.result && spare && run.errorCode !== 'aborted') await settle(spare.value, spare.model);
-  run.latencyMs = Date.now() - started;
-  return run;
-}

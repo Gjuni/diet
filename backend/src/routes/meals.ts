@@ -14,7 +14,7 @@ import { getAnalysisJobs } from '../services/analysisJobs.js';
 import { getMealCoach } from '../services/coach.js';
 import { PIECE_UNITS, type AnalysisImage } from '../services/foodAnalysis.js';
 import { lookupFoodByName, lookupRuntime } from '../services/foodLookup.js';
-import { findPastFood } from '../services/foodMemory.js';
+import { findPastFood } from '../services/pastFood.js';
 import {
   AMOUNT_COLUMN_NAMES,
   ITEM_COLUMNS,

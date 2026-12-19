@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { query } from '../src/db.js';
 import { __resetFoodAiForTests } from '../src/services/foodAi.js';
-import { slimAiRaw, toPieces, withOfficialFood, type AnalyzedItem } from '../src/services/foodAnalysis.js';
+import { toPieces, withOfficialFood, type AnalyzedItem } from '../src/services/foodAnalysis.js';
 import { __setFoodDataForTests } from '../src/services/foodData.js';
 import { __resetProductsForTests, __setLookupRuntimeForTests, lookupFoodByName } from '../src/services/foodLookup.js';
-import { findPastFood, loadFoodMemory, recallFoods } from '../src/services/foodMemory.js';
+import { findPastFood } from '../src/services/pastFood.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
 import { completeMacros, type OfficialFood } from '../src/services/officialFood.js';
@@ -201,7 +201,7 @@ describe('이름으로 영양값 찾기: 똑같은 이름이 없을 때', () => 
   });
 });
 
-describe('POST /api/meals/lookup, 전에 기록한 음식, 업체 값을 쓴 메뉴의 기억', () => {
+describe('POST /api/meals/lookup, 전에 기록한 음식', () => {
   let db: TestDb;
   let app: Awaited<ReturnType<typeof startTestApp>>;
   let user: TestUser;
@@ -280,21 +280,5 @@ describe('POST /api/meals/lookup, 전에 기록한 음식, 업체 값을 쓴 메
     expect((await findPastFood(db, user.id, { name: '동네 붕어빵', unit: '조각', count: 3 }))!.serving!.count).toBe(2);
     expect(await findPastFood(db, user.id, { name: '없는 음식' })).toBeNull();
     expect(await findPastFood(db, user.id, { name: 'ㄱ' })).toBeNull();
-  });
-
-  it('업체의 값으로 저장한 메뉴는 다음 사진에서 포장이 안 보여도 그 값을 쓴다', async () => {
-    const item = toPieces(withOfficialFood(seen(210, PIECE), food())!);
-    await query(
-      db,
-      `WITH m AS (INSERT INTO meals (user_id, eaten_at, local_date, meal_slot, source) VALUES ($1, now(), (now() AT TIME ZONE 'Asia/Seoul')::date, 'lunch', 'ai') RETURNING id)
-       INSERT INTO meal_items (meal_id, position, name, category, amount_unit, servings, serving_name, carbs_per_serving, protein_per_serving, fat_per_serving, kcal_per_serving, carbs_per_100g, protein_per_100g, fat_per_100g, ai_raw)
-       SELECT id, 0, $2, $3, 'serving', 1, $4, $5, $6, $7, $8, 0, 0, 0, $9 FROM m`,
-      [other.id, item.name, item.category, item.serving!.name, item.serving!.per.carbs, item.serving!.per.protein, item.serving!.per.fat, item.serving!.per.kcal, JSON.stringify(slimAiRaw(item))],
-    );
-    const memory = await loadFoodMemory(db, other.id);
-    expect(memory.foods.map((f) => f.name)).toContain('에그 맥머핀');
-    const [again] = recallFoods([{ ...seen(200, { ...PIECE, count: 2, grams_each: 100, brand: null, menu: null, mine: memory.foods.findIndex((f) => f.name === '에그 맥머핀') + 1 }), name: '에그 맥머핀' }], memory.foods);
-    expect(again!.serving).toMatchObject({ count: 2 });
-    expect(Math.round(again!.nutrition!.kcal)).toBe(612);
   });
 });

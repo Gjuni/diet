@@ -23,6 +23,7 @@
     "admin:totp": "tsx src/scripts/adminTotp.ts",
     "admin:totp:prod": "node dist/scripts/adminTotp.js",
     "eval": "tsx src/scripts/eval.ts",
+    "bench": "tsx src/scripts/bench.ts",
     "food:sync": "tsx src/scripts/syncFoodData.ts",
     "food:sync:prod": "node dist/scripts/syncFoodData.js"
   },

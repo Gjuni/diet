@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { FOOD_RESPONSE_SCHEMA, runFoodAnalysis, toPieces, validateFoodAnalysis, withFoodDb, type AnalyzedItem } from '../src/services/foodAnalysis.js';
+import { FOOD_RESPONSE_SCHEMA, toPieces, validateFoodAnalysis, withFoodDb, type AnalyzedItem } from '../src/services/foodAnalysis.js';
 import { __resetFoodAiForTests, askFood, getPaidRoutes, paidErrorKind, toJsonSchema, type PaidRoute } from '../src/services/foodAi.js';
-import { recallFoods, type MemoryFood } from '../src/services/foodMemory.js';
+import { runFoodAnalysis } from '../src/services/foodPipeline.js';
 import { unbias } from '../src/services/dishBias.js';
 import { __resetGeminiStateForTests, GeminiError, type GeminiRequest } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
@@ -221,22 +221,8 @@ describe('개수로 세는 음식: 먹은 양은 개수, 영양값은 1개의 �
     const entry = { name: '군만두', group: '만두류', origin: '가정식(분석값)', kcal: 250, carbs: 28, protein: 9, fat: 11, serving_g: 257 };
     const dumpling = withFoodDb(one({ name: '군만두', generic_name: '군만두', count: 1, unit: '개', grams_each: 35, estimated_grams: 35 }), entry, 'name');
     expect(toPieces(dumpling)).toMatchObject({ serving: { name: '1개', count: 1, grams: 35, per: { carbs: 9.8, kcal: 87.5 } } });
-    // g 으로 적는 음식은 지금까지처럼 1인분 쪽으로 당긴다
-    expect(withFoodDb(one({ name: '군만두', count: null, unit: null, grams_each: null, estimated_grams: 35 }), entry, 'name').estimated_grams).toBe(102.8);
-  });
-
-  it('1개의 값을 기억한 음식은 그 값에 이번 개수를 곱한다', () => {
-    const food: MemoryFood = { name: '붕어빵', category: '디저트/간식', visible: [], per100: null, portion: { per: { carbs: 30, protein: 4, fat: 3, kcal: 163 }, grams: null, each: true } };
-    const [r] = recallFoods([one({ name: '붕어빵', generic_name: null, count: 2, unit: '개', grams_each: 80, estimated_grams: 160 })], [food]);
-    expect(toPieces(r!)).toMatchObject({ amount_unit: 'serving', serving: { name: '1개', count: 2, per: { kcal: 163 } }, nutrition: { kcal: 326 } });
-  });
-
-  it('세는 단위가 다르면 기억한 값을 쓰지 않는다: 김밥 "1줄"의 값을 17조각에 곱하지 않는다', () => {
-    const food: MemoryFood = { name: '김밥', category: '분식', visible: [], per100: null, portion: { per: { carbs: 50, protein: 10, fat: 10, kcal: 330 }, grams: null, each: true, unit: '줄' } };
-    const photo = one({ name: '김밥', generic_name: null, count: 17, unit: '조각', grams_each: 23, estimated_grams: 391 });
-    expect(recallFoods([photo], [food])[0]).toBe(photo);
-    const roll = one({ name: '김밥', generic_name: null, count: 1, unit: '줄', grams_each: 230, estimated_grams: 230 });
-    expect(recallFoods([roll], [food])[0]).toMatchObject({ serving: { name: '1줄', count: 1 }, nutrition: { kcal: 330 } });
+    // g 으로 적는 음식도 사진에서 본 양 그대로다 (자료의 1인분 쪽으로 당기지 않는다)
+    expect(withFoodDb(one({ name: '군만두', count: null, unit: null, grams_each: null, estimated_grams: 35 }), entry, 'name').estimated_grams).toBe(35);
   });
 
   it('분석 전체를 거쳐도 개수로 나온다', async () => {

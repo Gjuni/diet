@@ -83,7 +83,7 @@ async function guessByName(name: string, db: FoodDb, deps: FoodAiDeps, run: RunT
         deadlineMs: PICK_MS,
         temperature: 0,
         systemPrompt: loadPrompt('food_estimate'),
-        parts: [{ text: JSON.stringify({ name, candidates: candidates.map((c, k) => ({ k, name: c.name, group: c.group, measured: !/계산/.test(c.origin), kcal: c.kcal, carbs: c.carbs, protein: c.protein, fat: c.fat })) }) }],
+        parts: [{ text: JSON.stringify({ name, candidates: candidates.map((c, k) => ({ k, name: c.name, group: c.group, measured: /분석값/.test(c.origin), kcal: c.kcal, carbs: c.carbs, protein: c.protein, fat: c.fat })) }) }],
         responseSchema: GUESS_SCHEMA as unknown as Record<string, unknown>,
       },
       deps,
@@ -237,7 +237,7 @@ export async function lookupFoodByName(
     /** 받아 둔 자료 밖(AI 의 어림, 식약처 API)에서 찾아도 되는가 (하루 횟수를 다 썼으면 false) */
     remote?: boolean;
     mfds?: MfdsDeps;
-    /** 이 사용자가 전에 기록한 같은 이름의 음식 (foodMemory.findPastFood) */
+    /** 이 사용자가 전에 기록한 같은 이름의 음식 (pastFood.findPastFood) */
     past?: (input: LookupInput) => Promise<AnalyzedItem | null>;
   } = {},
   /** AI 에 물은 횟수가 여기에 더해진다. remote = 받아 둔 자료 밖(AI 의 어림, 식약처 API)에서 찾아봤다 */

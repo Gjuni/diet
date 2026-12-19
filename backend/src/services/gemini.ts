@@ -157,8 +157,8 @@ export interface GeminiDeps {
   tuning?: Partial<GeminiTuning>;
   /** 호출자가 취소할 때 (예: 사용자가 분석 작업을 취소) */
   signal?: AbortSignal;
-  /** 예비 답이 준비됐고 사진 전용 모델을 더 기다리는 중이다 */
-  onSpare?: () => void;
+  /** 예비 답(spare)이 준비됐고 사진 전용 모델을 더 기다리는 중이다. 기다리는 동안 그 답으로 할 수 있는 일을 미리 해 둘 수 있다 */
+  onSpare?: (spare: GeminiResult) => void;
   /** 더 기다리지 않는다: 예비 답이 있으면(생기면) 바로 그것을 쓴다 */
   hurry?: AbortSignal;
 }
@@ -789,7 +789,7 @@ export async function generateJson(req: GeminiRequest, deps: GeminiDeps = {}): P
         if (ev.r.route === 0 || !firstRunning() || Date.now() >= startedAt + t.preferFirstMs) return result;
         if (!spare) {
           spare = result;
-          deps.onSpare?.();
+          deps.onSpare?.(result);
         }
         continue;
       }
@@ -870,7 +870,7 @@ export function __resetGeminiStateForTests() {
 
 const promptCache = new Map<string, string>();
 
-export type PromptName = 'food_analysis' | 'food_match' | 'brand_match' | 'food_estimate' | 'label_verify' | 'label_recheck' | 'weekly_adjustment' | 'coach_persona' | 'coach_target' | 'coach_meal' | 'coach_workout' | 'money_scan';
+export type PromptName = 'food_analysis' | 'food_match' | 'brand_match' | 'food_estimate' | 'food_confirm' | 'label_verify' | 'label_recheck' | 'weekly_adjustment' | 'coach_persona' | 'coach_target' | 'coach_meal' | 'coach_workout' | 'money_scan';
 
 /** 코치의 시스템 프롬프트 = 전담 코치의 성격·원칙(coach_persona) + 그때 할 일 */
 export function coachSystemPrompt(task: 'coach_target' | 'coach_meal' | 'coach_workout' | 'weekly_adjustment'): string {

@@ -1,6 +1,7 @@
 import { dishKind, unbias } from '../src/services/dishBias.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fillFromFoodDb, plausibleMatch, runFoodAnalysis, validateFoodAnalysis, withFoodDb, type AnalyzedItem } from '../src/services/foodAnalysis.js';
+import { fillFromFoodDb, plausibleMatch, validateFoodAnalysis, withFoodDb, type AnalyzedItem } from '../src/services/foodAnalysis.js';
+import { runFoodAnalysis } from '../src/services/foodPipeline.js';
 import { FoodDb, nameKey, type FoodDbEntry } from '../src/services/foodDb.js';
 import { __resetGeminiStateForTests } from '../src/services/gemini.js';
 import { GeminiKeyPool } from '../src/services/geminiKeyPool.js';
@@ -161,15 +162,13 @@ describe('사진 분석: 100g당 값을 자료에서 찾아 넣는다', () => {
   });
 });
 
-describe('먹은 양: 자료의 1인분을 사전값으로 쓴다', () => {
+describe('양: 사진에서 본 양이 먼저다. 자료의 1인분은 양을 모를 때만 쓴다', () => {
   const fill = async (it: AnalyzedItem) => (await fillFromFoodDb([it], DB, {}, 0, usage()))[0]!;
 
-  it('사진에서 본 양이 1인분의 0.4~2배 안이면 그대로, 벗어나면 1인분 쪽으로 당기고 정확도를 낮춘다', async () => {
+  it('사진에서 본 양은 자료의 1인분(230g)과 많이 달라도 그대로 둔다: 여럿이 먹는 큰 접시, 몇 개만 덜어 낸 접시', async () => {
     expect(await fill(item('김밥', { estimated_grams: 300, grams_confidence: 'high' }))).toMatchObject({ estimated_grams: 300, grams_confidence: 'high' });
-    // 1인분 230g: 2,000g 은 말이 안 된다 → 460g (2배)
-    expect(await fill(item('김밥', { estimated_grams: 2000, grams_confidence: 'high' }))).toMatchObject({ estimated_grams: 460, grams_confidence: 'low', nutrition: { kcal: 644 } });
-    // 30g 도 → 92g (0.4배)
-    expect(await fill(item('김밥', { estimated_grams: 30, grams_confidence: 'medium' }))).toMatchObject({ estimated_grams: 92, grams_confidence: 'low' });
+    expect(await fill(item('김밥', { estimated_grams: 2000, grams_confidence: 'high' }))).toMatchObject({ estimated_grams: 2000, grams_confidence: 'high', nutrition: { kcal: 2800 } });
+    expect(await fill(item('김밥', { estimated_grams: 30, grams_confidence: 'medium' }))).toMatchObject({ estimated_grams: 30, grams_confidence: 'medium', nutrition: { kcal: 42 } });
   });
 
   it('먹은 양을 추정하지 못했으면 자료의 1인분, 자료에도 없으면 그 종류의 일반적인 1인분 (빈칸으로 두지 않는다)', async () => {
@@ -263,6 +262,40 @@ describe('열량만 적힌 줄: 탄·단·지는 자료의 비율을 표기 열�
       serving: { name: '1인분', count: 1, per: { carbs: 42.7, protein: 10.2, fat: 9.8, kcal: 300 } },
       nutrition: { kcal: 300 },
     });
+  });
+});
+
+describe('열량만 적힌 줄은 이름이 같은 업체의 값·괄호 안 이름의 줄도 전처럼 자료의 비율을 그대로 쓴다', () => {
+  // 사진에서 본 음식이면 이런 줄을 "비슷한 이름"으로 다뤄 본 값과 섞지만, 메뉴 목록의 줄은 음식을 본 것이 아니어서 섞을 값이 없다
+  const kcalOnly = (name: string) => {
+    const v = validateFoodAnalysis({
+      image_type: 'menu_kcal',
+      is_food: true,
+      list_total_kcal: null,
+      items: [
+        {
+          from_label: true,
+          label: { serving_name: null, serving_grams: null, total_grams: null, per_serving: { kcal: 300, carbs_g: null, protein_g: null, fat_g: null }, per_total: null, per_100: null, check: null, legible: true, bbox: [0, 0, 1, 1] },
+          name, generic_name: name, category: '양식', count: null, grams_each: null, estimated_grams: null, grams_confidence: 'high', reference: null,
+          per_100g: { carbs: 50, protein: 1, fat: 1 }, // AI 가 적은 비율 (음식을 보지 않고 적은 것이다)
+        },
+      ],
+    });
+    if (!v.ok) throw new Error(v.reason);
+    return v.value.items;
+  };
+  const db = new FoodDb([entry('새우버거', 260, 26, 10, 13, { origin: '업체가 낸 값' }), entry('쑥전(부침개)', 180, 24, 5, 7)]);
+
+  it('업체가 낸 값의 줄', async () => {
+    const [r] = await fillFromFoodDb(kcalOnly('새우버거'), db, {}, 0, usage());
+    // 자료의 비율 26 · 10 · 13 (4·4·9 로 261kcal) 을 300kcal 에 맞춘다 → 29.9 · 11.5 · 14.9
+    expect(r).toMatchObject({ from_label: true, macros_estimated: true, db: { name: '새우버거', matched: 'name' }, nutrition: { kcal: 300 } });
+    expect(r!.serving!.per).toMatchObject({ carbs: 29.9, protein: 11.5, fat: 14.9 });
+  });
+
+  it('괄호 안의 다른 이름으로 찾은 줄', async () => {
+    const [r] = await fillFromFoodDb(kcalOnly('부침개'), db, {}, 0, usage());
+    expect(r).toMatchObject({ db: { name: '쑥전(부침개)', matched: 'name' }, nutrition: { kcal: 300 } });
   });
 });
 
